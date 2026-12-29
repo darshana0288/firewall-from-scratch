@@ -62,6 +62,26 @@ class TrafficTest(NetLab):
         self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
         self.assertOpen("lan", "10.1.0.1", 443, source=LAN)
 
+    def test_isolate_template_stops_a_connection_and_ends_with_it(self):
+        self.load()
+        connection = self.hold("lan", DMZ, 80, SECOND_PC)
+        self.load(lab(isolated_devices=[{"name": "pc", "address": SECOND_PC}]))
+        self.assertEqual(connection(), "blocked")
+        self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
+        self.assertBlocked("dmz", SECOND_PC, 9999)
+        self.load()
+        self.assertOpen("lan", DMZ, 80, source=SECOND_PC)
+
+    def test_guest_reaches_the_internet_and_nothing_else(self):
+        zones = ["LAN", "DMZ", "MGMT"]
+        # Everything else is allowed and there is no other NAT, so only the template can explain the results.
+        data = lab(outbound_nat=[], guest_networks=[{"name": "visitors", "zone": "LAN", "address": SECOND_PC}],
+                   rules=[{"name": f"{a}-{b}", "src_zone": a, "dst_zone": b, "action": "allow"} for a in zones for b in zones if a != b])
+        self.load(data)
+        self.assertOpen("lan", WAN, 443, source=SECOND_PC, seen=FW_WAN)
+        self.check_all([(self.assertBlocked, "lan", host, 443, SECOND_PC) for host in (DMZ, MGMT, "10.1.0.1", "10.3.0.1", FW_WAN)])
+        self.check_all([(self.assertOpen, "lan", host, 443, LAN) for host in (DMZ, MGMT, "10.1.0.1")])
+
     def test_other_changes_leave_open_connections_alone(self):
         self.load()
         connection = self.hold("lan", DMZ, 80, LAN)

@@ -88,9 +88,9 @@ class WebTest(unittest.TestCase):
         return [e["event"] for e in self.request("GET", "/api/audit")[1]]
 
     def test_nothing_works_without_login(self):
-        for path in ("/api/overview", "/api/audit"):
+        for path in ("/api/overview", "/api/audit", "/api/traffic"):
             self.assertEqual(self.request("GET", path)[0], 401)
-        for path in ("/api/apply", "/api/preview", "/api/restore", "/api/cancel", "/api/logout"):
+        for path in ("/api/apply", "/api/preview", "/api/restore", "/api/cancel", "/api/logout", "/api/backup", "/api/backup/open"):
             self.assertEqual(self.post(path, {"config": self.config})[0], 401)
         self.assertIsNone(self.kernel.script)
         self.assertEqual(self.request("GET", "/api/session")[1], {"has_admin": False, "user": None, "csrf": None})
@@ -174,6 +174,29 @@ class WebTest(unittest.TestCase):
             self.post("/api/confirm", {"token": token})
         self.assertEqual(self.post("/api/restore", {"version": 1})[1]["version"], 3)
         self.assertEqual(self.post("/api/cancel")[1], {"version": 2})
+
+    def test_backup_makes_the_same_ruleset_and_holds_no_secrets(self):
+        self.sign_in()
+        self.assertEqual(self.post("/api/backup")[0], 409)
+        self.post("/api/apply", {"config": self.config})
+        first = self.kernel.script
+        status, backup = self.post("/api/backup")
+        self.assertEqual((status, set(backup)), (200, {"firewall_backup", "created", "config"}))
+        account = (self.server.auth._folder / "account.json").read_text()
+        for secret in (json.loads(account)["password"], self.secret):
+            self.assertNotIn(secret, json.dumps(backup))
+        self.post("/api/cancel")
+        status, opened = self.post("/api/backup/open", {"backup": backup})
+        self.assertEqual(status, 200)
+        self.post("/api/apply", opened)
+        self.assertEqual(self.kernel.script, first)
+        for bad in (None, [], {}, {"firewall_backup": 1}, {"firewall_backup": 2, "config": self.config}, {"firewall_backup": 1, "config": {"version": 9}}):
+            self.assertEqual(self.post("/api/backup/open", {"backup": bad})[0], 409, bad)
+        self.assertEqual([e for e in self.events() if "backup" in e], ["backup opened", "backup"])
+
+    def test_traffic_log(self):
+        self.sign_in()
+        self.assertEqual(self.request("GET", "/api/traffic"), (200, [{"action": "deny", "rule": "*default"}]))
 
     def test_bad_configurations_are_explained(self):
         self.sign_in()

@@ -257,6 +257,25 @@ class _Handler(BaseHTTPRequestHandler):
     def preview(self, data):
         self._json(200, {"rules": compile_config(parse(data.get("config")))})
 
+    def traffic(self, _):
+        self._json(200, self._ask("traffic", limit=300))
+
+    def backup(self, _):
+        config = self._ask("overview")["config"]
+        if config is None:
+            raise ApplyError("There is no configuration to back up yet")
+        self._record("backup", self.session["user"])
+        self._json(200, {"firewall_backup": 1, "created": int(time.time()), "config": config})
+
+    def open_backup(self, data):
+        """Check a backup file. It becomes a draft, so it goes through review and safe apply."""
+        backup = data.get("backup")
+        if not isinstance(backup, dict) or backup.get("firewall_backup") != 1:
+            raise ApplyError("This file is not a backup of this firewall")
+        parse(backup.get("config"))
+        self._record("backup opened", self.session["user"])
+        self._json(200, {"config": backup["config"]})
+
     def _changed(self, result: dict) -> None:
         self.close_connection = True
         self._json(200, result)
@@ -296,6 +315,9 @@ _ROUTES = {
     ("POST", "/api/logout"): (_Handler.logout, True),
     ("GET", "/api/overview"): (_Handler.overview, True),
     ("GET", "/api/audit"): (_Handler.audit, True),
+    ("GET", "/api/traffic"): (_Handler.traffic, True),
+    ("POST", "/api/backup"): (_Handler.backup, True),
+    ("POST", "/api/backup/open"): (_Handler.open_backup, True),
     ("POST", "/api/preview"): (_Handler.preview, True),
     ("POST", "/api/apply"): (_Handler.apply, True),
     ("POST", "/api/restore"): (_Handler.restore, True),

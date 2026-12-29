@@ -175,12 +175,16 @@ class Engine:
             found = self._kernel.warnings(config["interfaces"]) if config else []
             return {**status, "config": config, "warnings": found, "interfaces": self._kernel.interfaces()}
 
+    def traffic(self, limit: int = 300) -> list:
+        """Recently logged packets. No lock: reading the log must not hold up a rollback."""
+        return self._kernel.traffic(max(1, min(int(limit), 1000)))
+
     def audit_read(self, limit: int = 200) -> list:
         return self._audit.read(limit) if self._audit else []
 
     def audit_add(self, event: str, who: dict, detail: str = "") -> None:
         """Let the web app record logins. It cannot fake or remove rule changes."""
-        if event not in ("login", "login failed", "locked", "logout", "admin set up"):
+        if event not in ("login", "login failed", "locked", "logout", "admin set up", "backup", "backup opened"):
             raise ApplyError("unknown event")
         self._note(event, who, detail)
 

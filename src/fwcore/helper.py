@@ -27,6 +27,7 @@ _ARGUMENTS = {
     "apply": ("text", "seconds", "end_connections", "who"),
     "cancel": ("who",),
     "restore": ("version", "seconds", "who"),
+    "traffic": ("limit",),
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }

@@ -42,6 +42,9 @@ class FakeKernel:
     def interfaces(self):
         return [{"name": "lan0", "up": True, "addresses": []}]
 
+    def traffic(self, limit):
+        return [{"action": "deny", "rule": "*default"}][:limit]
+
     def running(self, port):
         return self.script is not None and f"dport {{ {port} }}" in self.script
 

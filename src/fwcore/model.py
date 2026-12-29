@@ -61,6 +61,15 @@ class PortForward:
 
 
 @dataclass(frozen=True)
+class Guest:
+    """A template: these addresses may reach the internet and nothing else."""
+
+    name: str
+    zone: str
+    addresses: Range
+
+
+@dataclass(frozen=True)
 class Config:
     interfaces: dict[str, str]
     management_zones: tuple[str, ...]
@@ -69,6 +78,7 @@ class Config:
     outbound_nat: tuple[OutboundNat, ...]
     port_forwards: tuple[PortForward, ...]
     isolated: tuple[Range, ...]
+    guests: tuple[Guest, ...]
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -221,6 +231,8 @@ def parse(data) -> Config:
             "outbound_nat": [],
             "port_forwards": [],
             "isolated": [],
+            "isolated_devices": [],
+            "guest_networks": [],
         },
     )
     if isinstance(top["version"], bool) or top["version"] != 1:
@@ -332,6 +344,17 @@ def parse(data) -> Config:
             )
         )
 
+    # Templates are their own entries, so removing one removes exactly what it added.
+    isolated = list(_resolve(top["isolated"], addresses, "isolated"))
+    for name, item, label in _named(top["isolated_devices"], "isolated_devices"):
+        item = _fields(item, label, ("name", "address"), {})
+        isolated.append(_address(item["address"], label))
+    guests = []
+    for name, item, label in _named(top["guest_networks"], "guest_networks"):
+        item = _fields(item, label, ("name", "zone", "address"), {})
+        zone = _choice(item["zone"], f"{label}.zone", ("LAN", "DMZ", "MGMT"))
+        guests.append(Guest(name, zone, _address(item["address"], label)))
+
     return Config(
         interfaces=interfaces,
         management_zones=tuple(management_zones),
@@ -339,7 +362,8 @@ def parse(data) -> Config:
         rules=tuple(rules),
         outbound_nat=tuple(outbound),
         port_forwards=tuple(forwards),
-        isolated=merge(_resolve(top["isolated"], addresses, "isolated")),
+        isolated=merge(isolated),
+        guests=tuple(guests),
     )
 
 

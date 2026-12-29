@@ -1,6 +1,7 @@
 """Everything that changes the running system. Needs root."""
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -95,6 +96,46 @@ def interfaces() -> list[dict]:
         for item in found
         if item["ifname"] != "lo"
     ]
+
+
+_LINE = re.compile(rf"{TABLE} (allow|deny|reject) (\*?[A-Za-z][A-Za-z0-9_-]*): (.*)")
+
+
+def _read_line(entry: dict) -> dict | None:
+    match = _LINE.match(str(entry.get("MESSAGE", "")))
+    if not match:
+        return None
+    action, rule, rest = match.groups()
+    values: dict[str, str] = {}
+    for part in rest.split():
+        key, _, value = part.partition("=")
+        values.setdefault(key, value)  # an ICMP error repeats the fields of the packet it is about
+    port = values.get("DPT", "")
+    return {
+        "time": int(entry["__REALTIME_TIMESTAMP"]) // 1_000_000,
+        "action": action,
+        "rule": rule,
+        "in": values.get("IN", ""),
+        "out": values.get("OUT", ""),
+        "source": values.get("SRC", ""),
+        "destination": values.get("DST", ""),
+        "protocol": values.get("PROTO", ""),
+        "port": int(port) if port.isdigit() else None,
+    }
+
+
+def traffic(limit: int) -> list[dict]:
+    """Logged packets since the last start, newest first. Only the kernel can write these lines."""
+    command = ["journalctl", "-k", "-r", "-q", "--no-pager", "-n", str(limit), "-g", f"^{TABLE} ",
+               "-o", "json", "--output-fields=MESSAGE"]
+    try:
+        done = subprocess.run(command, text=True, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise KernelError(f"could not read the log: {error}") from None
+    if done.returncode not in (0, 1):  # 1 means that nothing matched
+        raise KernelError(f"could not read the log: {done.stderr.strip()[:300]}")
+    found = (_read_line(json.loads(line)) for line in done.stdout.splitlines())
+    return [entry for entry in found if entry]
 
 
 def warnings(interfaces) -> list[str]:

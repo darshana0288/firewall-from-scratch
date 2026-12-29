@@ -1,7 +1,7 @@
 """Compile a Config into one nftables script that replaces our table atomically."""
 import ipaddress
 
-from .model import MAX_IP, Config, PortForward, Range, Rule, Service
+from .model import MAX_IP, Config, Guest, PortForward, Range, Rule, Service
 
 TABLE = "fwcore"
 _LOG_LIMIT = "limit rate 10/second burst 20 packets"
@@ -81,6 +81,21 @@ def _forward_accept(config: Config, forward: PortForward) -> list[str]:
     return _emit(match, "accept", f"forward {forward.name}", log)
 
 
+def _guest(config: Config, guest: Guest) -> tuple[list[str], list[str]]:
+    """Rules for a guest network: to the firewall itself, and through it."""
+    inside = config.zone_interfaces(guest.zone)
+    if not inside:
+        return [], []
+    source = f"iifname {_names(inside)} ip saddr {{ {_elements((guest.addresses,), _ip)} }}"
+    comment = f"guest {guest.name}"
+    through = []
+    wan = config.zone_interfaces("WAN")
+    if wan:
+        through += _emit([f"{source} oifname {_names(wan)}"], "accept", comment, None)
+    through += _emit([source], "drop", comment, None)
+    return _emit([source], "drop", comment, None), through
+
+
 def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
     return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
 
@@ -88,17 +103,25 @@ def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
 def compile_config(config: Config) -> str:
     """Return a script for ``nft -f``. Only our own table is ever touched."""
     default_drop = [
-        f'{_LOG_LIMIT} log prefix "{TABLE} deny default: "',
+        f'{_LOG_LIMIT} log prefix "{TABLE} deny *default: "',
         'counter drop comment "default deny"',
     ]
     block_ipv6 = 'meta nfproto ipv6 counter drop comment "ipv6 blocked"'
-    from_isolated = 'ip saddr @isolated counter drop comment "isolated source"'
-    to_isolated = 'ip daddr @isolated counter drop comment "isolated destination"'
+    # "*" cannot start a rule name, so these log lines are never mistaken for a rule's.
+    from_isolated = _emit(["ip saddr @isolated"], "drop", "isolated source", "deny *isolated")
+    to_isolated = _emit(["ip daddr @isolated"], "drop", "isolated destination", "deny *isolated")
     stateful = ["ct state invalid counter drop", "ct state established,related accept"]
 
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
-    inbound = ['iifname "lo" accept', block_ipv6, from_isolated, *stateful]
+    inbound = ['iifname "lo" accept', block_ipv6, *from_isolated, *stateful]
+
+    forward = [block_ipv6, *from_isolated, *to_isolated, *stateful]
+    # Before the admin's rules, so no other rule can widen what a guest reaches.
+    for guest in config.guests:
+        to_firewall, through = _guest(config, guest)
+        inbound += to_firewall
+        forward += through
     management = [i for zone in config.management_zones for i in config.zone_interfaces(zone)]
     if management:
         where = f"iifname {_names(sorted(management))}"
@@ -106,9 +129,10 @@ def compile_config(config: Config) -> str:
         if config.management_ports:
             ports = _elements(config.management_ports)
             inbound.append(f'{where} tcp dport {{ {ports} }} counter accept comment "management"')
+    # Every network is full of announcements to everyone. Logging them would hide the rest.
+    inbound.append('meta pkttype { broadcast, multicast } counter drop comment "announcements"')
     inbound += default_drop
 
-    forward = [block_ipv6, from_isolated, to_isolated, *stateful]
     for rule in config.rules:
         forward += _filter_rule(config, rule)
     # After the admin's rules, so a deny rule can restrict a port forward.
@@ -132,6 +156,13 @@ def compile_config(config: Config) -> str:
                 snat.append(
                     f"meta nfproto ipv4 iifname {_names(inside)} oifname {_names(wan)} "
                     f'{target} comment "nat {item.name}"'
+                )
+        for guest in config.guests:
+            inside = config.zone_interfaces(guest.zone)
+            if inside:
+                snat.append(
+                    f"iifname {_names(inside)} ip saddr {{ {_elements((guest.addresses,), _ip)} }} "
+                    f'oifname {_names(wan)} masquerade comment "guest {guest.name}"'
                 )
 
     isolated = ["\tset isolated {", "\t\ttype ipv4_addr", "\t\tflags interval"]

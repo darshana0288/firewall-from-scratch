@@ -5,9 +5,10 @@ const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and ans
 const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
+  isolated_devices: [], guest_networks: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], page = "Overview", deadline = 0, pendingSeen = null;
+let session = null, live = null, draft = null, audit = [], traffic = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null;
 
 /* ---------- small helpers ---------- */
 
@@ -136,7 +137,8 @@ function showConfirm(token) {
 
 /* ---------- configuration: checks and wording ---------- */
 
-const active = () => ({ ...clone(EMPTY), ...(live.config || {}) });
+// A copy, so editing the draft never changes what we compare it with.
+const active = () => clone({ ...EMPTY, ...live.config });
 const isChanged = () => !same(draft, active());
 
 function save() {
@@ -151,7 +153,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -214,6 +216,13 @@ const KINDS = {
   outbound_nat: {
     title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT"]),
       { key: "snat_to", label: "Fixed internet address", optional: true, hint: "Leave empty to use the firewall's own address" }],
+  },
+  isolated_devices: {
+    title: "isolated device", save: "Isolate", fields: [NAME, { key: "address", label: "IP address of the device", hint: "For example 10.1.0.50" }],
+  },
+  guest_networks: {
+    title: "guest network", fields: [NAME, zone("zone", "Zone the guests are in", ["LAN", "DMZ", "MGMT"]),
+      { key: "address", label: "Guest addresses", hint: "One device, a range or a network, such as 10.1.0.128/25" }],
   },
   addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
   address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
@@ -298,10 +307,53 @@ function crossing(from, to) {
   if (from === to) return h("span", { className: "none" }, "Same zone");
   if (!interfacesIn(from).length || !interfacesIn(to).length) return h("span", { className: "none" }, "Not connected");
   const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && r.src_zone === from && r.dst_zone === to).length;
+  const guests = to === "WAN" ? draft.guest_networks.filter((g) => g.zone === from).length : 0;
   const forwards = from === "WAN" ? draft.port_forwards.filter((f) => f.to_zone === to).length : 0;
-  const text = [allowed && `${allowed} allow ${allowed > 1 ? "rules" : "rule"}`, forwards && `${forwards} port ${forwards > 1 ? "forwards" : "forward"}`].filter(Boolean).join(", ");
-  return button(text || "Blocked", () => text ? go(allowed ? "Rules" : "NAT") : edit("rules", null, { src_zone: from, dst_zone: to }),
+  const text = [allowed && `${allowed} allow ${allowed > 1 ? "rules" : "rule"}`, forwards && `${forwards} port ${forwards > 1 ? "forwards" : "forward"}`,
+    guests && `${guests} guest ${guests > 1 ? "networks" : "network"}`].filter(Boolean).join(", ");
+  return button(text || "Blocked", () => text ? go(allowed ? "Rules" : forwards ? "NAT" : "Templates") : edit("rules", null, { src_zone: from, dst_zone: to }),
     text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
+}
+
+const count = (list, word) => `${list.length} ${word}${list.length === 1 ? "" : "s"}`;
+const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device" };
+
+function trafficTable(entries, empty, full = false) {
+  if (!entries.length) return h("p", { className: "soft" }, empty);
+  const place = (address, iface) => `${address}${draft.interfaces[iface] ? ` (${draft.interfaces[iface]})` : iface ? ` (${iface})` : " (this firewall)"}`;
+  const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[t.in]) && !draft.isolated_devices.some((d) => d.address === t.source);
+  return h("div", { className: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Time", "Action", "From", "To", "Service", "Reason", ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
+    h("tbody", {}, entries.map((t) => h("tr", {},
+      h("td", {}, new Date(t.time * 1000).toLocaleTimeString()), h("td", {}, h("span", { className: t.action }, t.action === "allow" ? "Allowed" : "Blocked")),
+      h("td", {}, place(t.source, t.in)), h("td", {}, place(t.destination, t.out)), h("td", {}, t.protocol + (t.port ? ` ${t.port}` : "")),
+      h("td", {}, REASONS[t.rule] || `Rule ${t.rule}`),
+      full && h("td", { className: "tools" }, canIsolate(t) && button("Isolate", () => edit("isolated_devices", null, { name: `device-${t.source.replaceAll(".", "-")}`, address: t.source }), "plain danger", { ariaLabel: `Isolate ${t.source}` })))))));
+}
+
+/* ---------- backup ---------- */
+
+async function download() {
+  const problem = document.getElementById("backup-error");
+  try {
+    const file = new Blob([JSON.stringify(await call("/api/backup", {}), null, 2)], { type: "application/json" });
+    const link = h("a", { href: URL.createObjectURL(file), download: `firewall-backup-${new Date().toISOString().slice(0, 10)}.json` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  } catch (error) { problem.textContent = error.message; }
+}
+
+async function openBackup(input) {
+  const problem = document.getElementById("restore-error");
+  problem.textContent = "";
+  try {
+    let backup;
+    try { backup = JSON.parse(await input.files[0].text()); } catch { throw new Error("This file is not a backup of this firewall"); }
+    const { config } = await call("/api/backup/open", { backup });
+    draft = { ...clone(EMPTY), ...config };
+    page = "Overview";
+    save();
+  } catch (error) { problem.textContent = error.message; input.value = ""; }
 }
 
 const PAGES = {
@@ -317,7 +369,10 @@ const PAGES = {
           h("thead", {}, h("tr", {}, h("td", {}), ZONES.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
           h("tbody", {}, ZONES.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), ZONES.map((to) => h("td", {}, crossing(from, to)))))))),
         h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic.")),
+      h("p", {}, `${live.confirmed ? `Version ${live.confirmed} is saved` : "No version is saved yet"}. ${count(draft.rules, "rule")}, ${count(draft.port_forwards, "port forward")}, ` +
+        `${count(draft.isolated_devices, "isolated device")}, ${count(draft.guest_networks, "guest network")}.`),
       live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
+      part("Recently blocked", null, button("Open the log", () => go("Log")), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
       part("Interfaces", "Choose which zone each network connection belongs to. An interface without a zone is blocked.", null,
         h("div", { className: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
@@ -356,6 +411,36 @@ const PAGES = {
       table("addresses", [["Name", (a) => a.name], ["Address", (a) => a.value]], "No addresses yet.")),
     part("Groups", null, button("Add group", () => edit("address_groups")), table("address_groups", [["Name", (g) => g.name], ["Members", (g) => words(g.members, "None")]], "No groups yet.")),
     part("Services", null, button("Add service", () => edit("services")), table("services", [["Name", (s) => s.name], ["Protocol", (s) => s.protocol.toUpperCase()], ["Ports", (s) => words(s.ports, "None")]], "No services yet. Add one such as web, TCP 80 and 443.")),
+  ],
+  Templates: () => [
+    h("h1", {}, "Templates"),
+    part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
+      button("Isolate a device", () => edit("isolated_devices"), "main"),
+      table("isolated_devices", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No device is isolated.")),
+    part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They need a DNS server on the internet, such as 1.1.1.1.",
+      button("Add guest network", () => edit("guest_networks")),
+      table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),
+  ],
+  Log() {
+    const zones = (t) => [draft.interfaces[t.in], draft.interfaces[t.out]];
+    const shown = traffic.filter((t) => (!filter.zone || zones(t).includes(filter.zone)) && (!filter.action || (t.action === "allow") === (filter.action === "allow")));
+    const pick = (key, label, options) => field(label, h("select", { ariaLabel: label, onchange: (e) => { filter[key] = e.target.value; render(); } },
+      options.map(([value, text]) => h("option", { value, selected: filter[key] === value }, text))));
+    return [
+      h("h1", {}, "Log"),
+      h("section", {},
+        h("p", { className: "soft" }, "Recent traffic since the last start. Blocked traffic is listed, except announcements that devices send to everyone and IPv6. To list allowed traffic, turn on “Write matches to the log” in a rule. During a flood, only some packets are listed."),
+        h("div", { className: "filters" }, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
+          pick("action", "Action", [["", "Allowed and blocked"], ["allow", "Allowed"], ["deny", "Blocked"]])),
+        trafficTable(shown, traffic.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true)),
+    ];
+  },
+  Backup: () => [
+    h("h1", {}, "Backup"),
+    part("Save a backup", "The file holds your zones, rules, NAT, objects and templates. It does not hold your password, phone code or certificate.", null,
+      h("div", {}, button("Download backup", download, "main")), h("p", { className: "error", id: "backup-error", role: "alert" })),
+    part("Restore a backup", "The file opens as a draft. Nothing changes until you review and apply it.", null,
+      field("Backup file", h("input", { type: "file", accept: ".json", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
   ],
   History: () => [
     h("div", { className: "head" }, h("h1", {}, "History"),
@@ -421,7 +506,7 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
-function go(name) { page = name; if (name === "History") refresh(); render(); scrollTo(0, 0); }
+function go(name) { page = name; if (["History", "Log", "Overview"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
@@ -435,8 +520,9 @@ function render() {
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit]);
+  const before = live && JSON.stringify([live, audit, traffic]);
   live = await call("/api/overview", undefined, background);
+  if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "History") audit = await call("/api/audit", undefined, background);
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) { stored.set("confirm", null); draft = null; }
@@ -445,7 +531,7 @@ async function refresh(background = false) {
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit])) render();
+  if (!background || before !== JSON.stringify([live, audit, traffic])) render();
 }
 
 async function start() {

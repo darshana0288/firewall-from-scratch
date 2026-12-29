@@ -29,7 +29,7 @@ class CompilerTest(unittest.TestCase):
             body = chain(text(LAB), name)
             self.assertIn("policy drop;", body)
             positions = [body.index(part) for part in
-                         ["nfproto ipv6 counter drop", "@isolated counter drop", "ct state established", "default deny"]]
+                         ["nfproto ipv6 counter drop", "ip saddr @isolated counter drop", "ct state established", "default deny"]]
             self.assertEqual(positions, sorted(positions))
 
     def test_rule_order_is_kept(self):
@@ -55,6 +55,17 @@ class CompilerTest(unittest.TestCase):
         data = lab(addresses=[{"name": "all", "value": "0.0.0.0/0"}], rules=[rule(source=["all"])])
         self.assertIn('oifname { "wan0" } counter accept comment "rule r"', text(data))
 
+    def test_guest_rules_come_before_all_others(self):
+        out = text(lab(guest_networks=[{"name": "visitors", "zone": "LAN", "address": "10.1.0.128/25"}]))
+        for name, first in (("input", 'comment "management"'), ("forward", "rule block-pc-web")):
+            self.assertLess(chain(out, name).index("guest visitors"), chain(out, name).index(first))
+        self.assertNotIn("guest", text(lab(interfaces={"wan0": "WAN"}, guest_networks=[{"name": "v", "zone": "LAN", "address": "10.1.0.9"}])))
+
+    def test_removing_a_template_removes_exactly_what_it_added(self):
+        used = lab(isolated_devices=[{"name": "tv", "address": "10.1.0.9"}], guest_networks=[{"name": "v", "zone": "LAN", "address": "10.1.0.128/25"}])
+        self.assertNotEqual(text(used), text(LAB))
+        self.assertEqual(text({**used, "isolated_devices": [], "guest_networks": []}), text(LAB))
+
     def test_snat_to_a_fixed_address(self):
         out = text(lab(outbound_nat=[{"name": "o", "src_zone": "LAN", "snat_to": "198.51.100.1"}]))
         self.assertIn("snat ip to 198.51.100.1", out)
@@ -66,6 +77,8 @@ class CompilerTest(unittest.TestCase):
         many["interfaces"]["lan1"] = "LAN"
         many["address_groups"] = [{"name": "g", "members": ["lan-net", "blocked-pc", "web-server"]}]
         many["isolated"] = ["g"]
+        many["isolated_devices"] = [{"name": "tv", "address": "10.9.0.9"}]
+        many["guest_networks"] = [{"name": "v", "zone": "LAN", "address": "10.1.0.128-10.1.0.140"}]
         many["services"].append({"name": "mix", "protocol": "udp", "ports": [53, "50-60", "1000-2000"]})
         many["rules"].append(rule(name="N" * 32, source=["g"], services=["mix", "web", "ping"], action="reject", log=True))
         many["outbound_nat"].append({"name": "d", "src_zone": "DMZ", "snat_to": "198.51.100.1"})

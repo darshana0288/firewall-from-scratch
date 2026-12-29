@@ -61,6 +61,11 @@ class ModelTest(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     parse(lab(services=[{"name": "s", "protocol": "tcp", "ports": [port]}], rules=[]))
 
+    def test_templates_are_checked(self):
+        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "fd00::1"}]), "IPv6 is not supported yet")
+        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "blocked-pc"}]), "not an IPv4 address|IPv4")
+        self.rejects(lab(guest_networks=[{"name": "g", "zone": "WAN", "address": "10.0.0.1"}]), "is not one of LAN, DMZ, MGMT")
+
     def test_unknown_reference_is_refused(self):
         self.rejects(lab(rules=[rule(source=["nobody"])]), "'nobody' does not exist")
         self.rejects(lab(rules=[rule(services=["nothing"])]), "'nothing' does not exist")
