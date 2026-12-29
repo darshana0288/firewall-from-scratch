@@ -15,7 +15,7 @@ Needs Python 3.12 or newer. There is nothing else to install.
 ## Test it
 
     PYTHONPATH=src python3 -m unittest discover -t . -s tests              # unit tests; some need root
-    sudo env PYTHONPATH=src FW_REQUIRE_IPV6=1 python3 -m unittest discover -t . -s tests
+    sudo sh vm-test.sh                                                     # everything, on a lab VM
 
 The second command also sends real traffic between a client, a server and a firewall, each in its own
 network namespace. It does not touch the machine's own interfaces, rules or settings.
