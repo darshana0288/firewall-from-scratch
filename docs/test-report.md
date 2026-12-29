@@ -1,0 +1,39 @@
+# Test report
+
+Lab: Ubuntu Server 24.04 on Hyper-V with three adapters (WAN, MGMT, LAN) and a Windows client on a private LAN switch.
+
+## Automated tests
+
+`sudo sh vm-test.sh` on the lab VM, 2026-12-29: 102 of 102 passed, and the VM's own network was unchanged. The tests
+build separate networks inside the VM and send real traffic through the real rules. The CI workflow has not run yet,
+because the project is not on GitHub.
+
+## Smoke tests with a real client
+
+2026-12-29. The numbers are those in [smoke-tests.md](smoke-tests.md).
+
+| # | Test | Result |
+| --- | --- | --- |
+| 1 | Automated tests | Passed |
+| 2 | Sign in | Passed |
+| 3 | Client without rules | Passed. DNS and web traffic blocked and listed in the log |
+| 4 | Internet for the client | Passed |
+| 5 | Closing the port of the page | Passed. Refused with an explanation |
+| 6 | Lockout | Passed. The old rules came back after 90 seconds. See finding 1 |
+| 7 | Isolation during a download | Passed. From about 36 MB per second to zero within about a second |
+| 8 | End the isolation | Passed. The client was online again |
+| 9 | Backup and restore | Not done yet on the VM. Passed in the browser test |
+| 10 | Restart | Not done yet |
+
+## Findings
+
+1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
+   Fixed: the page now keeps the countdown and explains what happens. Checked in a browser test that cuts the
+   connection right after a change.
+2. Announcements that devices send to everyone filled the log. Fixed: they are blocked without being listed.
+
+## Known limits
+
+- IPv4 only. All IPv6 is blocked.
+- Devices on the same network reach each other without passing the firewall, so isolation does not cover that traffic.
+- Right after "End existing connections", late replies from the internet can appear in the log as blocked.

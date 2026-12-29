@@ -2,14 +2,16 @@
 
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
-**Status: milestone M4.** You manage zones, address and service objects, ordered rules, NAT and port
-forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. Changes are applied safely: unless you confirm one over a new connection within
-90 seconds, the previous rules come back. IPv6 is blocked.
+**Status: MVP, final checks.** You manage zones, address and service objects, ordered rules, NAT and port
+forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups.
+Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
+come back. IPv6 is blocked.
 
 ![The overview page](docs/images/overview.png)
 
 More: [architecture](docs/architecture.md), [security design and threat model](docs/security.md),
-[smoke tests for Hyper-V](docs/smoke-tests.md).
+[smoke tests for Hyper-V](docs/smoke-tests.md), [test report](docs/test-report.md),
+[demo script](docs/demo-script.md).
 
 ## Use it
 
