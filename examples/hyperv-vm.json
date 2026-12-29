@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "interfaces": {"eth0": "WAN", "eth1": "MGMT"},
+  "management": {"zones": ["MGMT"], "tcp_ports": [22, 443, 8088, 9090]}
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Firewall: confirm page
+After=fwcore-helper.service network.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/sbin/fwctl web
+User=fwcore
+Restart=always
+RestartSec=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

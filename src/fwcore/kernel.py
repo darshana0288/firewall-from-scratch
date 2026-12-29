@@ -1,0 +1,96 @@
+"""Everything that changes the running system. Needs root."""
+import json
+import os
+import socket
+import struct
+import subprocess
+
+from .compiler import TABLE
+
+_FORWARD = "/proc/sys/net/ipv4/ip_forward"
+
+# Used at boot when the confirmed version cannot be loaded: let nothing in or through.
+EMERGENCY = f"""table inet {TABLE}
+delete table inet {TABLE}
+table inet {TABLE} {{
+	chain input {{
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+	}}
+	chain forward {{
+		type filter hook forward priority filter; policy drop;
+	}}
+}}
+"""
+
+
+class KernelError(RuntimeError):
+    """The system refused a change. The message says why."""
+
+
+def _nft(*args: str, script: str | None = None) -> str:
+    try:
+        done = subprocess.run(["nft", *args], input=script, text=True, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise KernelError(f"could not run nft: {error}") from None
+    if done.returncode != 0:
+        raise KernelError(f"nftables refused the rules: {done.stderr.strip()[:500]}")
+    return done.stdout
+
+
+def load(script: str) -> None:
+    """Load a ruleset in one transaction: all of it or nothing."""
+    _nft("-f", "-", script=script)
+
+
+def check(script: str) -> None:
+    """Ask nftables whether it would accept a ruleset, without changing anything."""
+    _nft("-c", "-f", "-", script=script)
+
+
+def remove() -> None:
+    """Remove our table, whether or not it exists."""
+    _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
+
+
+def set_forwarding(on: bool) -> None:
+    try:
+        with open(_FORWARD, "w", encoding="ascii") as file:
+            file.write("1" if on else "0")
+    except OSError as error:
+        raise KernelError(f"could not change packet forwarding: {error}") from None
+
+
+def end_connections() -> None:
+    """Empty the connection table, so every open connection is checked again."""
+    delete, request_ack, netfilter = (1 << 8) | 2, 0x1 | 0x4, 12
+    message = struct.pack("=IHHII", 20, delete, request_ack, 1, 0) + bytes(4)
+    try:
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, netfilter) as link:
+            link.settimeout(5)
+            link.bind((0, 0))
+            link.send(message)
+            reply = link.recv(4096)
+    except OSError as error:
+        raise KernelError(f"could not end existing connections: {error}") from None
+    code = struct.unpack_from("=i", reply, 16)[0]
+    if code != 0:
+        raise KernelError(f"could not end existing connections: {os.strerror(-code)}")
+
+
+def warnings(interfaces) -> list[str]:
+    """Things that can make the rules behave differently from what they say."""
+    found = []
+    present = {name for _, name in socket.if_nameindex()}
+    for name in sorted(set(interfaces) - present):
+        found.append(f"interface {name} does not exist on this machine")
+    for item in json.loads(_nft("-j", "list", "chains"))["nftables"]:
+        chain = item.get("chain", {})
+        ours = (chain.get("family"), chain.get("table")) == ("inet", TABLE)
+        if not ours and chain.get("type") == "filter" and chain.get("hook") in ("input", "forward"):
+            found.append(
+                f"another firewall also filters traffic: chain {chain['name']} in table "
+                f"{chain['family']} {chain['table']}; it can drop what these rules allow"
+            )
+    return found
