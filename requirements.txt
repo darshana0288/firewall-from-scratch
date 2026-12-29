@@ -1,0 +1,2 @@
+argon2-cffi>=21.1
+segno>=1.6

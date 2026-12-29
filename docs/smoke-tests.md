@@ -1,0 +1,17 @@
+# Smoke tests on Hyper-V
+
+For the final check on real virtual machines. You need the firewall VM with WAN, MGMT and LAN adapters, one small
+client VM on the LAN switch, and a Hyper-V checkpoint taken before you start.
+
+| # | Do this | Expect |
+| --- | --- | --- |
+| 1 | Run `sudo sh vm-test.sh` on the firewall | Two times `OK`, then `VM network unchanged` |
+| 2 | Open `https://<MGMT address>` and sign in | The overview, with "IPv6: blocked" |
+| 3 | Without rules, open a website on the client | It does not load. The log lists the client as blocked |
+| 4 | Add an outbound translation and an allow rule from LAN to WAN, apply, keep | The website loads |
+| 5 | Remove port 443 from the open ports and apply | Refused with an explanation |
+| 6 | Change the zone of the MGMT adapter to DMZ and apply | The page stops answering, and comes back within 90 seconds |
+| 7 | Start a large download on the client, then isolate the client and apply | The download stops at once |
+| 8 | Delete the isolated device, apply, keep | The client is online again |
+| 9 | Download a backup, delete a rule, apply, then restore the backup | The rule is back |
+| 10 | Restart the firewall VM | The confirmed version is active before the network starts |

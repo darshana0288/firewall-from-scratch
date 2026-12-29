@@ -1,0 +1,29 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    container:
+      image: ubuntu:${{ matrix.ubuntu }}
+      options: --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0  # network namespaces and nftables
+    env:
+      PYTHONPATH: src
+      FW_REQUIRE_IPV6: "1"
+    steps:
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -v -t . -s tests
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104 src
+      - run: shellcheck install.sh uninstall.sh vm-test.sh
+      - run: node --check src/fwcore/static/app.js
+      - run: pipx run pip-audit -r requirements.txt
