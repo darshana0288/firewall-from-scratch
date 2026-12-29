@@ -1,0 +1,363 @@
+"""Configuration model and strict validation.
+
+Every value that ends up in the ruleset is checked against a narrow pattern
+or parsed into a typed value here, so the compiler never emits raw user text.
+"""
+import ipaddress
+import json
+import re
+from dataclasses import dataclass
+
+ZONES = ("WAN", "LAN", "DMZ", "MGMT")
+MANAGEMENT_ZONES = ("LAN", "MGMT")
+ACTIONS = ("allow", "deny", "reject")
+MAX_IP = 2**32 - 1
+
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
+_IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
+
+Range = tuple[int, int]
+
+
+class ConfigError(ValueError):
+    """The configuration is invalid. The message is safe to show to an admin."""
+
+
+@dataclass(frozen=True)
+class Service:
+    protocol: str
+    ports: tuple[Range, ...] = ()
+
+
+@dataclass(frozen=True)
+class Rule:
+    name: str
+    src_zone: str
+    dst_zone: str
+    source: tuple[Range, ...]  # empty means any
+    destination: tuple[Range, ...]  # empty means any
+    services: tuple[Service, ...]  # empty means any
+    action: str
+    log: bool
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class OutboundNat:
+    name: str
+    src_zone: str
+    snat_to: int | None  # None means masquerade
+
+
+@dataclass(frozen=True)
+class PortForward:
+    name: str
+    protocol: str
+    port: int
+    to_zone: str
+    to_address: int
+    to_port: int
+    log: bool
+
+
+@dataclass(frozen=True)
+class Config:
+    interfaces: dict[str, str]
+    management_zones: tuple[str, ...]
+    management_ports: tuple[Range, ...]
+    rules: tuple[Rule, ...]
+    outbound_nat: tuple[OutboundNat, ...]
+    port_forwards: tuple[PortForward, ...]
+    isolated: tuple[Range, ...]
+
+    def zone_interfaces(self, zone: str) -> list[str]:
+        return sorted(name for name, z in self.interfaces.items() if z == zone)
+
+
+def merge(ranges) -> tuple[Range, ...]:
+    """Merge overlapping or adjacent ranges; nftables rejects overlaps."""
+    merged: list[Range] = []
+    for low, high in sorted(ranges):
+        if merged and low <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], high))
+        else:
+            merged.append((low, high))
+    return tuple(merged)
+
+
+# --- helpers for untrusted values -----------------------------------------
+
+
+def _fields(value, where: str, required: tuple, optional: dict) -> dict:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: expected an object")
+    unknown = set(value) - set(required) - set(optional)
+    if unknown:
+        raise ConfigError(f"{where}: unknown field {sorted(unknown)[0]!r}")
+    for key in required:
+        if key not in value:
+            raise ConfigError(f"{where}: missing field {key!r}")
+    return {**optional, **value}
+
+
+def _list(value, where: str) -> list:
+    if not isinstance(value, list):
+        raise ConfigError(f"{where}: expected a list")
+    return value
+
+
+def _choice(value, where: str, choices) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ConfigError(f"{where}: {value!r} is not one of {', '.join(choices)}")
+    return value
+
+
+def _name(value, where: str) -> str:
+    if not isinstance(value, str) or not _NAME.fullmatch(value):
+        raise ConfigError(
+            f"{where}: {value!r} is not a valid name (start with a letter; "
+            "letters, digits, '-' and '_'; at most 32 characters)"
+        )
+    if value.lower() == "any":
+        raise ConfigError(f"{where}: 'any' is reserved; leave the list empty instead")
+    return value
+
+
+def _bool(value, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where}: expected true or false")
+    return value
+
+
+def _port(value, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise ConfigError(f"{where}: {value!r} is not a port (1-65535)")
+    return value
+
+
+def _port_range(value, where: str) -> Range:
+    if isinstance(value, str):
+        match = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", value)
+        if not match:
+            raise ConfigError(f"{where}: {value!r} is not a port or a range like '8000-8010'")
+        low, high = (_port(int(part), where) for part in match.groups())
+        if low > high:
+            raise ConfigError(f"{where}: range {value!r} is backwards")
+        return low, high
+    port = _port(value, where)
+    return port, port
+
+
+def _host(value, where: str) -> int:
+    if not isinstance(value, str):
+        raise ConfigError(f"{where}: expected an IPv4 address")
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        raise ConfigError(f"{where}: {value!r} is not an IPv4 address") from None
+    if ip.version != 4:
+        raise ConfigError(f"{where}: IPv6 is not supported yet; the firewall blocks it")
+    return int(ip)
+
+
+def _address(value, where: str) -> Range:
+    if not isinstance(value, str):
+        raise ConfigError(f"{where}: expected an address, network or range")
+    if "-" in value:
+        low, _, high = value.partition("-")
+        first, last = _host(low.strip(), where), _host(high.strip(), where)
+        if first > last:
+            raise ConfigError(f"{where}: range {value!r} is backwards")
+        return first, last
+    if "/" in value:
+        try:
+            network = ipaddress.ip_network(value)
+        except ValueError as error:
+            raise ConfigError(f"{where}: {error}") from None
+        if network.version != 4:
+            raise ConfigError(f"{where}: IPv6 is not supported yet; the firewall blocks it")
+        return int(network.network_address), int(network.broadcast_address)
+    host = _host(value, where)
+    return host, host
+
+
+# --- parsing ----------------------------------------------------------------
+
+
+def _named(items, where: str):
+    """Yield (name, item, label) for a list of objects with unique names."""
+    seen = set()
+    for index, item in enumerate(_list(items, where)):
+        if not isinstance(item, dict) or "name" not in item:
+            raise ConfigError(f"{where}[{index}]: expected an object with a name")
+        name = _name(item["name"], f"{where}[{index}].name")
+        if name in seen:
+            raise ConfigError(f"{where}: the name {name!r} is used twice")
+        seen.add(name)
+        yield name, item, f"{where} {name!r}"
+
+
+def _resolve(names, known: dict, where: str) -> tuple:
+    found = []
+    for name in _list(names, where):
+        if not isinstance(name, str) or name not in known:
+            raise ConfigError(f"{where}: {name!r} does not exist")
+        found.extend(known[name])
+    return tuple(found)
+
+
+def parse(data) -> Config:
+    """Validate a decoded configuration and return it with names resolved."""
+    top = _fields(
+        data,
+        "config",
+        ("version", "interfaces"),
+        {
+            "management": {},
+            "addresses": [],
+            "address_groups": [],
+            "services": [],
+            "rules": [],
+            "outbound_nat": [],
+            "port_forwards": [],
+            "isolated": [],
+        },
+    )
+    if isinstance(top["version"], bool) or top["version"] != 1:
+        raise ConfigError(f"config: version {top['version']!r} is not supported")
+
+    if not isinstance(top["interfaces"], dict):
+        raise ConfigError("interfaces: expected an object of interface: zone")
+    interfaces = {}
+    for iface, zone in top["interfaces"].items():
+        if not _IFACE.fullmatch(iface) or iface == "lo":
+            raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
+        interfaces[iface] = _choice(zone, f"interfaces {iface!r}", ZONES)
+
+    management = _fields(
+        top["management"], "management", (), {"zones": ["MGMT"], "tcp_ports": [443]}
+    )
+    management_zones = []
+    for zone in _list(management["zones"], "management.zones"):
+        # The UI must never be exposed to WAN or DMZ, so this is not a preference.
+        _choice(zone, "management.zones", MANAGEMENT_ZONES)
+        if zone not in management_zones:
+            management_zones.append(zone)
+    management_ports = merge(
+        _port_range(p, "management.tcp_ports")
+        for p in _list(management["tcp_ports"], "management.tcp_ports")
+    )
+
+    addresses: dict[str, tuple[Range, ...]] = {}
+    for name, item, label in _named(top["addresses"], "addresses"):
+        item = _fields(item, label, ("name", "value"), {})
+        addresses[name] = (_address(item["value"], label),)
+    groups = {}
+    for name, item, label in _named(top["address_groups"], "address_groups"):
+        item = _fields(item, label, ("name", "members"), {})
+        if name in addresses:
+            raise ConfigError(f"{label}: an address already uses this name")
+        groups[name] = _resolve(item["members"], addresses, f"{label}.members")
+        if not groups[name]:
+            # An empty group must not silently turn into "any".
+            raise ConfigError(f"{label}: a group needs at least one member")
+    addresses.update(groups)
+
+    services: dict[str, tuple[Service]] = {}
+    for name, item, label in _named(top["services"], "services"):
+        item = _fields(item, label, ("name", "protocol"), {"ports": []})
+        protocol = _choice(item["protocol"], f"{label}.protocol", ("tcp", "udp", "icmp"))
+        ports = merge(_port_range(p, f"{label}.ports") for p in _list(item["ports"], f"{label}.ports"))
+        if protocol == "icmp" and ports:
+            raise ConfigError(f"{label}: icmp has no ports")
+        if protocol != "icmp" and not ports:
+            raise ConfigError(f"{label}: {protocol} needs at least one port")
+        services[name] = (Service(protocol, ports),)
+
+    rules = []
+    for name, item, label in _named(top["rules"], "rules"):
+        item = _fields(
+            item,
+            label,
+            ("name", "src_zone", "dst_zone", "action"),
+            {"source": [], "destination": [], "services": [], "log": False, "enabled": True},
+        )
+        rules.append(
+            Rule(
+                name=name,
+                src_zone=_choice(item["src_zone"], f"{label}.src_zone", ZONES),
+                dst_zone=_choice(item["dst_zone"], f"{label}.dst_zone", ZONES),
+                source=merge(_resolve(item["source"], addresses, f"{label}.source")),
+                destination=merge(_resolve(item["destination"], addresses, f"{label}.destination")),
+                services=_resolve(item["services"], services, f"{label}.services"),
+                action=_choice(item["action"], f"{label}.action", ACTIONS),
+                log=_bool(item["log"], f"{label}.log"),
+                enabled=_bool(item["enabled"], f"{label}.enabled"),
+            )
+        )
+
+    outbound = []
+    for name, item, label in _named(top["outbound_nat"], "outbound_nat"):
+        item = _fields(item, label, ("name", "src_zone"), {"snat_to": None})
+        zone = _choice(item["src_zone"], f"{label}.src_zone", ("LAN", "DMZ", "MGMT"))
+        snat_to = item["snat_to"]
+        outbound.append(
+            OutboundNat(name, zone, None if snat_to is None else _host(snat_to, f"{label}.snat_to"))
+        )
+
+    forwards = []
+    taken: dict[tuple[str, int], str] = {}
+    for name, item, label in _named(top["port_forwards"], "port_forwards"):
+        item = _fields(
+            item,
+            label,
+            ("name", "protocol", "port", "to_zone", "to_address"),
+            {"to_port": None, "log": False},
+        )
+        protocol = _choice(item["protocol"], f"{label}.protocol", ("tcp", "udp"))
+        port = _port(item["port"], f"{label}.port")
+        if (protocol, port) in taken:
+            raise ConfigError(f"{label}: {protocol} port {port} is already forwarded by {taken[protocol, port]!r}")
+        taken[protocol, port] = name
+        to_port = item["to_port"]
+        forwards.append(
+            PortForward(
+                name=name,
+                protocol=protocol,
+                port=port,
+                to_zone=_choice(item["to_zone"], f"{label}.to_zone", ("LAN", "DMZ")),
+                to_address=_host(item["to_address"], f"{label}.to_address"),
+                to_port=port if to_port is None else _port(to_port, f"{label}.to_port"),
+                log=_bool(item["log"], f"{label}.log"),
+            )
+        )
+
+    return Config(
+        interfaces=interfaces,
+        management_zones=tuple(management_zones),
+        management_ports=management_ports,
+        rules=tuple(rules),
+        outbound_nat=tuple(outbound),
+        port_forwards=tuple(forwards),
+        isolated=merge(_resolve(top["isolated"], addresses, "isolated")),
+    )
+
+
+def _no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ConfigError(f"config: {key!r} appears twice in the same object")
+        result[key] = value
+    return result
+
+
+def loads(text: str) -> Config:
+    """Parse JSON text. Duplicate keys are an error instead of last-one-wins."""
+    try:
+        data = json.loads(text, object_pairs_hook=_no_duplicates)
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"config: not valid JSON ({error})") from None
+    except RecursionError:
+        raise ConfigError("config: nested too deeply") from None
+    return parse(data)

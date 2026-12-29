@@ -1,0 +1,154 @@
+"""Compile a Config into one nftables script that replaces our table atomically."""
+import ipaddress
+
+from .model import MAX_IP, Config, PortForward, Range, Rule, Service
+
+TABLE = "fwcore"
+_LOG_LIMIT = "limit rate 10/second burst 20 packets"
+_VERDICTS = {
+    "allow": "accept",
+    "deny": "drop",
+    "reject": "reject with icmpx type admin-prohibited",
+}
+
+
+def _ip(value: int) -> str:
+    return str(ipaddress.IPv4Address(value))
+
+
+def _elements(ranges: tuple[Range, ...], show=str) -> str:
+    return ", ".join(show(a) if a == b else f"{show(a)}-{show(b)}" for a, b in ranges)
+
+
+def _match_ip(field: str, ranges: tuple[Range, ...]) -> list[str]:
+    if not ranges or ranges == ((0, MAX_IP),):
+        return []
+    return [f"ip {field} {{ {_elements(ranges, _ip)} }}"]
+
+
+def _match_service(service: Service | None) -> list[str]:
+    if service is None:
+        return []
+    if service.protocol == "icmp":
+        return ["ip protocol icmp"]
+    return [f"{service.protocol} dport {{ {_elements(service.ports)} }}"]
+
+
+def _names(interfaces: list[str]) -> str:
+    return "{ " + ", ".join(f'"{name}"' for name in interfaces) + " }"
+
+
+def _emit(match: list[str], verdict: str, comment: str, log: str | None) -> list[str]:
+    base = " ".join(match)
+    lines = []
+    if log:
+        # Logging is its own rule so the rate limit never changes the verdict.
+        lines.append(f'{base} {_LOG_LIMIT} log prefix "{TABLE} {log}: "'.strip())
+    lines.append(f'{base} counter {verdict} comment "{comment}"'.strip())
+    return lines
+
+
+def _filter_rule(config: Config, rule: Rule) -> list[str]:
+    inside = config.zone_interfaces(rule.src_zone)
+    outside = config.zone_interfaces(rule.dst_zone)
+    if not rule.enabled or not inside or not outside:
+        return []
+    lines = []
+    for service in rule.services or (None,):
+        match = [
+            f"iifname {_names(inside)} oifname {_names(outside)}",
+            *_match_ip("saddr", rule.source),
+            *_match_ip("daddr", rule.destination),
+            *_match_service(service),
+        ]
+        log = f"{rule.action} {rule.name}" if rule.log else None
+        lines += _emit(match, _VERDICTS[rule.action], f"rule {rule.name}", log)
+    return lines
+
+
+def _forward_accept(config: Config, forward: PortForward) -> list[str]:
+    wan = config.zone_interfaces("WAN")
+    inside = config.zone_interfaces(forward.to_zone)
+    if not wan or not inside:
+        return []
+    # "ct status dnat" keeps the inside address unreachable when it is
+    # contacted directly instead of through the forwarded port.
+    match = [
+        f"iifname {_names(wan)} oifname {_names(inside)} ct status dnat",
+        f"ip daddr {_ip(forward.to_address)} {forward.protocol} dport {forward.to_port}",
+    ]
+    log = f"allow {forward.name}" if forward.log else None
+    return _emit(match, "accept", f"forward {forward.name}", log)
+
+
+def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
+    return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
+
+
+def compile_config(config: Config) -> str:
+    """Return a script for ``nft -f``. Only our own table is ever touched."""
+    default_drop = [
+        f'{_LOG_LIMIT} log prefix "{TABLE} deny default: "',
+        'counter drop comment "default deny"',
+    ]
+    block_ipv6 = 'meta nfproto ipv6 counter drop comment "ipv6 blocked"'
+    from_isolated = 'ip saddr @isolated counter drop comment "isolated source"'
+    to_isolated = 'ip daddr @isolated counter drop comment "isolated destination"'
+    stateful = ["ct state invalid counter drop", "ct state established,related accept"]
+
+    # Isolation is checked before established traffic, so it cuts open
+    # connections at once.
+    inbound = ['iifname "lo" accept', block_ipv6, from_isolated, *stateful]
+    management = [i for zone in config.management_zones for i in config.zone_interfaces(zone)]
+    if management:
+        where = f"iifname {_names(sorted(management))}"
+        inbound.append(f'{where} icmp type echo-request accept comment "management ping"')
+        if config.management_ports:
+            ports = _elements(config.management_ports)
+            inbound.append(f'{where} tcp dport {{ {ports} }} counter accept comment "management"')
+    inbound += default_drop
+
+    forward = [block_ipv6, from_isolated, to_isolated, *stateful]
+    for rule in config.rules:
+        forward += _filter_rule(config, rule)
+    # After the admin's rules, so a deny rule can restrict a port forward.
+    for item in config.port_forwards:
+        forward += _forward_accept(config, item)
+    forward += default_drop
+
+    wan = config.zone_interfaces("WAN")
+    dnat, snat = [], []
+    if wan:
+        for item in config.port_forwards:
+            if config.zone_interfaces(item.to_zone):
+                dnat.append(
+                    f"iifname {_names(wan)} fib daddr type local {item.protocol} dport {item.port} "
+                    f'dnat ip to {_ip(item.to_address)}:{item.to_port} comment "forward {item.name}"'
+                )
+        for item in config.outbound_nat:
+            inside = config.zone_interfaces(item.src_zone)
+            if inside:
+                target = "masquerade" if item.snat_to is None else f"snat ip to {_ip(item.snat_to)}"
+                snat.append(
+                    f"meta nfproto ipv4 iifname {_names(inside)} oifname {_names(wan)} "
+                    f'{target} comment "nat {item.name}"'
+                )
+
+    isolated = ["\tset isolated {", "\t\ttype ipv4_addr", "\t\tflags interval"]
+    if config.isolated:
+        isolated.append(f"\t\telements = {{ {_elements(config.isolated, _ip)} }}")
+    isolated.append("\t}")
+
+    lines = [
+        # Declare then delete, so the script works whether or not the table exists.
+        f"table inet {TABLE}",
+        f"delete table inet {TABLE}",
+        f"table inet {TABLE} {{",
+        *isolated,
+        *_chain("input", "type filter hook input priority filter; policy drop;", inbound),
+        *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
+        *_chain("prerouting", "type nat hook prerouting priority dstnat; policy accept;", dnat),
+        *_chain("postrouting", "type nat hook postrouting priority srcnat; policy accept;", snat),
+        "}",
+    ]
+    return "\n".join(lines) + "\n"

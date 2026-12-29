@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "interfaces": {"wan0": "WAN", "lan0": "LAN", "dmz0": "DMZ", "mgmt0": "MGMT"},
+  "management": {"zones": ["MGMT", "LAN"], "tcp_ports": [443]},
+  "addresses": [
+    {"name": "lan-net", "value": "10.1.0.0/24"},
+    {"name": "blocked-pc", "value": "10.1.0.11"},
+    {"name": "web-server", "value": "10.2.0.10"}
+  ],
+  "address_groups": [],
+  "services": [
+    {"name": "web", "protocol": "tcp", "ports": [80, 443]},
+    {"name": "ping", "protocol": "icmp"}
+  ],
+  "rules": [
+    {"name": "block-pc-web", "src_zone": "LAN", "dst_zone": "WAN", "source": ["blocked-pc"], "services": ["web"], "action": "reject", "log": true},
+    {"name": "lan-to-internet", "src_zone": "LAN", "dst_zone": "WAN", "source": ["lan-net"], "services": ["web", "ping"], "action": "allow"},
+    {"name": "lan-to-dmz-web", "src_zone": "LAN", "dst_zone": "DMZ", "destination": ["web-server"], "services": ["web"], "action": "allow"}
+  ],
+  "outbound_nat": [
+    {"name": "lan-out", "src_zone": "LAN"}
+  ],
+  "port_forwards": [
+    {"name": "public-web", "protocol": "tcp", "port": 8080, "to_zone": "DMZ", "to_address": "10.2.0.10", "to_port": 80}
+  ],
+  "isolated": []
+}

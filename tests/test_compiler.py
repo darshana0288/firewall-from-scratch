@@ -1,0 +1,79 @@
+import copy
+import shutil
+import subprocess
+import unittest
+import os
+
+from fwcore.compiler import compile_config
+from fwcore.model import parse
+from tests.test_model import LAB, lab, rule
+
+
+def text(data):
+    return compile_config(parse(data))
+
+
+def chain(ruleset, name):
+    return ruleset.split(f"\tchain {name} {{\n")[1].split("\n\t}")[0]
+
+
+class CompilerTest(unittest.TestCase):
+    def test_replaces_only_our_table(self):
+        out = text(LAB)
+        self.assertTrue(out.startswith("table inet fwcore\ndelete table inet fwcore\ntable inet fwcore {\n"))
+        self.assertNotIn("flush ruleset", out)
+        self.assertEqual(out.count("table "), 3)
+
+    def test_default_drop_and_order_of_checks(self):
+        for name in ["input", "forward"]:
+            body = chain(text(LAB), name)
+            self.assertIn("policy drop;", body)
+            positions = [body.index(part) for part in
+                         ["nfproto ipv6 counter drop", "@isolated counter drop", "ct state established", "default deny"]]
+            self.assertEqual(positions, sorted(positions))
+
+    def test_rule_order_is_kept(self):
+        body = chain(text(LAB), "forward")
+        self.assertLess(body.index("rule block-pc-web"), body.index("rule lan-to-internet"))
+        self.assertLess(body.index("rule lan-to-dmz-web"), body.index("forward public-web"))
+
+    def test_log_does_not_carry_the_verdict(self):
+        lines = [l for l in text(LAB).splitlines() if "limit rate" in l]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertNotRegex(line, r"accept|drop|reject with")
+
+    def test_disabled_rule_and_empty_zone_emit_nothing(self):
+        self.assertNotIn("rule r", text(lab(rules=[rule(enabled=False)])))
+        self.assertNotIn("rule r", text(lab(interfaces={"lan0": "LAN"}, rules=[rule()])))
+
+    def test_overlapping_members_are_merged(self):
+        out = text(lab(rules=[rule(source=["lan-net", "blocked-pc"])]))
+        self.assertIn("ip saddr { 10.1.0.0-10.1.0.255 }", out)
+
+    def test_whole_internet_means_no_address_match(self):
+        data = lab(addresses=[{"name": "all", "value": "0.0.0.0/0"}], rules=[rule(source=["all"])])
+        self.assertIn('oifname { "wan0" } counter accept comment "rule r"', text(data))
+
+    def test_snat_to_a_fixed_address(self):
+        out = text(lab(outbound_nat=[{"name": "o", "src_zone": "LAN", "snat_to": "198.51.100.1"}]))
+        self.assertIn("snat ip to 198.51.100.1", out)
+        self.assertNotIn("masquerade", out)
+
+    @unittest.skipUnless(os.geteuid() == 0 and shutil.which("nft"), "needs root and nft")
+    def test_nft_accepts_every_variant(self):
+        many = copy.deepcopy(LAB)
+        many["interfaces"]["lan1"] = "LAN"
+        many["address_groups"] = [{"name": "g", "members": ["lan-net", "blocked-pc", "web-server"]}]
+        many["isolated"] = ["g"]
+        many["services"].append({"name": "mix", "protocol": "udp", "ports": [53, "50-60", "1000-2000"]})
+        many["rules"].append(rule(name="N" * 32, source=["g"], services=["mix", "web", "ping"], action="reject", log=True))
+        many["outbound_nat"].append({"name": "d", "src_zone": "DMZ", "snat_to": "198.51.100.1"})
+        for data in [LAB, many, {"version": 1, "interfaces": {}}]:
+            # A new network namespace keeps this away from the machine's rules.
+            done = subprocess.run(["unshare", "-n", "nft", "-f", "-"], input=text(data), text=True, capture_output=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
