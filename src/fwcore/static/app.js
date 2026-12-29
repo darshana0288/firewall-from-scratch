@@ -8,7 +8,7 @@ const EMPTY = {
   isolated_devices: [], guest_networks: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null;
+let session = null, live = null, draft = null, audit = [], traffic = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
 
 /* ---------- small helpers ---------- */
 
@@ -32,7 +32,7 @@ const stored = {
 };
 
 async function call(path, data, background = false) {
-  const options = { headers: {}, signal: AbortSignal.timeout(20000) };
+  const options = { headers: {}, signal: AbortSignal.timeout(background ? 5000 : 20000) };
   if (background) options.headers["X-Background"] = "1";
   if (data !== undefined) {
     options.method = "POST";
@@ -44,7 +44,9 @@ async function call(path, data, background = false) {
   try {
     reply = await fetch(path, options);
     body = await reply.json();
+    offline = false;
   } catch {
+    offline = true;
     throw new Error("The firewall did not answer. Check your connection and try again.");
   }
   if (reply.status === 401 && session && session.user) {
@@ -446,7 +448,7 @@ const PAGES = {
     h("div", { className: "head" }, h("h1", {}, "History"),
       live.previous && !live.pending && button(`Bring back version ${live.previous}`, () => dialog(`Bring back version ${live.previous}?`, (close) => form(
         h("p", {}, "It replaces the current rules and ends open connections. You then have 90 seconds to confirm."), "Bring it back",
-        async () => { waiting(await call("/api/restore", { version: live.previous })); close(); await refresh(); }, close)))),
+        async () => { const result = await call("/api/restore", { version: live.previous }); close(); await waiting(result); }, close)))),
     h("section", {}, h("p", { className: "soft" }, live.confirmed ? `Version ${live.confirmed} is saved and loads at every start.` : "No version is saved yet."),
       h("div", { className: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Time", "Event", "User", "From", "Details"].map((t) => h("th", {}, t)))),
@@ -456,8 +458,16 @@ const PAGES = {
 
 /* ---------- applying a change ---------- */
 
-function waiting(result) {
+// The change may have cut this page off, so show the countdown before asking the firewall anything else.
+async function waiting(result, config) {
   stored.set("confirm", { version: result.version, token: result.token });
+  stored.set("draft", null);
+  if (config) draft = clone(config);
+  renew = true;
+  live.pending = pendingSeen = result.version;
+  deadline = Date.now() + result.seconds * 1000;
+  render();
+  await refresh(true).catch(render);
 }
 
 async function review() {
@@ -470,11 +480,9 @@ async function review() {
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "end", checked: takesAccessAway() }), "End existing connections. Others may see a brief interruption"),
     h("details", {}, h("summary", {}, "Show the generated nftables rules"), h("pre", {}, preview.rules)),
   ], "Apply", async (data) => {
-    waiting(await call("/api/apply", { config: draft, end_connections: data.has("end") }));
-    stored.set("draft", null);
+    const result = await call("/api/apply", { config: draft, end_connections: data.has("end") });
     close();
-    draft = null;
-    await refresh();
+    await waiting(result, draft);
   }, close));
 }
 
@@ -487,13 +495,15 @@ function bar() {
     };
     return h("div", { className: "bar waiting", role: "status" },
       h("span", { className: "clock", id: "clock" }, clockText()),
-      h("p", {}, mine && mine.version === live.pending
+      h("p", {}, offline ? "The firewall does not answer. If your change cut you off, wait: the old rules come back when the time is up, and this page continues by itself."
+        : mine && mine.version === live.pending
         ? `Version ${live.pending} is running. Keep it, or the old rules come back when the time is up.`
         : `Version ${live.pending} is waiting for a confirm from where it was started.`),
       problem,
       button("Undo now", run("/api/cancel", {})),
       mine && mine.version === live.pending && button("Keep these rules", run("/api/confirm", { token: mine.token }), "main"));
   }
+  if (offline) return h("div", { className: "bar waiting", role: "status" }, h("p", {}, "The firewall does not answer. This page shows old information and keeps trying."));
   if (!isChanged()) return null;
   return h("div", { className: "bar" }, h("p", {}, "You have changes that are not applied yet."),
     button("Discard", () => { draft = active(); save(); }), button("Review and apply", review, "main"));
@@ -525,7 +535,8 @@ async function refresh(background = false) {
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "History") audit = await call("/api/audit", undefined, background);
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
-  if (pendingSeen && !live.pending) { stored.set("confirm", null); draft = null; }
+  if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
+  if (renew) { draft = null; renew = false; }
   pendingSeen = live.pending;
   if (!draft) draft = { ...clone(EMPTY), ...(stored.get("draft") || active()) };
   const { seconds_left: _, ...rest } = live;
@@ -549,10 +560,15 @@ async function start() {
 }
 
 setInterval(() => { const clock = document.getElementById("clock"); if (clock) clock.textContent = clockText(); }, 250);
-let ticks = 0;
-setInterval(() => {
+let ticks = 0, asking = false;
+setInterval(async () => {
   ticks += 1;
-  if (session && session.user && live && (live.pending || ticks % 5 === 0)) refresh(true).catch(() => {});
+  if (asking || !(session && session.user && live && (live.pending || offline || ticks % 5 === 0))) return;
+  const before = offline;
+  asking = true;
+  await refresh(true).catch(() => {});
+  asking = false;
+  if (session && session.user && live && draft && offline !== before) render();
 }, 3000);
 addEventListener("hashchange", start);
 start();
