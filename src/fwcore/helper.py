@@ -1,7 +1,8 @@
 """The privileged service: owns the rules and the countdown.
 
-It listens on a Unix socket only. Root may do everything. The web app runs
-as its own user and may only read the status and pass on a confirm.
+It listens on a Unix socket only, open to root and the web app's group. The
+web app can ask for a change, but the rules here always hold: a change must
+compile, starts a countdown, and needs a confirm over a new connection.
 """
 import grp
 import json
@@ -19,13 +20,15 @@ from .model import ConfigError
 
 SOCKET = "/run/fwcore/helper.sock"
 MAX_REQUEST = 1024 * 1024
-WEB_MAY = ("status", "confirm")
 _ARGUMENTS = {
     "status": (),
-    "confirm": ("token", "opened_at"),
-    "apply": ("text", "seconds", "end_connections"),
-    "cancel": (),
-    "restore": ("version", "seconds"),
+    "overview": (),
+    "confirm": ("token", "opened_at", "who"),
+    "apply": ("text", "seconds", "end_connections", "who"),
+    "cancel": ("who",),
+    "restore": ("version", "seconds", "who"),
+    "audit_read": ("limit",),
+    "audit_add": ("event", "who", "detail"),
 }
 log = logging.getLogger("fwcore")
 
@@ -38,12 +41,12 @@ def answer(engine: Engine, uid: int, line: bytes) -> dict:
         action = request.pop("do")
         if action not in _ARGUMENTS or set(request) - set(_ARGUMENTS[action]):
             raise ApplyError("unknown request")
-        if uid != 0 and action not in WEB_MAY:
-            raise ApplyError("not allowed")
+        if uid != 0 and "who" in _ARGUMENTS[action] and request.get("who", {}).get("user") in (None, "console", "firewall"):
+            raise ApplyError("the web app must say which user it acts for")
         return {"ok": getattr(engine, action)(**request)}
     except (ApplyError, ConfigError, KernelError) as error:
         return {"error": str(error)}
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
         return {"error": "bad request"}
     except Exception:
         log.exception("request failed")
@@ -85,12 +88,8 @@ def ask(action: str, path: str = SOCKET, **arguments) -> dict:
     return reply["ok"]
 
 
-def serve(engine: Engine, path: str = SOCKET, group: str | None = None) -> None:
-    stopping = threading.Event()
-    for name in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(name, lambda *_: (stopping.set(), wake.set()))
-    wake = threading.Event()
-    engine.start()
+def listen(engine: Engine, path: str, group: str | None = None) -> _Server:
+    """Answer requests on a Unix socket in the background."""
     if os.path.lexists(path):
         os.unlink(path)
     old = os.umask(0o177)
@@ -101,8 +100,18 @@ def serve(engine: Engine, path: str = SOCKET, group: str | None = None) -> None:
     if group:
         os.chown(path, 0, grp.getgrnam(group).gr_gid)
         os.chmod(path, 0o660)
-    server.engine, server.wake = engine, wake
+    server.engine, server.wake = engine, threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def serve(engine: Engine, path: str = SOCKET, group: str | None = None) -> None:
+    stopping = threading.Event()
+    engine.start()
+    server = listen(engine, path, group)
+    wake = server.wake
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: (stopping.set(), wake.set()))
     log.info("ready")
     # The countdown runs here, in the main thread, whatever clients do.
     while not stopping.is_set():

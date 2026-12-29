@@ -1,5 +1,5 @@
 [Unit]
-Description=Firewall: confirm page
+Description=Firewall: web interface
 After=fwcore-helper.service network.target
 StartLimitIntervalSec=0
 
@@ -8,8 +8,11 @@ ExecStart=/usr/local/sbin/fwctl web
 User=fwcore
 Restart=always
 RestartSec=1
+StateDirectory=fwcore-web
+StateDirectoryMode=0700
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 RestrictAddressFamilies=AF_UNIX AF_INET
 ProtectSystem=strict
 ProtectHome=yes

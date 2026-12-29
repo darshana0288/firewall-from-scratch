@@ -79,6 +79,24 @@ def end_connections() -> None:
         raise KernelError(f"could not end existing connections: {os.strerror(-code)}")
 
 
+def interfaces() -> list[dict]:
+    """The machine's network interfaces, without loopback."""
+    try:
+        done = subprocess.run(["ip", "-j", "addr"], text=True, capture_output=True, timeout=10, check=True)
+        found = json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise KernelError(f"could not list the interfaces: {error}") from None
+    return [
+        {
+            "name": item["ifname"],
+            "up": item.get("operstate") == "UP",
+            "addresses": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet"],
+        }
+        for item in found
+        if item["ifname"] != "lo"
+    ]
+
+
 def warnings(interfaces) -> list[str]:
     """Things that can make the rules behave differently from what they say."""
     found = []

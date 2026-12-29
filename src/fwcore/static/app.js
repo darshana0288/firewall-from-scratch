@@ -1,0 +1,472 @@
+"use strict";
+const ZONES = ["WAN", "LAN", "DMZ", "MGMT"];
+const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access" };
+const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and answer" };
+const EMPTY = {
+  version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
+  services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
+};
+const app = document.getElementById("app");
+let session = null, live = null, draft = null, audit = [], page = "Overview", deadline = 0, pendingSeen = null;
+
+/* ---------- small helpers ---------- */
+
+// Text always goes in as text, never as HTML.
+function h(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node && key !== "list") node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const button = (text, onclick, kind = "", more = {}) => h("button", { type: "button", className: kind, onclick, ...more }, text);
+const stored = {
+  get: (key) => JSON.parse(sessionStorage.getItem(key) || "null"),
+  set: (key, value) => value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, JSON.stringify(value)),
+};
+
+async function call(path, data, background = false) {
+  const options = { headers: {}, signal: AbortSignal.timeout(20000) };
+  if (background) options.headers["X-Background"] = "1";
+  if (data !== undefined) {
+    options.method = "POST";
+    options.headers["Content-Type"] = "application/json";
+    if (session && session.csrf) options.headers["X-CSRF-Token"] = session.csrf;
+    options.body = JSON.stringify(data);
+  }
+  let reply, body;
+  try {
+    reply = await fetch(path, options);
+    body = await reply.json();
+  } catch {
+    throw new Error("The firewall did not answer. Check your connection and try again.");
+  }
+  if (reply.status === 401 && session && session.user) {
+    session = null;
+    start();
+  }
+  if (!reply.ok) throw new Error(body.error);
+  return body;
+}
+
+// Runs a form's action, shows what went wrong, and prevents double clicks.
+function form(fields, submitText, action, cancel) {
+  const problem = h("p", { className: "error", role: "alert" });
+  const submit = h("button", { className: "main" }, submitText);
+  return h("form", {
+    noValidate: true,
+    onsubmit: async (event) => {
+      event.preventDefault();
+      problem.textContent = "";
+      submit.disabled = true;
+      try { await action(new FormData(event.target)); } catch (error) { problem.textContent = error.message; }
+      submit.disabled = false;
+    },
+  }, fields, problem, h("div", { className: "actions" }, cancel && button("Cancel", cancel), submit));
+}
+const field = (label, input, hint) => h("label", { className: "field" }, label, input, hint && h("span", { className: "hint" }, hint));
+const input = (name, more = {}) => h("input", { name, autocomplete: "off", ...more });
+
+function dialog(title, build) {
+  const box = h("dialog", { onclose: () => box.remove() });
+  box.append(h("h2", {}, title), ...[build(() => box.close())].flat());
+  document.body.append(box);
+  box.showModal();
+}
+
+/* ---------- signed out ---------- */
+
+const OTP = { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 };
+
+function gate(title, ...content) {
+  app.replaceChildren(h("div", { className: "gate" }, h("h1", {}, title), ...content));
+}
+
+function showLogin() {
+  if (!session.has_admin) {
+    return gate("Create the admin login", h("p", {}, "On the firewall, run this command and open the link it prints:"),
+      h("pre", {}, "sudo fwctl setup-code"));
+  }
+  gate("Sign in to the firewall", form([
+    field("User name", input("user", { autocomplete: "username" })),
+    field("Password", input("password", { type: "password", autocomplete: "current-password" })),
+    field("Phone code", input("otp", OTP), "The 6 digits from your authenticator app"),
+  ], "Sign in", async (data) => {
+    await call("/api/login", Object.fromEntries(data));
+    await start();
+  }));
+}
+
+async function showSetup(code) {
+  let made;
+  try { made = await call("/api/setup/start", { code }); } catch (error) {
+    return gate("Create the admin login", h("p", { className: "error" }, error.message));
+  }
+  gate("Create the admin login",
+    h("p", {}, "Scan this with an authenticator app on your phone, such as 1Password or Google Authenticator."),
+    h("img", { src: made.qr, alt: "QR code for your authenticator app" }),
+    h("details", {}, h("summary", {}, "Can't scan it?"), h("p", {}, "Type this key into the app: ", h("code", {}, made.secret))),
+    form([
+      field("User name", input("user", { autocomplete: "username", value: "admin" })),
+      field("Password", input("password", { type: "password", autocomplete: "new-password" }), "At least 12 characters. Do not reuse another password"),
+      field("Password again", input("again", { type: "password", autocomplete: "new-password" })),
+      field("Phone code", input("otp", OTP), "The 6 digits the app shows now"),
+    ], "Create login", async (data) => {
+      if (data.get("password") !== data.get("again")) throw new Error("The two passwords are different.");
+      await call("/api/setup/finish", { code, user: data.get("user"), password: data.get("password"), otp: data.get("otp") });
+      history.replaceState(null, "", "/");
+      await start();
+    }));
+}
+
+function showConfirm(token) {
+  gate("Keep the new firewall rules?",
+    h("p", {}, "This page loaded, so you can still reach the firewall. If you do nothing, the old rules come back."),
+    form([], "Keep the new rules", async () => {
+      const done = await call("/api/confirm", { token });
+      history.replaceState(null, "", "/");
+      gate(`Version ${done.version} is saved`, h("p", {}, "The new rules stay, also after a restart."), button("Open the firewall", start, "main"));
+    }));
+}
+
+/* ---------- configuration: checks and wording ---------- */
+
+const active = () => ({ ...clone(EMPTY), ...(live.config || {}) });
+const isChanged = () => !same(draft, active());
+
+function save() {
+  stored.set("draft", isChanged() ? draft : null);
+  render();
+}
+
+// Changes that take access away should also end connections that are already open.
+function takesAccessAway() {
+  const old = active(), has = (list, item) => list.some((other) => same(other, item));
+  return old.rules.some((r) => r.action === "allow" && !has(draft.rules, r)) ||
+    draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
+    !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
+    old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated"].some((key) => !same(old[key], draft[key]));
+}
+
+const words = (list, none) => list && list.length ? list.join(", ") : none;
+const allAddresses = () => [...draft.addresses, ...draft.address_groups].map((a) => a.name);
+
+function numberOr(text) {
+  const value = text.trim();
+  return /^[0-9]+$/.test(value) ? Number(value) : value;
+}
+const ports = (text) => text.split(",").map(numberOr).filter((p) => p !== "");
+
+// Where a name is used, so it is not deleted from under a rule.
+function usedBy(kind, name) {
+  const places = [];
+  if (kind === "services") draft.rules.forEach((r) => (r.services || []).includes(name) && places.push(`rule ${r.name}`));
+  if (kind === "addresses" || kind === "address_groups") {
+    draft.rules.forEach((r) => [...(r.source || []), ...(r.destination || [])].includes(name) && places.push(`rule ${r.name}`));
+    draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
+    if (draft.isolated.includes(name)) places.push("isolated devices");
+  }
+  return places;
+}
+
+function rename(kind, from, to) {
+  const swap = (list) => (list || []).map((name) => name === from ? to : name);
+  for (const rule of draft.rules) {
+    if (kind === "services" && rule.services) rule.services = swap(rule.services);
+    if (kind !== "services" && rule.source) rule.source = swap(rule.source);
+    if (kind !== "services" && rule.destination) rule.destination = swap(rule.destination);
+  }
+  if (kind !== "services") {
+    draft.address_groups.forEach((group) => { group.members = swap(group.members); });
+    draft.isolated = swap(draft.isolated);
+  }
+}
+
+/* ---------- editing one item ---------- */
+
+const NAME = { key: "name", label: "Name", hint: "Letters, digits, - and _. Start with a letter" };
+const zone = (key, label, zones = ZONES) => ({ key, label, type: "select", options: () => zones.map((z) => [z, `${z}, ${ZONE_HELP[z]}`]) });
+const KINDS = {
+  rules: {
+    title: "rule", fields: [NAME, zone("src_zone", "From"), zone("dst_zone", "To"),
+      { key: "source", label: "Source devices", type: "multi", options: allAddresses, hint: "None ticked means any" },
+      { key: "destination", label: "Destination devices", type: "multi", options: allAddresses, hint: "None ticked means any" },
+      { key: "services", label: "Services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means any" },
+      { key: "action", label: "What to do", type: "select", options: () => Object.entries(ACTIONS) },
+      { key: "log", label: "Write matches to the log", type: "bool" },
+      { key: "enabled", label: "Rule is on", type: "bool", initial: true }],
+  },
+  port_forwards: {
+    title: "port forward", fields: [NAME,
+      { key: "protocol", label: "Protocol", type: "select", options: () => [["tcp", "TCP"], ["udp", "UDP"]] },
+      { key: "port", label: "Port on the internet side", type: "number" },
+      zone("to_zone", "Send to zone", ["DMZ", "LAN"]),
+      { key: "to_address", label: "Send to address", hint: "For example 10.2.0.10" },
+      { key: "to_port", label: "Port on that device", type: "number", optional: true, hint: "Leave empty to use the same port" },
+      { key: "log", label: "Write matches to the log", type: "bool" }],
+  },
+  outbound_nat: {
+    title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT"]),
+      { key: "snat_to", label: "Fixed internet address", optional: true, hint: "Leave empty to use the firewall's own address" }],
+  },
+  addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
+  address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
+  services: {
+    title: "service", fields: [NAME,
+      { key: "protocol", label: "Protocol", type: "select", options: () => [["tcp", "TCP"], ["udp", "UDP"], ["icmp", "ICMP (ping)"]] },
+      { key: "ports", label: "Ports", type: "ports", hint: "For example 80, 443, 8000-8010. Leave empty for ICMP" }],
+  },
+};
+
+function control(spec, value) {
+  if (spec.type === "bool") return h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, checked: value ?? spec.initial ?? false }), spec.label);
+  if (spec.type === "multi") {
+    const options = spec.options();
+    return h("fieldset", {}, h("legend", {}, spec.label), h("div", { className: "choices" }, options.length
+      ? options.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || []).includes(name) }), name))
+      : h("span", { className: "hint" }, "Nothing to choose yet. Add some on the Objects page")), spec.hint && h("span", { className: "hint" }, spec.hint));
+  }
+  if (spec.type === "select") return field(spec.label, h("select", { name: spec.key }, spec.options().map(([key, text]) => h("option", { value: key, selected: key === value }, text))));
+  return field(spec.label, input(spec.key, { value: Array.isArray(value) ? value.join(", ") : value ?? "" }), spec.hint);
+}
+
+function read(spec, data) {
+  if (spec.type === "bool") return data.has(spec.key);
+  if (spec.type === "multi") return data.getAll(spec.key);
+  const text = data.get(spec.key).trim();
+  if (spec.optional && !text) return undefined;
+  if (spec.type === "ports") return ports(text);
+  return spec.type === "number" ? numberOr(text) : text;
+}
+
+function edit(kind, index = null, preset = {}) {
+  const { title, fields } = KINDS[kind], old = index === null ? null : draft[kind][index];
+  dialog(`${old ? "Edit" : "Add"} ${title}`, (close) => form(fields.map((spec) => control(spec, (old || preset)[spec.key])), "Save to draft", async (data) => {
+    const item = {};
+    for (const spec of fields) {
+      const value = read(spec, data);
+      if (value !== undefined) item[spec.key] = value;
+    }
+    const before = clone(draft);
+    if (old) {
+      draft[kind][index] = item;
+      if (old.name !== item.name) rename(kind, old.name, item.name);
+    } else draft[kind].push(item);
+    // The firewall itself checks the draft, so the page cannot disagree with it.
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
+function remove(kind, index) {
+  const { name } = draft[kind][index], places = usedBy(kind, name);
+  if (places.length) {
+    return dialog(`${name} is in use`, (close) => [h("p", {}, `Remove it from ${places.join(", ")} first.`), h("div", { className: "actions" }, button("Close", close, "main"))]);
+  }
+  draft[kind].splice(index, 1);
+  save();
+}
+
+function table(kind, columns, empty, ordered = false) {
+  const items = draft[kind];
+  if (!items.length) return h("p", { className: "soft" }, empty);
+  const move = (index, by) => { items.splice(index + by, 0, items.splice(index, 1)[0]); save(); };
+  return h("div", { className: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, columns.map(([title]) => h("th", {}, title)), h("th", {}))),
+    h("tbody", {}, items.map((item, index) => h("tr", { className: item.enabled === false ? "off" : "" },
+      columns.map(([, show]) => h("td", {}, show(item))),
+      h("td", { className: "tools" },
+        ordered && button("Up", () => move(index, -1), "plain", { disabled: index === 0, ariaLabel: `Move ${item.name} up` }),
+        ordered && button("Down", () => move(index, 1), "plain", { disabled: index === items.length - 1, ariaLabel: `Move ${item.name} down` }),
+        button("Edit", () => edit(kind, index), "plain", { ariaLabel: `Edit ${item.name}` }),
+        button("Delete", () => remove(kind, index), "plain danger", { ariaLabel: `Delete ${item.name}` })))))));
+}
+const part = (title, note, add, ...content) => h("section", {}, h("div", { className: "head" }, h("h2", {}, title), add), note && h("p", { className: "soft" }, note), ...content);
+
+/* ---------- pages ---------- */
+
+const interfacesIn = (z) => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === z);
+
+function crossing(from, to) {
+  if (from === to) return h("span", { className: "none" }, "Same zone");
+  if (!interfacesIn(from).length || !interfacesIn(to).length) return h("span", { className: "none" }, "Not connected");
+  const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && r.src_zone === from && r.dst_zone === to).length;
+  const forwards = from === "WAN" ? draft.port_forwards.filter((f) => f.to_zone === to).length : 0;
+  const text = [allowed && `${allowed} allow ${allowed > 1 ? "rules" : "rule"}`, forwards && `${forwards} port ${forwards > 1 ? "forwards" : "forward"}`].filter(Boolean).join(", ");
+  return button(text || "Blocked", () => text ? go(allowed ? "Rules" : "NAT") : edit("rules", null, { src_zone: from, dst_zone: to }),
+    text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
+}
+
+const PAGES = {
+  Overview() {
+    const names = [...new Set([...live.interfaces.map((i) => i.name), ...Object.keys(draft.interfaces)])];
+    const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
+    const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
+    return [
+      h("h1", {}, "Who can reach what"),
+      h("section", {},
+        h("p", {}, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
+        h("div", { className: "scroll" }, h("table", { className: "crossing" },
+          h("thead", {}, h("tr", {}, h("td", {}), ZONES.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
+          h("tbody", {}, ZONES.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), ZONES.map((to) => h("td", {}, crossing(from, to)))))))),
+        h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic.")),
+      live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
+      part("Interfaces", "Choose which zone each network connection belongs to. An interface without a zone is blocked.", null,
+        h("div", { className: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
+          h("tbody", {}, names.map((name) => {
+            const found = live.interfaces.find((i) => i.name === name);
+            return h("tr", {}, h("td", {}, name), h("td", {}, found ? (found.up ? "Connected" : "Down") : "Missing"), h("td", {}, words(found && found.addresses, "None")),
+              h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
+                h("option", { value: "" }, "No zone"), ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
+          }))))),
+      part("Access to the firewall itself", "Keep port 443 open for this page. SSH uses 22 and Cockpit uses 9090.", null,
+        h("div", { className: "choices" }, ["LAN", "MGMT"].map((z) => h("label", { className: "check" },
+          h("input", { type: "checkbox", checked: draft.management.zones.includes(z), onchange: (e) => setManaged(z, e.target.checked) }), `Allow from ${z}`))),
+        field("Open ports", input("ports", { value: draft.management.tcp_ports.join(", "), onchange: (e) => { draft.management.tcp_ports = ports(e.target.value); save(); } }))),
+    ];
+  },
+  Rules: () => [
+    h("div", { className: "head" }, h("h1", {}, "Rules"), button("Add rule", () => edit("rules"), "main")),
+    h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides. Traffic that matches no rule is blocked."),
+      table("rules", [
+        ["Name", (r) => r.name], ["Direction", (r) => `${r.src_zone} to ${r.dst_zone}`], ["Source", (r) => words(r.source, "Any")],
+        ["Destination", (r) => words(r.destination, "Any")], ["Services", (r) => words(r.services, "Any")],
+        ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
+      ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
+  ],
+  NAT: () => [
+    h("h1", {}, "NAT"),
+    part("Port forwards", "Let people on the internet reach one port on one of your servers.", button("Add port forward", () => edit("port_forwards"), "main"),
+      table("port_forwards", [["Name", (f) => f.name], ["Internet port", (f) => `${f.port} ${f.protocol.toUpperCase()}`],
+        ["Goes to", (f) => `${f.to_address}:${f.to_port || f.port}`], ["Zone", (f) => f.to_zone]], "No port forwards. Nothing inside can be reached from the internet.")),
+    part("Outbound translation", "Devices in a zone share the firewall's internet address. A rule must still allow the traffic.", button("Add outbound translation", () => edit("outbound_nat")),
+      table("outbound_nat", [["Name", (n) => n.name], ["Traffic from", (n) => n.src_zone], ["Appears as", (n) => n.snat_to || "The firewall's address"]], "None yet. A LAN with private addresses needs this to reach the internet.")),
+  ],
+  Objects: () => [
+    h("h1", {}, "Objects"),
+    part("Addresses", "Give devices and networks a name, then use the name in rules.", button("Add address", () => edit("addresses"), "main"),
+      table("addresses", [["Name", (a) => a.name], ["Address", (a) => a.value]], "No addresses yet.")),
+    part("Groups", null, button("Add group", () => edit("address_groups")), table("address_groups", [["Name", (g) => g.name], ["Members", (g) => words(g.members, "None")]], "No groups yet.")),
+    part("Services", null, button("Add service", () => edit("services")), table("services", [["Name", (s) => s.name], ["Protocol", (s) => s.protocol.toUpperCase()], ["Ports", (s) => words(s.ports, "None")]], "No services yet. Add one such as web, TCP 80 and 443.")),
+  ],
+  History: () => [
+    h("div", { className: "head" }, h("h1", {}, "History"),
+      live.previous && !live.pending && button(`Bring back version ${live.previous}`, () => dialog(`Bring back version ${live.previous}?`, (close) => form(
+        h("p", {}, "It replaces the current rules and ends open connections. You then have 90 seconds to confirm."), "Bring it back",
+        async () => { waiting(await call("/api/restore", { version: live.previous })); close(); await refresh(); }, close)))),
+    h("section", {}, h("p", { className: "soft" }, live.confirmed ? `Version ${live.confirmed} is saved and loads at every start.` : "No version is saved yet."),
+      h("div", { className: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Time", "Event", "User", "From", "Details"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, audit.map((e) => h("tr", {}, h("td", {}, new Date(e.time * 1000).toLocaleString()), h("td", {}, e.event), h("td", {}, e.user), h("td", {}, e.source), h("td", {}, e.detail))))))),
+  ],
+};
+
+/* ---------- applying a change ---------- */
+
+function waiting(result) {
+  stored.set("confirm", { version: result.version, token: result.token });
+}
+
+async function review() {
+  let preview;
+  try { preview = await call("/api/preview", { config: draft }); } catch (error) {
+    return dialog("This draft has a problem", (close) => [h("p", { className: "error" }, error.message), h("div", { className: "actions" }, button("Close", close, "main"))]);
+  }
+  dialog("Apply this change?", (close) => form([
+    h("p", {}, "The new rules start at once. You then have 90 seconds to confirm that you can still reach the firewall. Otherwise the old rules come back."),
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "end", checked: takesAccessAway() }), "End existing connections. Others may see a brief interruption"),
+    h("details", {}, h("summary", {}, "Show the generated nftables rules"), h("pre", {}, preview.rules)),
+  ], "Apply", async (data) => {
+    waiting(await call("/api/apply", { config: draft, end_connections: data.has("end") }));
+    stored.set("draft", null);
+    close();
+    draft = null;
+    await refresh();
+  }, close));
+}
+
+function bar() {
+  if (live.pending) {
+    const mine = stored.get("confirm"), problem = h("p", { className: "error", role: "alert" });
+    const run = (path, data) => async (event) => {
+      event.target.disabled = true;
+      try { await call(path, data); stored.set("confirm", null); draft = null; await refresh(); } catch (error) { problem.textContent = error.message; event.target.disabled = false; }
+    };
+    return h("div", { className: "bar waiting", role: "status" },
+      h("span", { className: "clock", id: "clock" }, clockText()),
+      h("p", {}, mine && mine.version === live.pending
+        ? `Version ${live.pending} is running. Keep it, or the old rules come back when the time is up.`
+        : `Version ${live.pending} is waiting for a confirm from where it was started.`),
+      problem,
+      button("Undo now", run("/api/cancel", {})),
+      mine && mine.version === live.pending && button("Keep these rules", run("/api/confirm", { token: mine.token }), "main"));
+  }
+  if (!isChanged()) return null;
+  return h("div", { className: "bar" }, h("p", {}, "You have changes that are not applied yet."),
+    button("Discard", () => { draft = active(); save(); }), button("Review and apply", review, "main"));
+}
+
+function clockText() {
+  const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+/* ---------- frame ---------- */
+
+function go(name) { page = name; if (name === "History") refresh(); render(); scrollTo(0, 0); }
+
+function render() {
+  const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
+  app.replaceChildren(h("div", { className: "frame" },
+    h("nav", { ariaLabel: "Pages" }, h("strong", {}, "Firewall"),
+      Object.keys(PAGES).map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, name)),
+      h("div", { className: "who" }, h("p", { className: "soft" }, `Signed in as ${session.user}`),
+        button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"))),
+    h("main", {}, bar(), ...PAGES[page]().filter(Boolean))));
+  if (focused) [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused)?.focus();
+}
+
+async function refresh(background = false) {
+  const before = live && JSON.stringify([live, audit]);
+  live = await call("/api/overview", undefined, background);
+  if (page === "History") audit = await call("/api/audit", undefined, background);
+  deadline = Date.now() + (live.seconds_left || 0) * 1000;
+  if (pendingSeen && !live.pending) { stored.set("confirm", null); draft = null; }
+  pendingSeen = live.pending;
+  if (!draft) draft = { ...clone(EMPTY), ...(stored.get("draft") || active()) };
+  const { seconds_left: _, ...rest } = live;
+  live = rest;
+  // Redrawing would interrupt someone who is typing or has a menu open.
+  if (!background || before !== JSON.stringify([live, audit])) render();
+}
+
+async function start() {
+  const [kind, code] = location.hash.slice(1).split("=");
+  live = draft = null;
+  if (kind === "confirm" && code) { session = null; return showConfirm(code); }
+  if (kind === "setup" && code) { session = null; return showSetup(code); }
+  try {
+    session = await call("/api/session");
+    if (!session.user) return showLogin();
+    await refresh();
+  } catch (error) {
+    gate("The firewall did not answer", h("p", { className: "error" }, error.message), button("Try again", start, "main"));
+  }
+}
+
+setInterval(() => { const clock = document.getElementById("clock"); if (clock) clock.textContent = clockText(); }, 250);
+let ticks = 0;
+setInterval(() => {
+  ticks += 1;
+  if (session && session.user && live && (live.pending || ticks % 5 === 0)) refresh(true).catch(() => {});
+}, 3000);
+addEventListener("hashchange", start);
+start();

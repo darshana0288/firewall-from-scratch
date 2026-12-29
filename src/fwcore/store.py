@@ -10,6 +10,21 @@ from pathlib import Path
 KEEP = 50
 
 
+def write_file(path: Path, text: str) -> None:
+    """Replace a file so that a crash leaves the old or the new one, never half."""
+    temporary = path.with_name(path.name + ".tmp")
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
 @dataclass(frozen=True)
 class State:
     confirmed: int | None = None
@@ -29,20 +44,6 @@ class Store:
             fcntl.flock(file, fcntl.LOCK_EX)
             yield
 
-    def _write(self, name: str, text: str) -> None:
-        """Replace a file so that a crash leaves the old or the new one, never half."""
-        temporary = self.directory / (name + ".tmp")
-        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, self.directory / name)
-        folder = os.open(self.directory, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
-
     def state(self) -> State:
         try:
             return State(**json.loads((self.directory / "state.json").read_text(encoding="utf-8")))
@@ -50,7 +51,7 @@ class Store:
             return State()
 
     def set_state(self, state: State) -> None:
-        self._write("state.json", json.dumps(asdict(state)))
+        write_file(self.directory / "state.json", json.dumps(asdict(state)))
 
     def versions(self) -> list[int]:
         names = (re.fullmatch(r"([0-9]+)\.json", p.name) for p in self.directory.iterdir())
@@ -59,7 +60,7 @@ class Store:
     def add(self, config: str) -> int:
         existing = self.versions()
         number = existing[-1] + 1 if existing else 1
-        self._write(f"{number}.json", config)
+        write_file(self.directory / f"{number}.json", config)
         state = self.state()
         keep = {state.confirmed, state.previous, state.pending}
         for old in existing[: -(KEEP - 1)]:

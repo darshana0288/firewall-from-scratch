@@ -23,15 +23,16 @@ NO_DMZ = {**GOOD, "rules": [r for r in GOOD["rules"] if r["name"] != "lan-to-dmz
 # Runs in the LAN namespace. Opens a connection, waits for Enter, then
 # confirms over that connection.
 CONFIRM = """
-import http.client, json, sys
-c = http.client.HTTPConnection("10.1.0.1", %d, timeout=3)
+import http.client, json, ssl, sys
+c = http.client.HTTPSConnection("10.1.0.1", %d, timeout=5, context=ssl._create_unverified_context())
 c.connect()
 print("connected", flush=True)
 token = sys.stdin.readline().strip()
-c.request("POST", "/confirm", json.dumps({"token": token}))
+c.request("POST", "/api/confirm", json.dumps({"token": token}),
+          {"Content-Type": "application/json", "Origin": "https://10.1.0.1:%d"})
 r = c.getresponse()
 print(r.status, r.read().decode())
-""" % PORT
+""" % (PORT, PORT)
 
 
 @needs_root
@@ -47,11 +48,18 @@ class SafeApplyTest(NetLab):
         shutil.copytree(Path(fwcore.__file__).parent, self.folder / "lib" / "fwcore")
         self.environment = {**os.environ, "PYTHONPATH": str(self.folder / "lib"), "PYTHONDONTWRITEBYTECODE": "1"}
         self.socket = self.folder / "helper.sock"
+        web_state = self.folder / "web"
+        web_state.mkdir()
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=test",
+            "-keyout", str(web_state / "key.pem"), "-out", str(web_state / "cert.pem"))
+        for path in (web_state, *web_state.iterdir()):
+            os.chown(path, NOBODY, NOBODY)
         self.helper = self.start_helper()
         self.web = self.start_web()
 
     def command(self, *args):
-        return [sys.executable, "-m", "fwcore", "--state", str(self.folder / "state"), "--socket", str(self.socket), *args]
+        return [sys.executable, "-m", "fwcore", "--state", str(self.folder / "state"),
+                "--web-state", str(self.folder / "web"), "--socket", str(self.socket), *args]
 
     def ctl(self, *args, ok=True):
         done = subprocess.run(inside("fw", *self.command(*args)), env=self.environment, text=True, capture_output=True)
@@ -86,14 +94,14 @@ class SafeApplyTest(NetLab):
 
     def start_web(self):
         process = self.background(*self.as_nobody(*self.command("web", "--port", str(PORT))))
-        self.wait_for(lambda: self.probe("fw", "127.0.0.1", PORT)[1:] != ["ConnectionRefusedError"])
+        self.wait_for(lambda: self.probe("fw", "127.0.0.1", PORT)[1:] != ["ConnectionRefusedError"], 10)
         return process
 
     def apply(self, config, *options):
         path = self.folder / "config.json"
         path.write_text(json.dumps(config))
         out = self.ctl("apply", str(path), "--port", str(PORT), *options)
-        return out.split("/#")[1].split()[0]
+        return out.split("/#confirm=")[1].split()[0]
 
     def connect(self):
         process = subprocess.Popen(inside("lan", sys.executable, "-c", CONFIRM), text=True,
@@ -207,7 +215,7 @@ class SafeApplyTest(NetLab):
         self.addCleanup(run, *inside("fw", "nft", "delete", "table", "ip", "other"))
         path = self.folder / "config.json"
         path.write_text(json.dumps({**GOOD, "interfaces": {**LAB["interfaces"], "gone0": "LAN"}}))
-        out = self.ctl("apply", str(path))
+        out = self.ctl("apply", str(path), "--port", str(PORT))
         self.assertIn("chain block in table ip other", out)
         self.assertIn("interface gone0 does not exist", out)
         self.assertEqual(out.count("warning:"), 2)
@@ -215,14 +223,15 @@ class SafeApplyTest(NetLab):
     def test_refuses_a_change_that_hides_the_confirm_page(self):
         path = self.folder / "config.json"
         path.write_text(json.dumps(LAB))
-        self.assertIn("add 8088 to management.tcp_ports", self.ctl("apply", str(path), ok=False))
+        self.assertIn("add 8088 to management.tcp_ports", self.ctl("apply", str(path), "--port", str(PORT), ok=False))
 
-    def test_the_web_user_cannot_change_rules(self):
+    def test_other_users_cannot_reach_the_service(self):
         self.apply(GOOD)
+        self.socket.chmod(0o600)  # nobody shares a group with the socket in this test
         script = f"from fwcore.helper import ask; ask('cancel', {str(self.socket)!r})"
         done = subprocess.run(inside("fw", *self.as_nobody(sys.executable, "-c", script)),
                               env=self.environment, text=True, capture_output=True)
-        self.assertIn("ApplyError: not allowed", done.stderr)
+        self.assertIn("Permission denied", done.stderr)
         self.assertEqual(self.status()["pending"], 1)
 
 

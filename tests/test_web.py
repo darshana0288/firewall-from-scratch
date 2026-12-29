@@ -1,0 +1,222 @@
+"""The web app over real HTTPS, with the real service logic and a fake kernel."""
+import http.client
+import json
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from fwcore import helper, web
+from fwcore.audit import Audit
+from fwcore.auth import totp
+from fwcore.engine import Engine
+from fwcore.store import Store
+from tests.test_engine import FakeKernel
+from tests.test_model import lab
+
+PASSWORD = "correct horse battery"
+
+
+class WebTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.certificates = Path(folder.name)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=test",
+                        "-keyout", cls.certificates / "key.pem", "-out", cls.certificates / "cert.pem"], check=True, capture_output=True)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name)
+        for name in ("key.pem", "cert.pem"):
+            (path / name).write_bytes((self.certificates / name).read_bytes())
+        self.kernel = FakeKernel()
+        engine = Engine(Store(path / "state"), self.kernel, audit=Audit(path / "audit.log"))
+        self.service = helper.listen(engine, str(path / "helper.sock"))
+        self.server = web.make_server(path, 0, str(path / "helper.sock"), "127.0.0.1")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        for server in (self.service, self.server):
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        self.port = self.server.server_address[1]
+        self.config = lab(management={"zones": ["MGMT"], "tcp_ports": [self.port]})
+        self.cookie, self.csrf, self.now = None, None, time.time()
+        self.server.auth._clock = lambda: self.now
+
+    def connect(self):
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=5, context=ssl._create_unverified_context())
+        self.addCleanup(connection.close)
+        return connection
+
+    def request(self, method, path, data=None, connection=None, **headers):
+        connection = connection or self.connect()
+        base = {"Origin": f"https://127.0.0.1:{self.port}", "Content-Type": "application/json"} if method == "POST" else {}
+        if self.cookie:
+            base["Cookie"] = self.cookie
+        if self.csrf:
+            base["X-CSRF-Token"] = self.csrf
+        merged = {k.replace("_", "-"): v for k, v in {**base, **headers}.items() if v is not None}
+        connection.request(method, path, json.dumps(data) if data is not None else None, merged)
+        self.reply = connection.getresponse()
+        body = self.reply.read()
+        return self.reply.status, json.loads(body) if "json" in self.reply.headers["Content-Type"] else body.decode()
+
+    def post(self, path, data=None, **options):
+        return self.request("POST", path, data or {}, **options)
+
+    def otp(self):
+        self.now += 30  # a code works only once
+        return totp(self.secret, int(self.now // 30))
+
+    def sign_in(self):
+        code = self.server.auth.new_setup_code()
+        self.secret = self.post("/api/setup/start", {"code": code})[1]["secret"]
+        status, data = self.post("/api/setup/finish", {"code": code, "user": "ana", "password": PASSWORD, "otp": self.otp()})
+        self.assertEqual(status, 200, data)
+        self.remember(data)
+
+    def remember(self, data):
+        self.cookie, self.csrf = self.reply.headers["Set-Cookie"].split(";")[0], data["csrf"]
+
+    def events(self):
+        return [e["event"] for e in self.request("GET", "/api/audit")[1]]
+
+    def test_nothing_works_without_login(self):
+        for path in ("/api/overview", "/api/audit"):
+            self.assertEqual(self.request("GET", path)[0], 401)
+        for path in ("/api/apply", "/api/preview", "/api/restore", "/api/cancel", "/api/logout"):
+            self.assertEqual(self.post(path, {"config": self.config})[0], 401)
+        self.assertIsNone(self.kernel.script)
+        self.assertEqual(self.request("GET", "/api/session")[1], {"has_admin": False, "user": None, "csrf": None})
+
+    def test_login_and_logout(self):
+        self.sign_in()
+        self.assertEqual(self.post("/api/logout")[0], 200)
+        self.assertEqual(self.request("GET", "/api/overview")[0], 401)  # the old cookie is dead, not just forgotten
+        self.cookie = self.csrf = None
+        self.assertEqual(self.post("/api/login", {"user": "ana", "password": "wrong", "otp": self.otp()})[0], 403)
+        status, data = self.post("/api/login", {"user": "ana", "password": PASSWORD, "otp": self.otp()})
+        self.assertEqual(status, 200)
+        for part in ("__Host-", "Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(part, self.reply.headers["Set-Cookie"])
+        self.remember(data)
+        self.assertEqual(self.events(), ["login", "login failed", "logout", "admin set up"])
+
+    def test_lockout_is_recorded(self):
+        self.sign_in()
+        for _ in range(5):
+            self.post("/api/login", {"user": "ana", "password": "wrong", "otp": "1"})
+        status, data = self.post("/api/login", {"user": "ana", "password": PASSWORD, "otp": self.otp()})
+        self.assertEqual((status, "Too many" in data["error"]), (403, True))
+        self.assertIn("locked", self.events())
+
+    def test_replacing_the_admin_signs_everyone_out(self):
+        self.sign_in()
+        old = self.cookie, self.csrf
+        self.sign_in()
+        self.assertEqual(self.request("GET", "/api/overview")[0], 200)
+        self.cookie, self.csrf = old
+        self.assertEqual(self.request("GET", "/api/overview")[0], 401)
+
+    def test_idle_and_old_sessions_end(self):
+        clock = [0.0]
+        sessions = web.Sessions(lambda: clock[0])
+        token, _ = sessions.start("ana")
+        clock[0] += web.IDLE_SECONDS - 1
+        self.assertIsNotNone(sessions.find(token, touch=False))
+        clock[0] += 2
+        self.assertIsNone(sessions.find(token))
+        token, _ = sessions.start("ana")
+        for _ in range(web.SESSION_SECONDS // 1000):
+            clock[0] += 1000
+            self.assertIsNotNone(sessions.find(token))
+        clock[0] += 1000
+        self.assertIsNone(sessions.find(token))
+
+    def test_other_sites_cannot_send_changes(self):
+        self.sign_in()
+        body = {"config": self.config}
+        self.assertEqual(self.post("/api/apply", body, Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.post("/api/apply", body, Origin=None)[0], 403)
+        self.assertEqual(self.post("/api/apply", body, X_CSRF_Token="wrong")[0], 403)
+        self.assertEqual(self.post("/api/apply", body, Content_Type="text/plain")[0], 415)
+        self.assertIsNone(self.kernel.script)
+
+    def test_apply_and_confirm(self):
+        self.sign_in()
+        old, waiting = self.connect(), self.connect()
+        self.request("GET", "/api/session", connection=old)
+        self.request("GET", "/api/session", connection=waiting)
+        status, result = self.post("/api/apply", {"config": self.config}, connection=old)
+        self.assertEqual((status, self.reply.headers["Connection"]), (200, "close"))
+        self.assertIsNotNone(self.kernel.script)
+        # The other browser connection was closed, so it has to come back anew.
+        self.assertEqual(waiting.sock.recv(1), b"")
+        overview = self.request("GET", "/api/overview")[1]
+        self.assertEqual((overview["pending"], overview["config"]), (1, self.config))
+        self.assertNotIn(result["token"], json.dumps(overview))
+        self.assertEqual(self.post("/api/confirm", {"token": "wrong"})[0], 409)
+        self.assertEqual(self.post("/api/confirm", {"token": result["token"]}), (200, {"version": 1}))
+        self.assertEqual(self.events()[:2], ["confirm", "apply"])
+        self.assertEqual(self.request("GET", "/api/audit")[1][0]["user"], "ana")
+
+    def test_cancel_and_restore(self):
+        self.sign_in()
+        self.assertEqual(self.post("/api/restore", {"version": 7})[0], 409)
+        for _ in range(2):
+            token = self.post("/api/apply", {"config": self.config})[1]["token"]
+            self.post("/api/confirm", {"token": token})
+        self.assertEqual(self.post("/api/restore", {"version": 1})[1]["version"], 3)
+        self.assertEqual(self.post("/api/cancel")[1], {"version": 2})
+
+    def test_bad_configurations_are_explained(self):
+        self.sign_in()
+        for path in ("/api/preview", "/api/apply"):
+            self.assertEqual(self.post(path, {"config": {**self.config, "isolated": ["nobody"]}})[0], 409)
+            self.assertEqual(self.post(path, {})[0], 409)
+        status, data = self.post("/api/apply", {"config": lab(management={"tcp_ports": [22]})})
+        self.assertIn("in the management ports", data["error"])
+        self.assertIn("table inet fwcore", self.post("/api/preview", {"config": self.config})[1]["rules"])
+
+    def test_broken_requests(self):
+        for body in ("{", "[]", "5", "\ud800", "[" * 100000):
+            connection = self.connect()
+            connection.request("POST", "/api/login", body.encode("utf-8", "surrogatepass"),
+                               {"Origin": f"https://127.0.0.1:{self.port}", "Content-Type": "application/json"})
+            self.assertEqual(connection.getresponse().status, 400, body[:9])
+        connection = self.connect()
+        connection.putrequest("POST", "/api/login")
+        connection.putheader("Content-Length", "99999999")
+        connection.endheaders()
+        self.assertEqual(connection.getresponse().status, 413)
+        self.assertEqual(self.request("GET", "/../auth.py")[0], 404)
+        self.assertEqual(self.request("GET", "/api/session", Cookie="__Host-fwcore=x; =;")[0], 200)
+
+    def test_pages_and_headers(self):
+        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root")):
+            status, body = self.request("GET", path)
+            self.assertEqual((status, text in body), (200, True))
+            self.assertIn("default-src 'none'", self.reply.headers["Content-Security-Policy"])
+            self.assertEqual(self.reply.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_silent_clients_do_not_block_others(self):
+        silent = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(10)]
+        self.assertEqual(self.request("GET", "/api/session")[0], 200)
+        for s in silent:
+            s.close()
+
+    def test_old_tls_is_refused(self):
+        old = ssl._create_unverified_context()
+        old.maximum_version = ssl.TLSVersion.TLSv1_1
+        with socket.create_connection(("127.0.0.1", self.port)) as raw, self.assertRaises((ssl.SSLError, OSError)):
+            old.wrap_socket(raw)
+
+
+if __name__ == "__main__":
+    unittest.main()

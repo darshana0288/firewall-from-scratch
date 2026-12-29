@@ -1,7 +1,9 @@
 import json
+import stat
 import tempfile
 import unittest
 
+from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.helper import answer
 from fwcore.kernel import EMERGENCY, KernelError
@@ -37,6 +39,9 @@ class FakeKernel:
     def warnings(self, interfaces):
         return []
 
+    def interfaces(self):
+        return [{"name": "lan0", "up": True, "addresses": []}]
+
     def running(self, port):
         return self.script is not None and f"dport {{ {port} }}" in self.script
 
@@ -49,7 +54,8 @@ class EngineTest(unittest.TestCase):
         self.engine = self.restarted()
 
     def restarted(self):
-        return Engine(self.store, self.kernel, lambda: self.now)
+        self.audit = Audit(self.store.directory / "audit.log", lambda: self.now)
+        return Engine(self.store, self.kernel, lambda: self.now, self.audit)
 
     def keep(self, text):
         token = self.engine.apply(text)["token"]
@@ -211,19 +217,48 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(len(self.store.versions()), KEEP + 1)
         self.assertIn(1, self.store.versions())
 
-    def test_web_app_may_only_read_status_and_confirm(self):
+    def test_requests(self):
         def ask(uid, **request):
             return answer(self.engine, uid, json.dumps(request).encode())
 
-        for action in ("apply", "cancel", "restore"):
-            self.assertEqual(ask(33, do=action), {"error": "not allowed"})
-        self.assertNotIn("token", str(ask(33, do="status")))
-        self.assertIn("ok", ask(0, do="apply", text=A))
-        self.assertIn("does not belong", ask(33, do="confirm", token="x", opened_at=1)["error"])
+        for who in ({}, {"who": {}}, {"who": {"user": "console"}}, {"who": "x"}, {"who": None}):
+            self.assertIn("error", ask(33, do="apply", text=A, **who))
+        self.assertIsNone(self.kernel.script)
+        self.assertIn("ok", ask(33, do="apply", text=A, who={"user": "ana", "source": "10.1.0.9"}))
+        self.assertNotIn("token", str(ask(33, do="overview")))
+        self.assertIn("does not belong", ask(33, do="confirm", token="x", opened_at=1, who={"user": "ana"})["error"])
         for action in ("start", "stop", "recover", "boot", "_roll_back", "nope"):
             self.assertEqual(ask(0, do=action), {"error": "unknown request"})
         for line in (b"", b"{", b"[]", b"\xff", b'{"do": 5}', b'{"do": "apply"}'):
             self.assertIn("error", answer(self.engine, 0, line))
+
+    def test_audit_names_who_did_what(self):
+        ana = {"user": "ana", "source": "10.1.0.9"}
+        token = self.engine.apply(A, who=ana)["token"]
+        self.now += 5
+        self.engine.confirm(token, self.now, who=ana)
+        self.engine.apply(B, who=ana)
+        self.now += 90
+        self.engine.tick()
+        self.engine.recover()
+        seen = [(e["event"], e["user"], e["source"]) for e in reversed(self.audit.read())]
+        self.assertEqual(seen, [("apply", "ana", "10.1.0.9"), ("confirm", "ana", "10.1.0.9"), ("apply", "ana", "10.1.0.9"),
+                                ("rollback", "firewall", "local"), ("rollback", "console", "local")])
+        self.assertIn("not confirmed in time; now running version 1", self.audit.read()[1]["detail"])
+
+    def test_audit_file(self):
+        path = self.store.directory / "small.log"
+        audit = Audit(path, lambda: 7, max_bytes=300)
+        for number in range(10):
+            audit.add("login failed", {"user": "x\n{}" * 99}, f"{number}")
+        self.assertEqual(audit.read(1)[0]["detail"], "9")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertLess(path.stat().st_size, 900)
+        with path.open("a") as file:
+            file.write('{"half')
+        self.assertEqual(audit.read(2)[0]["detail"], "9")
+        with self.assertRaises(ApplyError):
+            self.engine.audit_add("confirm", {"user": "ana"})
 
 
 if __name__ == "__main__":

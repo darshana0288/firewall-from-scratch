@@ -4,8 +4,10 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
-from . import helper, web
+from . import helper, kernel
+from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
 from .kernel import KernelError
@@ -16,6 +18,7 @@ from .store import Store
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fwctl", description=__doc__)
     parser.add_argument("--state", default="/var/lib/fwcore", help=argparse.SUPPRESS)
+    parser.add_argument("--web-state", default="/var/lib/fwcore-web", help=argparse.SUPPRESS)
     parser.add_argument("--socket", default=helper.SOCKET, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -30,23 +33,33 @@ def _parser() -> argparse.ArgumentParser:
     restore.add_argument("version", nargs="?", type=int, help="default: the previous confirmed version")
     for command in (apply, restore):
         command.add_argument("--seconds", type=int, default=DEFAULT_SECONDS, help="time to confirm (default %(default)s)")
-        command.add_argument("--port", type=int, default=8088, help="port of the confirm page (default %(default)s)")
+        command.add_argument("--port", type=int, default=443, help="port of the web interface (default %(default)s)")
     add("cancel", "undo the change that is waiting for a confirm")
     add("status", "show the active and pending versions")
     recover = add("recover", "console recovery: reload the last confirmed version, even if the service is down")
     recover.add_argument("--disable", action="store_true", help="remove all rules and stop routing traffic")
     add("boot", "used at startup: load the confirmed version")
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
-    add("web", "run the confirm page").add_argument("--port", type=int, default=8088)
+    add("web", "run the web interface").add_argument("--port", type=int, default=443)
+    add("setup-code", "print a one-time link to create or replace the admin login")
+    add("unlock", "clear a login lockout")
     return parser
+
+
+def _links(port: int, fragment: str) -> None:
+    """Print a link for every address of this machine; one of them is the right one."""
+    suffix = "" if port == 443 else f":{port}"
+    for interface in kernel.interfaces():
+        for address in interface["addresses"]:
+            print(f"  https://{address.split('/')[0]}{suffix}/#{fragment}    ({interface['name']})")
 
 
 def _show_pending(result: dict, port: int) -> None:
     for warning in result["warnings"]:
         print(f"warning: {warning}")
     print(f"Version {result['version']} is active for {result['seconds']} seconds.")
-    print("To keep it, open this link in your browser and press the button:")
-    print(f"  http://<firewall address>:{port}/#{result['token']}")
+    print("To keep it, copy the whole link for your network into your browser and press the button:")
+    _links(port, "confirm=" + result["token"])
     print("If you do nothing, the previous rules come back.")
 
 
@@ -71,14 +84,31 @@ def run(args) -> None:
     elif args.command == "status":
         print(json.dumps(helper.ask("status", args.socket), indent=2))
     elif args.command == "recover":
-        version = Engine(Store(args.state)).recover(args.disable)["version"]
+        version = _engine(args).recover(args.disable)["version"]
         print(f"Active version: {version}" if version else "No rules are active and traffic is not routed.")
     elif args.command == "boot":
-        Engine(Store(args.state)).boot()
+        _engine(args).boot()
     elif args.command == "helper":
-        helper.serve(Engine(Store(args.state)), args.socket, args.group)
+        helper.serve(_engine(args), args.socket, args.group)
     elif args.command == "web":
-        web.serve(args.port, args.socket)
+        from . import web  # needs packages that recovery and boot must not depend on
+
+        web.make_server(args.web_state, args.port, args.socket).serve_forever()
+    elif args.command in ("setup-code", "unlock"):
+        from .auth import Auth
+
+        auth = Auth(args.web_state)
+        if args.command == "unlock":
+            print("Unlocked." if auth.unlock() else "There is no admin login yet. Run: sudo fwctl setup-code")
+        else:
+            code = auth.new_setup_code()
+            print("Copy the whole link for your network into your browser. It works once, for 24 hours.")
+            _links(443, "setup=" + code)
+
+
+def _engine(args) -> Engine:
+    store = Store(args.state)
+    return Engine(store, audit=Audit(Path(args.state) / "audit.log"))
 
 
 def _management_ports(text: str):

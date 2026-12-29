@@ -1,108 +1,339 @@
-"""The unprivileged web app. For now it has one page: confirm a change.
-
-Milestone M3 adds HTTPS and login. Until then the page shows no settings,
-and confirming needs the one-time code from the apply command.
-"""
+"""The unprivileged web app: HTTPS, login, and a small JSON API for the pages."""
+import hashlib
+import hmac
 import json
+import re
+import secrets
+import socket
+import ssl
+import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-from .engine import ApplyError
+import segno
+
+from .auth import Auth, AuthError, Locked
+from .compiler import compile_config
+from .engine import DEFAULT_SECONDS, ApplyError
 from .helper import SOCKET, ask
+from .model import ConfigError, parse
 
-PAGE = b"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Confirm firewall change</title>
-<style>body{font:18px system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem}
-button{font:inherit;padding:.6rem 1.2rem}</style>
-<h1>Keep the new firewall rules?</h1>
-<p>This page loaded, so you can still reach the firewall. If you do nothing, the old rules come back.</p>
-<button id="keep">Keep the new rules</button>
-<p id="result" role="status"></p>
-<script src="/confirm.js"></script>
-</html>
-"""
-SCRIPT = b"""const button = document.getElementById("keep"), result = document.getElementById("result");
-let token = "";
-function readCode() {
-  // Also runs when the full link is pasted into a tab that already shows this page.
-  token = location.hash.slice(1);
-  button.disabled = !token;
-  result.textContent = token ? "" : "The code is missing. Copy the whole link printed by the apply command, including the part after #.";
+IDLE_SECONDS = 30 * 60
+SESSION_SECONDS = 12 * 3600
+MAX_BODY = 1024 * 1024
+MAX_CONNECTIONS = 64
+COOKIE = "__Host-fwcore"
+_STATIC = Path(__file__).parent / "static"
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
-window.addEventListener("hashchange", readCode);
-readCode();
-button.addEventListener("click", async () => {
-  button.disabled = true;
-  try {
-    const reply = await fetch("/confirm", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({token}), signal: AbortSignal.timeout(10000)});
-    const data = await reply.json();
-    result.textContent = reply.ok ? "Done. Version " + data.version + " is now active." : "Not confirmed: " + data.error;
-    button.disabled = reply.ok;
-  } catch { result.textContent = "The firewall did not answer. Try again."; button.disabled = false; }
-});
-"""
+_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+class Sessions:
+    """Signed-in browsers. Kept in memory: a restart signs everyone out."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock, self._mutex, self._all = clock, threading.Lock(), {}
+
+    @staticmethod
+    def _key(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def start(self, user: str) -> tuple[str, dict]:
+        token, now = secrets.token_urlsafe(32), self._clock()
+        session = {"user": user, "csrf": secrets.token_urlsafe(24), "started": now, "seen": now}
+        with self._mutex:
+            self._all[self._key(token)] = session
+        return token, session
+
+    def find(self, token: str | None, touch: bool = True) -> dict | None:
+        if not token:
+            return None
+        with self._mutex:
+            key, now = self._key(token), self._clock()
+            session = self._all.get(key)
+            if session is None:
+                return None
+            if now - session["seen"] > IDLE_SECONDS or now - session["started"] > SESSION_SECONDS:
+                del self._all[key]
+                return None
+            if touch:
+                session["seen"] = now
+            return session
+
+    def end(self, token: str | None) -> None:
+        with self._mutex:
+            self._all.pop(self._key(token or ""), None)
+
+    def end_all(self) -> None:
+        with self._mutex:
+            self._all.clear()
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
 
 
 class _Handler(BaseHTTPRequestHandler):
-    timeout = 10
+    timeout = 15
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "fwcore", ""
+
+    # --- connection ---
 
     def setup(self):
         # Same clock as the privileged service: CLOCK_MONOTONIC is system-wide.
         self.opened_at = time.monotonic()
+        self.request.settimeout(self.timeout)
+        # The handshake runs in this thread, so a slow client holds up nobody else.
+        self.request = self.server.tls.wrap_socket(self.request, server_side=True)
+        self.server.open_connections.add(self.request)
         super().setup()
 
-    def _send(self, status: int, kind: str, body: bytes) -> None:
+    def finish(self):
+        self.server.open_connections.discard(self.request)
+        try:
+            super().finish()
+        finally:
+            self.request.close()
+
+    def _close_other_connections(self) -> None:
+        """After a change, every browser has to come back over a new connection."""
+        for other in list(self.server.open_connections):
+            if other is not self.request:
+                try:
+                    other.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    # --- replies ---
+
+    def _send(self, status: int, kind: str, body: bytes, cookie: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", _POLICY)
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
-        )
+        self.send_header("X-Frame-Options", "DENY")
+        if cookie is not None:
+            self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict" + ("" if cookie else "; Max-Age=0"))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def _json(self, status: int, data: dict) -> None:
-        self._send(status, "application/json", json.dumps(data).encode())
+    def _json(self, status: int, data, cookie: str | None = None) -> None:
+        self._send(status, "application/json", json.dumps(data).encode(), cookie)
+
+    # --- requests ---
 
     def do_GET(self):
-        if self.path == "/":
-            self._send(200, "text/html; charset=utf-8", PAGE)
-        elif self.path == "/confirm.js":
-            self._send(200, "text/javascript", SCRIPT)
-        else:
-            self._json(404, {"error": "not found"})
+        if self.path in FILES:
+            name, kind = FILES[self.path]
+            return self._send(200, kind, (_STATIC / name).read_bytes())
+        self._route("GET", None)
 
     def do_POST(self):
-        self.close_connection = True
         length = self.headers.get("Content-Length", "")
-        if self.path != "/confirm":
-            return self._json(404, {"error": "not found"})
-        if not length.isascii() or not length.isdigit() or int(length) > 1000:
-            return self._json(400, {"error": "bad request"})
+        if not re.fullmatch("[0-9]{1,8}", length) or int(length) > MAX_BODY:
+            self.close_connection = True  # the body was not read
+            return self._json(413, {"error": "The request is too large"})
+        body = self.rfile.read(int(length))
         try:
-            data = json.loads(self.rfile.read(int(length)))
-            token = data["token"]
-        except (ValueError, KeyError, TypeError):
-            return self._json(400, {"error": "bad request"})
+            # Other sites can send plain forms, but not JSON with our origin.
+            if self.headers.get_content_type() != "application/json":
+                raise _Refused(415, "Send JSON")
+            if self.headers.get("Origin") != "https://" + self.headers.get("Host", ""):
+                raise _Refused(403, "This request came from another site")
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError
+        except _Refused as error:
+            return self._json(error.status, {"error": str(error)})
+        except (ValueError, RecursionError):
+            return self._json(400, {"error": "Bad request"})
+        self._route("POST", data)
+
+    def _route(self, method: str, data) -> None:
+        action, needs_login = _ROUTES.get((method, self.path), (None, False))
         try:
-            self._json(200, ask("confirm", self.server.helper, token=token, opened_at=self.opened_at))
-        except ApplyError as error:
+            if action is None:
+                raise _Refused(404, "Not found")
+            # Background refreshes do not keep an unattended session alive.
+            self.session = self.server.sessions.find(self._token(), touch=self.headers.get("X-Background") is None)
+            if needs_login:
+                if self.session is None:
+                    raise _Refused(401, "Sign in first")
+                if method == "POST" and not hmac.compare_digest(
+                    self.headers.get("X-CSRF-Token", "").encode("latin-1", "replace"), self.session["csrf"].encode()
+                ):
+                    raise _Refused(403, "Reload the page and try again")
+            action(self, data)
+        except _Refused as error:
+            self._json(error.status, {"error": str(error)})
+        except (ApplyError, ConfigError) as error:
             self._json(409, {"error": str(error)})
+        except AuthError as error:
+            self._json(403, {"error": str(error)})
+
+    def _token(self) -> str | None:
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
+        except CookieError:
+            return None
+        return cookie.value if cookie else None
+
+    def _who(self, user: str | None = None) -> dict:
+        return {"user": user or (self.session or {}).get("user") or "confirm link", "source": self.client_address[0]}
+
+    def _ask(self, action: str, **arguments):
+        return ask(action, self.server.helper, **arguments)
+
+    def _record(self, event: str, user) -> None:
+        self._ask("audit_add", event=event, who=self._who(str(user)[:64] or "unknown"))
 
     def log_message(self, *args):
         pass
 
+    # --- actions ---
 
-def serve(port: int, helper: str = SOCKET, host: str = "0.0.0.0") -> None:
+    def session_info(self, _):
+        self._json(200, {
+            "has_admin": self.server.auth.has_account(),
+            "user": self.session["user"] if self.session else None,
+            "csrf": self.session["csrf"] if self.session else None,
+        })
+
+    def setup_start(self, data):
+        secret = self.server.auth.setup_secret(data.get("code"))
+        link = f"otpauth://totp/Firewall:admin?secret={secret}&issuer=Firewall"
+        self._json(200, {"secret": secret, "qr": segno.make(link, micro=False).svg_data_uri(scale=4, border=3, light="#fff")})
+
+    def _signed_in(self, user: str) -> None:
+        token, session = self.server.sessions.start(user)
+        self._json(200, {"user": user, "csrf": session["csrf"]}, cookie=token)
+
+    def setup_finish(self, data):
+        user = self.server.auth.finish_setup(*(data.get(k) for k in ("code", "user", "password", "otp")))
+        self.server.sessions.end_all()  # a replaced admin is signed out everywhere
+        self._record("admin set up", user)
+        self._signed_in(user)
+
+    def login(self, data):
+        try:
+            user = self.server.auth.login(*(data.get(k) for k in ("user", "password", "otp")))
+        except AuthError as error:
+            self._record("locked" if isinstance(error, Locked) else "login failed", data.get("user"))
+            raise
+        self._record("login", user)
+        self._signed_in(user)
+
+    def logout(self, _):
+        self.server.sessions.end(self._token())
+        self._record("logout", self.session["user"])
+        self._json(200, {}, cookie="")
+
+    def overview(self, _):
+        self._json(200, self._ask("overview"))
+
+    def audit(self, _):
+        self._json(200, self._ask("audit_read", limit=300))
+
+    def preview(self, data):
+        self._json(200, {"rules": compile_config(parse(data.get("config")))})
+
+    def _changed(self, result: dict) -> None:
+        self.close_connection = True
+        self._json(200, result)
+        self._close_other_connections()
+
+    def apply(self, data):
+        config = parse(data.get("config"))
+        port = self.server.server_address[1]
+        if not any(low <= port <= high for low, high in config.management_ports):
+            raise ApplyError(f"Keep port {port} in the management ports, or you cannot reach this page to confirm")
+        self._changed(self._ask(
+            "apply",
+            text=json.dumps(data["config"], indent=2),
+            seconds=data.get("seconds", DEFAULT_SECONDS),
+            end_connections=data.get("end_connections") is True,
+            who=self._who(),
+        ))
+
+    def restore(self, data):
+        self._changed(self._ask("restore", version=data.get("version"), who=self._who()))
+
+    def cancel(self, _):
+        self._changed(self._ask("cancel", who=self._who()))
+
+    def confirm(self, data):
+        # No login needed: the one-time code comes from whoever made the change.
+        self.close_connection = True
+        self._json(200, self._ask("confirm", token=data.get("token"), opened_at=self.opened_at, who=self._who()))
+
+
+_ROUTES = {
+    ("GET", "/api/session"): (_Handler.session_info, False),
+    ("POST", "/api/setup/start"): (_Handler.setup_start, False),
+    ("POST", "/api/setup/finish"): (_Handler.setup_finish, False),
+    ("POST", "/api/login"): (_Handler.login, False),
+    ("POST", "/api/confirm"): (_Handler.confirm, False),
+    ("POST", "/api/logout"): (_Handler.logout, True),
+    ("GET", "/api/overview"): (_Handler.overview, True),
+    ("GET", "/api/audit"): (_Handler.audit, True),
+    ("POST", "/api/preview"): (_Handler.preview, True),
+    ("POST", "/api/apply"): (_Handler.apply, True),
+    ("POST", "/api/restore"): (_Handler.restore, True),
+    ("POST", "/api/cancel"): (_Handler.cancel, True),
+}
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, address):
+        pass  # broken connections and failed handshakes are normal
+
+
+def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: str = "0.0.0.0") -> _Server:
     # IPv4 only: the firewall blocks IPv6.
-    server = ThreadingHTTPServer((host, port), _Handler)
-    server.helper = helper
-    server.serve_forever()
+    folder = Path(directory)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    server = _Server((host, port), _Handler)
+    server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
+    server.open_connections = set()
+    server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+    return server
