@@ -2,7 +2,7 @@
 
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
-**Status: MVP, final checks.** You manage zones, address and service objects, ordered rules, NAT and port
+**Status: MVP complete.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups.
 Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
 come back. IPv6 is blocked.

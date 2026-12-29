@@ -22,8 +22,8 @@ because the project is not on GitHub.
 | 6 | Lockout | Passed. The old rules came back after 90 seconds. See finding 1 |
 | 7 | Isolation during a download | Passed. From about 36 MB per second to zero within about a second |
 | 8 | End the isolation | Passed. The client was online again |
-| 9 | Backup and restore | Not done yet on the VM. Passed in the browser test |
-| 10 | Restart | Not done yet |
+| 9 | Backup and restore | Passed. The deleted rule was back and the client online again |
+| 10 | Restart | Passed. The firewall and the client's internet came back without help. That the rules load before the network was checked in an earlier restart the same day, not again in this one |
 
 ## Findings
 
