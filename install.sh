@@ -20,4 +20,4 @@ systemctl daemon-reload
 systemctl enable fwcore-boot.service
 systemctl enable fwcore-helper.service fwcore-web.service
 systemctl restart fwcore-helper.service fwcore-web.service
-echo "Installed. No rules are active yet."
+echo "Installed. This did not change any rules; see: fwctl status"
