@@ -23,9 +23,15 @@ button{font:inherit;padding:.6rem 1.2rem}</style>
 </html>
 """
 SCRIPT = b"""const button = document.getElementById("keep"), result = document.getElementById("result");
-const token = location.hash.slice(1);
-history.replaceState(null, "", location.pathname);
-if (!token) { button.disabled = true; result.textContent = "Open the full link printed by the apply command."; }
+let token = "";
+function readCode() {
+  // Also runs when the full link is pasted into a tab that already shows this page.
+  token = location.hash.slice(1);
+  button.disabled = !token;
+  result.textContent = token ? "" : "The code is missing. Copy the whole link printed by the apply command, including the part after #.";
+}
+window.addEventListener("hashchange", readCode);
+readCode();
 button.addEventListener("click", async () => {
   button.disabled = true;
   try {
