@@ -59,7 +59,7 @@ section { display: grid; gap: .75rem; min-width: 0; }
 
 /* The one loud element: a change that is waiting */
 .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; padding: .8rem 1rem; border-radius: 8px; background: var(--ground); }
-.bar p { flex: 1 1 18rem; }
+.bar p { flex: 1 1 18rem; max-width: none; }
 .bar.waiting { background: var(--wait); color: var(--wait-ink); }
 .bar.waiting button { color: var(--wait-ink); border-color: var(--wait-ink); }
 .bar.waiting button.main { background: var(--wait-ink); color: var(--wait); }
@@ -77,7 +77,7 @@ tr.off td:not(.tools) { opacity: .5; }
 .deny, .reject { color: var(--stop); font-weight: 600; }
 
 /* Which zone may start a connection to which */
-.crossing { width: auto; border-collapse: separate; border-spacing: 4px; margin: -4px; }
+.crossing { width: auto; border-collapse: separate; border-spacing: 4px; }
 .crossing th { padding: .25rem .75rem .25rem .25rem; border: 0; color: var(--ink); vertical-align: middle; }
 .crossing th small { display: block; font-weight: 400; color: var(--soft); }
 .crossing td { border: 0; padding: 0; width: 8.5rem; height: 4rem; }
