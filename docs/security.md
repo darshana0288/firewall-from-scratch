@@ -20,6 +20,7 @@ The rules on the machine, the admin login, and access from one zone to another.
 ## Limits by design
 
 - Devices on the same network talk directly. Isolation cannot stop that.
+- The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*.network` files, from checked values.
 - A device is known by its IP address. If it changes the address, isolation no longer applies.
 - IPv6 is blocked, not filtered.
 - Someone with root on the machine, or access to its disk, controls the firewall.

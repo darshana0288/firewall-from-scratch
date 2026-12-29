@@ -5,10 +5,17 @@ import re
 import socket
 import struct
 import subprocess
+import time
+from pathlib import Path
 
+from .addresses import PREFIX, SUFFIX
 from .compiler import TABLE
+from .store import write_file
 
+RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
+NETWORK_FILES = Path("/etc/systemd/network")
+_NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
 # Used at boot when the confirmed version cannot be loaded: let nothing in or through.
 EMERGENCY = f"""table inet {TABLE}
@@ -96,6 +103,54 @@ def interfaces() -> list[dict]:
         for item in found
         if item["ifname"] != "lo"
     ]
+
+
+def manages_addresses() -> bool:
+    """Whether systemd-networkd, which our address files are for, runs this machine's network."""
+    return _NETWORKD_RUNS.exists()
+
+
+def address_files() -> dict[str, str]:
+    try:
+        return {p.name: p.read_text(encoding="utf-8") for p in NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}")}
+    except (OSError, UnicodeDecodeError) as error:
+        raise KernelError(f"could not read the address settings: {error}") from None
+
+
+def save_addresses(files: dict[str, str]) -> None:
+    """Make our address files exactly these. They take effect at the next start or with use_addresses."""
+    try:
+        old = address_files()
+        for name in set(old) - set(files):
+            (NETWORK_FILES / name).unlink()
+        for name, text in files.items():
+            if old.get(name) != text:
+                NETWORK_FILES.mkdir(mode=0o755, exist_ok=True)
+                write_file(NETWORK_FILES / name, text, 0o644)  # networkd does not run as root
+    except OSError as error:
+        raise KernelError(f"could not save the addresses: {error}") from None
+
+
+def use_addresses(expected: dict[str, str], wait: float = 8) -> None:
+    """Let networkd read the files, then check that the fixed addresses are there."""
+    try:
+        done = subprocess.run(["networkctl", "reload"], text=True, capture_output=True, timeout=RELOAD_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise KernelError(f"could not change the addresses: {error}") from None
+    if done.returncode != 0:
+        raise KernelError(f"could not change the addresses: {done.stderr.strip()[:300]}")
+    end = time.monotonic() + wait
+    while True:
+        # Exactly the expected one: networkd removes the old address a moment later.
+        now = {item["name"]: item["addresses"] for item in interfaces()}
+        if all(now.get(name) == [address] for name, address in expected.items()):
+            return
+        if time.monotonic() > end:
+            missing = [name for name, address in expected.items() if address not in now.get(name, [])]
+            if not missing:
+                return
+            raise KernelError(f"{missing[0]} did not get the address {expected[missing[0]]}")
+        time.sleep(0.2)
 
 
 _LINE = re.compile(rf"{TABLE} (allow|deny|reject) (\*?[A-Za-z][A-Za-z0-9_-]*): (.*)")

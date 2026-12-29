@@ -14,4 +14,6 @@ client VM on the LAN switch, and a Hyper-V checkpoint taken before you start.
 | 7 | Start a large download on the client, then isolate the client and apply | The download stops at once |
 | 8 | Delete the isolated device, apply, keep | The client is online again |
 | 9 | Download a backup, delete a rule, apply, then restore the backup | The rule is back |
-| 10 | Restart the firewall VM | The confirmed version is active before the network starts |
+| 10 | Set a fixed address for the LAN port on the page, apply, keep | The client is online. `networkctl status` on the firewall shows our file |
+| 11 | Change the address of the MGMT port and apply. Do not open the new address | The old address answers again within 90 seconds |
+| 12 | Restart the firewall VM | The confirmed version is active before the network starts |

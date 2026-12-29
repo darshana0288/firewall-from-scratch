@@ -38,6 +38,7 @@ if [ ! -f "$web/cert.pem" ]; then
     chown fwcore:fwcore "$web/key.pem" "$web/cert.pem"
 fi
 
+install -d -m 755 /etc/systemd/network
 install -m 644 systemd/*.service /etc/systemd/system/
 systemctl daemon-reload
 # "boot" is enabled, not started: starting it would switch routing off now.

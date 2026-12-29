@@ -70,6 +70,15 @@ class Guest:
 
 
 @dataclass(frozen=True)
+class InterfaceAddress:
+    """How one network port gets its own address."""
+
+    address: ipaddress.IPv4Interface | None  # None means automatic (DHCP)
+    gateway: ipaddress.IPv4Address | None = None
+    dns: tuple[ipaddress.IPv4Address, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     interfaces: dict[str, str]
     management_zones: tuple[str, ...]
@@ -79,6 +88,7 @@ class Config:
     port_forwards: tuple[PortForward, ...]
     isolated: tuple[Range, ...]
     guests: tuple[Guest, ...]
+    interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -191,6 +201,59 @@ def _address(value, where: str) -> Range:
     return host, host
 
 
+def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
+    where = f"address of {iface}"
+    item = _fields(item, where, ("mode",), {"address": None, "gateway": None, "dns": []})
+    mode = _choice(item["mode"], f"{where}: mode", ("dhcp", "static"))
+    if zone is None:
+        raise ConfigError(f"{where}: choose a zone for {iface} first")
+    if mode == "dhcp":
+        if item["address"] or item["gateway"] or item["dns"]:
+            raise ConfigError(f"{where}: an automatic address has no other settings")
+        return InterfaceAddress(None)
+    text = item["address"]
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", text):
+        raise ConfigError(f"{where}: enter an address with its network size, such as 192.168.50.1/24")
+    try:
+        address = ipaddress.IPv4Interface(text)
+    except ValueError:
+        raise ConfigError(f"{where}: {text!r} is not an IPv4 address with a network size") from None
+    network = address.network
+    if not 8 <= network.prefixlen <= 30:
+        raise ConfigError(f"{where}: the network size must be /8 to /30")
+    if address.ip in (network.network_address, network.broadcast_address):
+        raise ConfigError(f"{where}: {address.ip} is the first or last address of its network, which no device can use")
+    if address.ip.is_multicast or address.ip.is_loopback or address.ip.is_link_local or address.ip.is_reserved or int(address.ip) < 2**24:
+        raise ConfigError(f"{where}: {address.ip} cannot be used for a network port")
+    if zone != "WAN" and (item["gateway"] is not None or item["dns"]):
+        raise ConfigError(f"{where}: only a WAN port has a gateway and DNS servers")
+    gateway = None
+    if item["gateway"] is not None:
+        gateway = ipaddress.IPv4Address(_host(item["gateway"], f"{where}: gateway"))
+        if gateway not in network or gateway in (address.ip, network.network_address, network.broadcast_address):
+            raise ConfigError(f"{where}: the gateway must be another device in {network}")
+    dns = tuple(ipaddress.IPv4Address(_host(server, f"{where}: DNS")) for server in _list(item["dns"], f"{where}: DNS"))
+    return InterfaceAddress(address, gateway, dns)
+
+
+def _interface_addresses(items, interfaces: dict[str, str]) -> dict[str, InterfaceAddress]:
+    if not isinstance(items, dict):
+        raise ConfigError("interface_addresses: expected an object of interface: settings")
+    found: dict[str, InterfaceAddress] = {}
+    for iface, item in items.items():
+        if not _IFACE.fullmatch(iface) or iface == "lo":
+            raise ConfigError(f"interface_addresses: {iface!r} cannot get an address")
+        found[iface] = _interface_address(item, iface, interfaces.get(iface))
+    fixed = [(name, a.address.network) for name, a in found.items() if a.address]
+    for index, (name, network) in enumerate(fixed):
+        for other, taken in fixed[:index]:
+            if network.overlaps(taken):
+                raise ConfigError(f"address of {name}: {network} overlaps the network of {other}; every port needs its own network")
+    if sum(a.gateway is not None for a in found.values()) > 1:
+        raise ConfigError("interface_addresses: only one port can have a gateway")
+    return found
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -233,6 +296,7 @@ def parse(data) -> Config:
             "isolated": [],
             "isolated_devices": [],
             "guest_networks": [],
+            "interface_addresses": {},
         },
     )
     if isinstance(top["version"], bool) or top["version"] != 1:
@@ -364,6 +428,7 @@ def parse(data) -> Config:
         port_forwards=tuple(forwards),
         isolated=merge(isolated),
         guests=tuple(guests),
+        interface_addresses=_interface_addresses(top["interface_addresses"], interfaces),
     )
 
 

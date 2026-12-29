@@ -159,6 +159,8 @@ class WebTest(unittest.TestCase):
         # The other browser connection was closed, so it has to come back anew.
         self.assertEqual(waiting.sock.recv(1), b"")
         overview = self.request("GET", "/api/overview")[1]
+        # The addresses may still change, so until the confirm no connection is used twice.
+        self.assertEqual(self.reply.headers["Connection"], "close")
         self.assertEqual((overview["pending"], overview["config"]), (1, self.config))
         self.assertNotIn(result["token"], json.dumps(overview))
         self.assertEqual(self.post("/api/confirm", {"token": "wrong"})[0], 409)

@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
+from fwcore.addresses import render
 from fwcore.model import ConfigError, Service, loads, merge, parse
 
 LAB = json.loads((Path(__file__).parent.parent / "examples" / "lab.json").read_text())
@@ -35,6 +36,32 @@ class ModelTest(unittest.TestCase):
         for name in ['x" accept', "a\nb", "a;b", "", "9a", "a" * 33, None, 5, "a\n"]:
             with self.subTest(name=name):
                 self.rejects(lab(rules=[rule(name=name)]), "valid name")
+
+    def test_interface_addresses(self):
+        def ports(**more):
+            return lab(interface_addresses=more)
+
+        def fixed(address, **more):
+            return {"mode": "static", "address": address, **more}
+
+        config = parse(ports(lan0=fixed("192.168.50.1/24"), wan0=fixed("203.0.113.2/29", gateway="203.0.113.1", dns=["1.1.1.1"]), dmz0={"mode": "dhcp"}))
+        self.assertEqual(str(config.interface_addresses["lan0"].address), "192.168.50.1/24")
+        files = render(config)
+        self.assertIn("Gateway=203.0.113.1\nDNS=1.1.1.1\n", files["05-fwcore-wan0.network"])
+        self.assertIn("UseGateway=no", files["05-fwcore-dmz0.network"])
+        self.assertEqual(render(parse(LAB)), {})
+        for address in ("192.168.50.1", "192.168.50.0/24", "192.168.50.255/24", "1.2.3.4/33", "1.2.3.4/31", "300.1.1.1/24", "fd00::1/64",
+                        "127.0.0.1/8", "224.0.0.1/24", "0.1.2.3/8", "10.0.0.1/24\nDHCP=yes", "10.0.0.1/255.255.255.0", "", None, 5):
+            with self.subTest(address=address):
+                self.rejects(ports(lan0=fixed(address)), "address of lan0")
+        self.rejects(ports(lan0=fixed("10.9.0.1/16"), dmz0=fixed("10.9.5.1/24")), "overlaps the network of lan0")
+        self.rejects(ports(lan0=fixed("10.9.0.1/16", gateway="10.9.0.2")), "only a WAN port")
+        self.rejects(ports(wan0=fixed("10.9.0.1/16", gateway="10.8.0.2")), "gateway must be")
+        self.rejects(ports(wan0=fixed("10.9.0.1/16", dns=["x\nDHCP=yes"])), "not an IPv4 address")
+        self.rejects(ports(wan0={"mode": "dhcp", "gateway": "10.0.0.1"}), "no other settings")
+        self.rejects(ports(eth9={"mode": "dhcp"}), "choose a zone for eth9")
+        self.rejects(ports(**{"*": {"mode": "dhcp"}}), "cannot get an address")
+        self.rejects(lab(interface_addresses=[]), "expected an object")
 
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")

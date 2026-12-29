@@ -17,6 +17,7 @@ flowchart LR
 | Model | `model.py` | Checks a JSON configuration. Anything unknown is refused. |
 | Compiler | `compiler.py` | Turns the model into one nftables script. |
 | Engine | `engine.py` | Safe apply: countdown, confirm, rollback, boot, recovery. |
+| Addresses | `addresses.py` | Turns the port addresses into files for systemd-networkd. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
 | Helper | `helper.py` | Offers the engine to the web app over a Unix socket. |
 | Web app | `web.py`, `auth.py`, `static/` | HTTPS, login, sessions and the pages. |
@@ -28,6 +29,17 @@ flowchart LR
 3. The web app closes every other connection, so the browser must come back over a new one.
 4. A confirm counts only with the one-time token and over a connection opened after the change.
 5. Without a confirm, or if the helper or the machine stops, the last confirmed version comes back.
+
+## Addresses of the network ports
+
+A port can keep its settings from Ubuntu, or get a fixed or automatic address from the web page. The firewall writes
+these as `/etc/systemd/network/05-fwcore-<port>.network`. It does not use Netplan for this, because Netplan adds up the
+addresses from all of its files and so cannot replace one. For systemd-networkd the first matching file counts, so ours
+wins over Netplan's, and deleting it brings the old settings back.
+
+The addresses change 1.5 seconds after the answer to the browser, because the answer could not arrive otherwise. A
+confirm counts only over a connection opened after that. If a port does not get its address, the change is undone at
+once. The boot service writes the files of the confirmed version before the network starts.
 
 ## Order of checks in the rules
 

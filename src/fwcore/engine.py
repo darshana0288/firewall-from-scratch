@@ -4,6 +4,7 @@ The confirm must arrive over a connection opened after the rules changed,
 because an older connection keeps working even when new ones are blocked.
 """
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
@@ -11,15 +12,17 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
+from . import addresses
 from . import kernel as real_kernel
 from .compiler import compile_config
-from .model import loads
+from .model import Config, loads
 from .store import State, Store
 
 CONSOLE = {"user": "console", "source": "local"}
 
 DEFAULT_SECONDS = 90
 MIN_SECONDS, MAX_SECONDS = 10, 600
+MOVE_DELAY = 1.5  # the answer must reach the browser before the address it came from is gone
 log = logging.getLogger("fwcore")
 
 
@@ -33,6 +36,7 @@ class _Pending:
     token: str
     applied_at: float
     deadline: float
+    move_at: float | None = None  # when to change the addresses, if this version does
 
 
 class Engine:
@@ -60,6 +64,7 @@ class Engine:
         """Load the confirmed version before the network starts; forward only if that works."""
         with self._mutex, self._store.lock():
             self._kernel.set_forwarding(False)
+            self._save_addresses()
             try:
                 state = self._store.state()
                 if state.pending is not None:
@@ -78,9 +83,13 @@ class Engine:
         with self._mutex:
             if self._pending is None:
                 return None
+            if self._pending.move_at is not None and self._clock() >= self._pending.move_at:
+                self._move()
+                if self._pending is None:
+                    return None
             left = self._pending.deadline - self._clock()
             if left > 0:
-                return left
+                return left if self._pending.move_at is None else max(0, min(left, self._pending.move_at - self._clock()))
             with self._store.lock():
                 if self._still_pending():
                     log.warning("version %d was not confirmed in time; rolling back", self._pending.version)
@@ -99,6 +108,9 @@ class Engine:
             if state.pending is not None:
                 raise ApplyError(f"version {state.pending} is still waiting for a confirm")
             self._kernel.check(script)
+            moves = addresses.render(config) != self._kernel.address_files()
+            if moves:
+                self._check_addresses(config)
             found = self._kernel.warnings(config.interfaces)
             version = self._store.add(text)
             # Written before the rules change, so a crash at any point rolls back.
@@ -112,10 +124,10 @@ class Engine:
                 self._roll_back("the new rules did not load")
                 raise
             now = self._clock()
-            self._pending = _Pending(version, secrets.token_urlsafe(24), now, now + seconds)
+            self._pending = _Pending(version, secrets.token_urlsafe(24), now, now + seconds, now + MOVE_DELAY if moves else None)
             log.info("version %d applied; waiting %d seconds for a confirm", version, seconds)
             self._note("apply", who, f"version {version}, {seconds} seconds to confirm")
-            return {"version": version, "token": self._pending.token, "seconds": seconds, "warnings": found}
+            return {"version": version, "token": self._pending.token, "seconds": seconds, "warnings": found, "addresses": addresses.fixed(config)}
 
     def confirm(self, token: str, opened_at: float, who: dict = CONSOLE) -> dict:
         """Keep the pending version. opened_at is when the client's connection was accepted."""
@@ -126,6 +138,8 @@ class Engine:
             pending = self._pending
             if not isinstance(token, str) or not hmac.compare_digest(token.encode(), pending.token.encode()):
                 raise ApplyError("this confirm link does not belong to the pending version")
+            if pending.move_at is not None:
+                raise ApplyError("the addresses are still changing; try again in a few seconds")
             if isinstance(opened_at, bool) or not isinstance(opened_at, (int, float)):
                 raise ApplyError("the connection time is missing")
             if not pending.applied_at < opened_at <= self._clock():
@@ -195,9 +209,10 @@ class Engine:
             if disable:
                 try:
                     confirmed = self._store.state().confirmed
+                    previous = confirmed or self._store.state().previous
                 except (OSError, ValueError, TypeError):
-                    confirmed = None  # must work even when the state file is damaged
-                self._store.set_state(State(previous=confirmed))
+                    previous = None  # must work even when the state file is damaged
+                self._store.set_state(State(previous=previous))
             self._roll_back("console recovery" + (", all rules removed" if disable else ""), CONSOLE)
             return {"version": self._store.state().confirmed}
 
@@ -207,6 +222,56 @@ class Engine:
         if self._pending and self._store.state().pending != self._pending.version:
             self._pending = None  # the recovery command already undid it
         return self._pending is not None
+
+    def _check_addresses(self, config: Config) -> None:
+        """Refuse addresses that cannot work on this machine, before anything changes."""
+        if not self._kernel.manages_addresses():
+            raise ApplyError("addresses can only be set here on a machine whose network is run by systemd-networkd, like Ubuntu Server")
+        present = {item["name"]: item["addresses"] for item in self._kernel.interfaces()}
+        for name in sorted(set(config.interface_addresses) - set(present)):
+            raise ApplyError(f"{name} does not exist on this machine, so it cannot get an address")
+        wanted = addresses.fixed(config)
+        for name, text in wanted.items():
+            network = ipaddress.IPv4Interface(text).network
+            for other, used in present.items():
+                if other not in wanted and any(network.overlaps(ipaddress.IPv4Interface(a).network) for a in used):
+                    raise ApplyError(f"{network} is already the network of {other}; {name} needs its own network")
+
+    def _move(self) -> None:
+        """Change the addresses for the pending version. From then on, a confirm needs a new connection."""
+        with self._store.lock():
+            if not self._still_pending():
+                return
+            config = loads(self._store.read(self._pending.version))
+            try:
+                self._kernel.save_addresses(addresses.render(config))
+                self._kernel.use_addresses(addresses.fixed(config))
+            except real_kernel.KernelError as error:
+                log.warning("the new addresses did not work: %s", error)
+                self._roll_back(f"the new addresses did not work: {error}")
+                return
+            self._pending = replace(self._pending, applied_at=self._clock(), move_at=None)
+
+    def _save_addresses(self, use: bool = False) -> None:
+        """Set the addresses of the confirmed version. A problem here must not stop the rules from loading."""
+        try:
+            state = self._store.state()
+            # After "recover --disable" nothing is confirmed, but the machine keeps its addresses.
+            version = state.confirmed or state.previous
+            if version is None and state.pending is None:
+                return
+            config = loads(self._store.read(version)) if version else None
+            files = addresses.render(config) if config else {}
+            before = self._kernel.address_files()
+            if state.pending is not None and files == before:
+                # A crash may have come between writing the files and using them.
+                before = addresses.render(loads(self._store.read(state.pending)))
+            self._kernel.save_addresses(files)
+            if use and files != before:
+                self._kernel.use_addresses(addresses.fixed(config) if config else {})
+        except Exception as error:
+            log.exception("could not set the addresses of the confirmed version")
+            self._note("problem", {"user": "firewall", "source": "local"}, f"the addresses were not set back: {error}; restart the machine")
 
     def _activate(self, version: int) -> None:
         self._kernel.load(compile_config(loads(self._store.read(version))))
@@ -228,6 +293,7 @@ class Engine:
             log.exception("rollback failed; blocking all traffic")
             self._kernel.set_forwarding(False)
             self._kernel.load(real_kernel.EMERGENCY)
+        self._save_addresses(use=True)
         self._pending = None
         self._store.set_state(replace(state, pending=None))
         # Nothing let in by the undone version may stay open.

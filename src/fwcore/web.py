@@ -131,6 +131,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         if cookie is not None:
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict" + ("" if cookie else "; Max-Age=0"))
+        if time.monotonic() < self.server.fresh_until:
+            self.close_connection = True
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
@@ -277,7 +279,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"config": backup["config"]})
 
     def _changed(self, result: dict) -> None:
-        self.close_connection = True
+        # The addresses may change a moment later, so until the confirm no connection is used twice.
+        self.server.fresh_until = time.monotonic() + result.get("seconds", 0)
         self._json(200, result)
         self._close_other_connections()
 
@@ -303,7 +306,9 @@ class _Handler(BaseHTTPRequestHandler):
     def confirm(self, data):
         # No login needed: the one-time code comes from whoever made the change.
         self.close_connection = True
-        self._json(200, self._ask("confirm", token=data.get("token"), opened_at=self.opened_at, who=self._who()))
+        result = self._ask("confirm", token=data.get("token"), opened_at=self.opened_at, who=self._who())
+        self.server.fresh_until = 0
+        self._json(200, result)
 
 
 _ROUTES = {
@@ -357,5 +362,6 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     server = _Server((host, port), _Handler)
     server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
     server.open_connections = set()
+    server.fresh_until = 0.0  # while a change waits for a confirm
     server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
     return server

@@ -46,11 +46,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _links(port: int, fragment: str) -> None:
+def _links(port: int, fragment: str, changed: dict | None = None) -> None:
     """Print a link for every address of this machine; one of them is the right one."""
     suffix = "" if port == 443 else f":{port}"
     for interface in kernel.interfaces():
-        for address in interface["addresses"]:
+        for address in [changed[interface["name"]]] if changed and interface["name"] in changed else interface["addresses"]:
             print(f"  https://{address.split('/')[0]}{suffix}/#{fragment}    ({interface['name']})")
 
 
@@ -59,7 +59,7 @@ def _show_pending(result: dict, port: int) -> None:
         print(f"warning: {warning}")
     print(f"Version {result['version']} is active for {result['seconds']} seconds.")
     print("To keep it, copy the whole link for your network into your browser and press the button:")
-    _links(port, "confirm=" + result["token"])
+    _links(port, "confirm=" + result["token"], result["addresses"])
     print("If you do nothing, the previous rules come back.")
 
 

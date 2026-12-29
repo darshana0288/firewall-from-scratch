@@ -5,7 +5,7 @@ const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and ans
 const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
-  isolated_devices: [], guest_networks: [],
+  isolated_devices: [], guest_networks: [], interface_addresses: {},
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
@@ -127,11 +127,19 @@ async function showSetup(code) {
     }));
 }
 
+// The browser may still hold a connection from before the change, or the addresses may still be changing. The second try is new.
+async function keep(token) {
+  try { return await call("/api/confirm", { token }); } catch {
+    await new Promise((done) => setTimeout(done, 2000));
+    return call("/api/confirm", { token });
+  }
+}
+
 function showConfirm(token) {
   gate("Keep the new firewall rules?",
     h("p", {}, "This page loaded, so you can still reach the firewall. If you do nothing, the old rules come back."),
     form([], "Keep the new rules", async () => {
-      const done = await call("/api/confirm", { token });
+      const done = await keep(token);
       history.replaceState(null, "", "/");
       gate(`Version ${done.version} is saved`, h("p", {}, "The new rules stay, also after a restart."), button("Open the firewall", start, "main"));
     }));
@@ -155,7 +163,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -299,6 +307,57 @@ function table(kind, columns, empty, ordered = false) {
         button("Edit", () => edit(kind, index), "plain", { ariaLabel: `Edit ${item.name}` }),
         button("Delete", () => remove(kind, index), "plain danger", { ariaLabel: `Delete ${item.name}` })))))));
 }
+
+/* ---------- addresses of the network ports ---------- */
+
+const MODES = { "": "Set in Ubuntu", dhcp: "Automatic (DHCP)", static: "Fixed address" };
+const planned = (config, name) => config.interface_addresses[name];
+
+function showAddress(name) {
+  const found = live.interfaces.find((i) => i.name === name), plan = planned(draft, name), mode = plan ? plan.mode : "";
+  const waits = !same(plan, planned(active(), name));
+  const now = waits ? (mode === "static" ? plan.address : "") : words(found && found.addresses, "None");
+  return [now, now && h("br", {}), h("small", {}, MODES[mode] + (waits ? ", not applied yet" : ""))];
+}
+
+function editAddress(name) {
+  const plan = planned(draft, name) || {}, found = live.interfaces.find((i) => i.name === name), wan = draft.interfaces[name] === "WAN";
+  dialog(`Address of ${name}`, (close) => {
+    const fixed = h("div", { className: "stack" },
+      field("Address and network size", input("address", { value: plan.address || (found && found.addresses[0]) || "" }), "For example 192.168.50.1/24. Every port needs its own network"),
+      wan && field("Gateway", input("gateway", { value: plan.gateway || "" }), "The router on the internet side. Your provider or router tells you"),
+      wan && field("DNS servers", input("dns", { value: (plan.dns || []).join(", ") }), "For example 1.1.1.1, 9.9.9.9"));
+    const show = (mode) => { fixed.hidden = mode !== "static"; };
+    show(plan.mode || "");
+    return form([
+      field("How the port gets its address", h("select", { name: "mode", onchange: (e) => show(e.target.value) },
+        Object.entries(MODES).map(([key, text]) => h("option", { value: key, selected: key === (plan.mode || "") }, text))),
+      "“Set in Ubuntu” keeps what the files in /etc/netplan say"),
+      fixed,
+    ], "Save to draft", async (data) => {
+      const before = clone(draft), mode = data.get("mode"), text = (key) => (data.get(key) || "").trim();
+      if (!mode) delete draft.interface_addresses[name];
+      else if (mode === "dhcp") draft.interface_addresses[name] = { mode };
+      else {
+        const servers = text("dns").split(",").map((s) => s.trim()).filter(Boolean);
+        draft.interface_addresses[name] = { mode, address: text("address"), ...(text("gateway") && { gateway: text("gateway") }), ...(servers.length && { dns: servers }) };
+      }
+      try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+      close();
+      save();
+    }, close);
+  });
+}
+
+// If the change gives the port behind this page another address, say where the page moves to.
+function movesTo(config) {
+  const mine = live.interfaces.find((i) => i.addresses.some((a) => a.split("/")[0] === location.hostname));
+  if (!mine || same(planned(config, mine.name), planned(active(), mine.name))) return null;
+  const plan = planned(config, mine.name), address = plan && plan.mode === "static" && plan.address.split("/")[0];
+  return address === location.hostname ? null : { port: mine.name, address: address || null };
+}
+const newPage = (address) => `https://${address}${location.port && ":" + location.port}/`;
+
 const part = (title, note, add, ...content) => h("section", {}, h("div", { className: "head" }, h("h2", {}, title), add), note && h("p", { className: "soft" }, note), ...content);
 
 /* ---------- pages ---------- */
@@ -375,12 +434,13 @@ const PAGES = {
         `${count(draft.isolated_devices, "isolated device")}, ${count(draft.guest_networks, "guest network")}.`),
       live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
       part("Recently blocked", null, button("Open the log", () => go("Log")), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
-      part("Interfaces", "Choose which zone each network connection belongs to. An interface without a zone is blocked.", null,
+      part("Interfaces", "Choose which zone each network port belongs to, and give it an address. A port without a zone is blocked.", null,
         h("div", { className: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
           h("tbody", {}, names.map((name) => {
             const found = live.interfaces.find((i) => i.name === name);
-            return h("tr", {}, h("td", {}, name), h("td", {}, found ? (found.up ? "Connected" : "Down") : "Missing"), h("td", {}, words(found && found.addresses, "None")),
+            return h("tr", {}, h("td", {}, name), h("td", {}, found ? (found.up ? "Connected" : "Down") : "Missing"), h("td", { className: "address" }, h("div", {}, showAddress(name)),
+              draft.interfaces[name] && button("Change", () => editAddress(name), "plain", { ariaLabel: `Change the address of ${name}` })),
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
                 h("option", { value: "" }, "No zone"), ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
@@ -459,8 +519,8 @@ const PAGES = {
 /* ---------- applying a change ---------- */
 
 // The change may have cut this page off, so show the countdown before asking the firewall anything else.
-async function waiting(result, config) {
-  stored.set("confirm", { version: result.version, token: result.token });
+async function waiting(result, config, move = null) {
+  stored.set("confirm", { version: result.version, token: result.token, move });
   stored.set("draft", null);
   if (config) draft = clone(config);
   renew = true;
@@ -475,33 +535,40 @@ async function review() {
   try { preview = await call("/api/preview", { config: draft }); } catch (error) {
     return dialog("This draft has a problem", (close) => [h("p", { className: "error" }, error.message), h("div", { className: "actions" }, button("Close", close, "main"))]);
   }
+  const move = movesTo(draft);
   dialog("Apply this change?", (close) => form([
+    move && h("p", { className: "notice" }, move.address
+      ? `This page moves to ${newPage(move.address)}. After you apply, use the link that appears to open it there and keep the change. Your browser shows its certificate warning again, because the address is new to it.`
+      : `This changes the address of ${move.port}, which this page uses. If the page does not come back, the old address returns after 90 seconds.`),
     h("p", {}, "The new rules start at once. You then have 90 seconds to confirm that you can still reach the firewall. Otherwise the old rules come back."),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "end", checked: takesAccessAway() }), "End existing connections. Others may see a brief interruption"),
     h("details", {}, h("summary", {}, "Show the generated nftables rules"), h("pre", {}, preview.rules)),
   ], "Apply", async (data) => {
     const result = await call("/api/apply", { config: draft, end_connections: data.has("end") });
     close();
-    await waiting(result, draft);
+    await waiting(result, draft, move);
   }, close));
 }
 
 function bar() {
   if (live.pending) {
     const mine = stored.get("confirm"), problem = h("p", { className: "error", role: "alert" });
-    const run = (path, data) => async (event) => {
+    const run = (work) => async (event) => {
       event.target.disabled = true;
-      try { await call(path, data); stored.set("confirm", null); draft = null; await refresh(); } catch (error) { problem.textContent = error.message; event.target.disabled = false; }
+      try { await work(); stored.set("confirm", null); draft = null; await refresh(); } catch (error) { problem.textContent = error.message; event.target.disabled = false; }
     };
+    const move = mine && mine.version === live.pending && mine.move && mine.move.address;
     return h("div", { className: "bar waiting", role: "status" },
       h("span", { className: "clock", id: "clock" }, clockText()),
-      h("p", {}, offline ? "The firewall does not answer. If your change cut you off, wait: the old rules come back when the time is up, and this page continues by itself."
+      h("p", {}, move ? `The firewall moves to ${newPage(move)}. Open it there to keep the change, or the old address comes back when the time is up.`
+        : offline ? "The firewall does not answer. If your change cut you off, wait: the old rules come back when the time is up, and this page continues by itself."
         : mine && mine.version === live.pending
         ? `Version ${live.pending} is running. Keep it, or the old rules come back when the time is up.`
         : `Version ${live.pending} is waiting for a confirm from where it was started.`),
       problem,
-      button("Undo now", run("/api/cancel", {})),
-      mine && mine.version === live.pending && button("Keep these rules", run("/api/confirm", { token: mine.token }), "main"));
+      button("Undo now", run(() => call("/api/cancel", {}))),
+      move ? h("a", { className: "main", href: `${newPage(move)}#confirm=${mine.token}`, target: "_blank", rel: "noopener" }, "Open the new address")
+        : mine && mine.version === live.pending && button("Keep these rules", run(() => keep(mine.token)), "main"));
   }
   if (offline) return h("div", { className: "bar waiting", role: "status" }, h("p", {}, "The firewall does not answer. This page shows old information and keeps trying."));
   if (!isChanged()) return null;
@@ -545,13 +612,16 @@ async function refresh(background = false) {
   if (!background || before !== JSON.stringify([live, audit, traffic])) render();
 }
 
+let starts = 0;
 async function start() {
-  const [kind, code] = location.hash.slice(1).split("=");
+  const turn = ++starts, [kind, code] = location.hash.slice(1).split("=");
   live = draft = null;
   if (kind === "confirm" && code) { session = null; return showConfirm(code); }
   if (kind === "setup" && code) { session = null; return showSetup(code); }
   try {
-    session = await call("/api/session");
+    const found = await call("/api/session");
+    if (turn !== starts) return;  // the link in the address bar changed meanwhile
+    session = found;
     if (!session.user) return showLogin();
     await refresh();
   } catch (error) {

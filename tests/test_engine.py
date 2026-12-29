@@ -17,6 +17,7 @@ A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 
 class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
+        self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
 
     def check(self, script):
         if "check" in self.refuse:
@@ -40,7 +41,21 @@ class FakeKernel:
         return []
 
     def interfaces(self):
-        return [{"name": "lan0", "up": True, "addresses": []}]
+        return [{"name": name, "up": True, "addresses": found} for name, found in self.ports.items()]
+
+    def manages_addresses(self):
+        return "networkd" not in self.refuse
+
+    def address_files(self):
+        return dict(self.files)
+
+    def save_addresses(self, files):
+        self.files = dict(files)
+
+    def use_addresses(self, expected):
+        self.used.append(expected)
+        if any(address in self.bad for address in expected.values()):
+            raise KernelError("did not get the address")
 
     def traffic(self, limit):
         return [{"action": "deny", "rule": "*default"}][:limit]
@@ -206,6 +221,100 @@ class EngineTest(unittest.TestCase):
         (self.store.directory / "state.json").write_text("{broken")
         self.engine.recover(disable=True)
         self.assertIsNone(self.kernel.script)
+
+    def moved(self, address="10.1.0.1/24"):
+        return json.dumps(lab(interface_addresses={"lan0": {"mode": "static", "address": address}}))
+
+    def move(self, address="10.1.0.1/24"):
+        """Apply an address and wait until it is changed."""
+        token = self.engine.apply(self.moved(address))["token"]
+        self.now += 2
+        self.engine.tick()
+        self.now += 1
+        return token
+
+    def test_addresses_change_after_the_answer_and_need_a_newer_connection(self):
+        token = self.engine.apply(self.moved())["token"]
+        self.assertEqual(self.kernel.used, [])  # the answer still has to reach the browser
+        self.assertAlmostEqual(self.engine.tick(), 1.5)
+        with self.assertRaisesRegex(ApplyError, "still changing"):
+            self.engine.confirm(token, self.now)
+        self.now += 2
+        before = self.now - 0.1
+        self.engine.tick()
+        self.assertEqual(self.kernel.used, [{"lan0": "10.1.0.1/24"}])
+        self.now += 5
+        with self.assertRaisesRegex(ApplyError, "new connection"):
+            self.engine.confirm(token, before)
+        self.engine.confirm(token, self.now)
+        self.assertIn("Address=10.1.0.1/24", self.kernel.files["05-fwcore-lan0.network"])
+
+    def test_addresses_come_back_with_the_rules(self):
+        self.move()
+        self.engine.cancel()
+        self.assertEqual((self.kernel.files, self.kernel.used[-1]), ({}, {}))
+        self.engine.confirm(self.move(), self.now)
+        self.move("10.9.0.1/24")
+        self.restarted().start()  # a crash
+        self.assertEqual(self.kernel.used[-1], {"lan0": "10.1.0.1/24"})
+        self.assertIn("Address=10.1.0.1/24", self.kernel.files["05-fwcore-lan0.network"])
+        used = len(self.kernel.used)
+        self.move()
+        self.engine.cancel()
+        self.assertEqual(len(self.kernel.used), used)  # nothing about the addresses changed
+
+    def test_a_crash_between_writing_and_using_the_files(self):
+        self.keep(A)
+        self.move()
+        self.kernel.files, used = {}, len(self.kernel.used)
+        self.restarted().start()
+        self.assertEqual(len(self.kernel.used), used + 1)
+
+    def test_boot_after_a_crash_uses_the_confirmed_addresses(self):
+        self.keep(A)
+        self.move()
+        used = len(self.kernel.used)
+        self.restarted().boot()
+        self.assertEqual((self.kernel.files, len(self.kernel.used)), ({}, used))  # the network starts later
+
+    def test_addresses_that_do_not_work_are_undone_at_once(self):
+        self.keep(A)
+        self.kernel.bad = ("10.1.0.1/24",)
+        with self.assertLogs("fwcore", "WARNING"):
+            self.move()
+        self.assertEqual((self.store.state(), self.kernel.files), (State(confirmed=1), {}))
+        self.assertIn("did not get the address", self.audit.read(1)[0]["detail"])
+
+    def test_rules_load_even_if_the_addresses_cannot_be_set_back(self):
+        self.engine.confirm(self.move(), self.now)
+        self.move("10.9.0.1/24")
+        self.kernel.bad = ("10.1.0.1/24",)
+        with self.assertLogs("fwcore", "ERROR"):
+            self.engine.cancel()
+        self.assertTrue(self.kernel.forwarding)
+        self.assertNotEqual(self.kernel.script, EMERGENCY)
+        self.assertIn("problem", [e["event"] for e in self.audit.read(2)])
+
+    def test_addresses_that_cannot_work_here_are_refused(self):
+        with self.assertRaisesRegex(ApplyError, "already the network of wan0"):
+            self.engine.apply(self.moved("172.19.3.1/24"))
+        self.kernel.ports.pop("lan0")
+        with self.assertRaisesRegex(ApplyError, "lan0 does not exist"):
+            self.engine.apply(self.moved())
+        self.kernel.refuse = ("networkd",)
+        with self.assertRaisesRegex(ApplyError, "systemd-networkd"):
+            self.engine.apply(self.moved())
+        self.engine.apply(A)  # without addresses, any network manager is fine
+
+    def test_disable_keeps_the_addresses(self):
+        self.engine.confirm(self.move(), self.now)
+        for _ in range(2):
+            self.engine.recover(disable=True)
+            self.restarted().boot()
+            self.assertIn("05-fwcore-lan0.network", self.kernel.files)
+        (self.store.directory / "state.json").write_text("{broken")
+        self.engine.recover(disable=True)
+        self.assertIn("05-fwcore-lan0.network", self.kernel.files)
 
     def test_time_limit(self):
         for seconds in (0, 9, 601, True, 10.5, "90", None):
