@@ -18,7 +18,7 @@ def dhcp(mac, name=""):
 
         def ask(kind, *options):
             named = [(12, name.encode())] if name else []
-            text = b"".join(bytes([code, len(value)]) + value for code, value in [(53, bytes([kind])), (55, bytes([1, 3, 6, 15])), *named, *options])
+            text = b"".join(bytes([code, len(value)]) + value for code, value in [(53, bytes([kind])), (55, bytes([1, 3, 6, 15])), (60, b"MSFT 5.0"), *named, *options])
             packet = struct.pack("!4B4sHH16s16s192s4s", 1, 1, 6, 0, b"test", 0, 0x8000, bytes(16), raw, bytes(192), b"\x63\x82\x53\x63")
             # Like every device, ask again if no answer comes. The first one takes 3 seconds: dnsmasq checks that the address is free.
             for wait in (5, 5):

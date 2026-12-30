@@ -166,6 +166,21 @@ The new pages were checked in a browser with sample data, on wide and phone scre
 - With the real servers, from the lab VM: Cloudflare, Quad9 and Google all answered. One lookup took 5 to 47 ms, ten at the same time 15 to 64 ms. Certificates were checked, TLS 1.3. This ran the service's code as a normal user. The installed service has not used a real server yet.
 - Fixed: in 1.2.0~rc7 (never installed) the service asked for sudo and did not start; the change was undone, as it should be. A test now starts every service as its own user.
 
+2026-12-30, 1.3.0~rc1, with network templates, VPN services, the new Devices page and the terminal:
+
+- Unit and web tests: 206 of 206 passed.
+- Network tests on the lab VM: 72 of 72 passed. The comparison of the VM before and after showed one difference: addresses that Friction Mode had noted, because the Windows client was
+  watching videos during the test. The rules, addresses, files and services were the same. `vm-test.sh` now leaves out what is in such sets.
+- New in them: one device with a template goes out through a VPN service (WireGuard) and another one does not. When the VPN stops answering, or its port is gone, the first device has no internet and nothing goes out next to the VPN.
+  A template with only some sites, a template that blocks VPNs, a speed limit for a whole network, and a template with a speed of its own.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed on both. New in it: a template with only one site, the terminal in the installed services, and a restart of the machine from the terminal.
+- In a browser, against the real web app with a simulated kernel: a change was kept by the page itself in less than a second. When the page was cut off from the firewall, the old settings came back and the page said so. Undo of one change before applying, and of the last change after it, work.
+- Fixed before the installation: the terminal's ping did not work on Ubuntu, because normal users may not send one there. It now runs in the helper. The package test found it.
+- Not tried yet: a real VPN service, the speed limits on a real internet connection, and what each real device says about itself when it asks for an address (for its picture).
+
+2026-12-30, 1.3.0~rc2 (not installed yet): the page loads itself again after signing in, because a tab that was open during an update still showed the old page.
+Unit and web tests: 206 of 206 passed, and the browser test against the real web app. The script that notes what a device says about itself is now tested with the real dnsmasq.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".

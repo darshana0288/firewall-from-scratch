@@ -107,7 +107,7 @@ function showLogin() {
     field("Phone code", input("otp", OTP), "The 6 digits from your authenticator app"),
   ], "Sign in", async (data) => {
     await call("/api/login", Object.fromEntries(data));
-    await start();
+    location.reload();  // an update ends the sessions, and this tab may still have the old page
   }));
 }
 

@@ -1,5 +1,6 @@
 """DHCP and DNS with the real dnsmasq, the real rules and real packets."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -13,10 +14,11 @@ from fwcore import filter, kernel, monitor, page
 from fwcore.compiler import compile_config
 from fwcore.engine import Engine
 from fwcore.model import parse
-from fwcore.services import DNS_FILE, LEASES, render
+from fwcore.services import DNS_FILE, LEASES, SCRIPT, render
 from tests.netns.lab import LAN, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, needs_vlans, run
 from tests.test_model import LAB, lab
 
+ROOT = Path(__file__).parents[2]
 CLIENT = str(Path(__file__).parent / "client.py")
 PC, PRINTER = "02:00:00:00:00:01", "02:00:00:00:00:02"
 SERVICES = {
@@ -42,7 +44,7 @@ class ServiceTest(NetLab):
         cls.folder = Path(folder.name)
         cls.folder.chmod(0o755)
         cls.start("wan", "bind-dynamic\nno-hosts\nno-resolv\naddress=/example.org/203.0.113.5\n")
-        cls.start("fw", render(parse(lab(**SERVICES)))[DNS_FILE].replace(LEASES, str(cls.folder / "leases")))
+        cls.start("fw", render(parse(lab(**SERVICES)))[DNS_FILE].replace(LEASES, str(cls.folder / "leases")).replace(SCRIPT, str(ROOT / "packaging" / "lease-seen")))
 
     @classmethod
     def start(cls, ns, text):
@@ -50,7 +52,7 @@ class ServiceTest(NetLab):
         file.write_text(text)
         run("dnsmasq", "--test", f"--conf-file={file}")
         process = subprocess.Popen(inside(ns, "dnsmasq", "--keep-in-foreground", "--user=root", "--pid-file=", f"--conf-file={file}"),
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, env={**os.environ, "VENDORS": str(cls.folder / "vendors")})
         cls.addClassCleanup(process.wait)
         cls.addClassCleanup(process.kill)
         end = time.monotonic() + 5
@@ -70,6 +72,11 @@ class ServiceTest(NetLab):
         self.assertIn(address, [f"10.1.0.{n}" for n in range(100, 111)])
         self.assertEqual((router, dns, domain), ("10.1.0.1", "10.1.0.1", "lan"))
         self.assertEqual(self.ask("lan", "dhcp", PRINTER).split()[0], "10.1.0.40")
+        # What the devices say about themselves, for their pictures.
+        said, end = [f"{PC} MSFT 5.0", f"{PRINTER} MSFT 5.0"], time.monotonic() + 5  # dnsmasq does not wait for the script
+        while not set(said) <= set((self.folder / "vendors").read_text().splitlines()):
+            self.assertLess(time.monotonic(), end, (self.folder / "vendors").read_text())
+            time.sleep(0.1)
         with mock.patch.object(kernel, "LEASES", str(self.folder / "leases")):
             found = {item["mac"]: item for item in kernel.leases()}
         self.assertEqual((found[PC]["address"], found[PC]["name"], found[PRINTER]["name"]), (address, "my-pc", "printer"))
