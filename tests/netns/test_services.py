@@ -210,7 +210,7 @@ class ActivityTest(ServiceTest):
         for name in ("ads", "bypass"):
             (cls.folder / "state" / f"{name}.txt").write_text("ads.example.com\n")
         cls.run_python("from fwcore import monitor; monitor.COUNT_SECONDS = 1; monitor.LIVE_SECONDS = 0.5; from pathlib import Path; "
-                       f"monitor.serve({str(cls.folder / monitor.ACTIVITY_FILE)!r}, Path({str(cls.folder)!r}), Path({str(cls.folder)!r}))", "names.sock")
+                       f"monitor.serve({str(cls.folder / monitor.ACTIVITY_FILE)!r}, folder=Path({str(cls.folder)!r}), run=Path({str(cls.folder)!r}))", "names.sock")
         cls.run_python(f"from fwcore import filter; filter.MONITOR = {str(cls.folder / 'names.sock')!r}; "
                        f"filter.serve({str(cls.folder / filter.FILTER_FILE)!r}, {str(cls.folder / 'state')!r}, {str(cls.folder)!r})", "status.json")
 

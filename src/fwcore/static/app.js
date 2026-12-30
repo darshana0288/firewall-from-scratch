@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, decoys: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, decoys: [], failover: null,
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, places = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -170,7 +170,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn", "dns_filter", "countries"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn", "dns_filter", "countries", "failover"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -692,7 +692,8 @@ const PAGES = {
   Network() {
     const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
-    const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
+    const wans = names.filter((name) => draft.interfaces[name] === "WAN");
+    const setZone = (name, value) => { if (draft.failover && draft.interfaces[name] === "WAN") draft.failover = null; if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
       h("h1", {}, "Network"),
@@ -713,6 +714,10 @@ const PAGES = {
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
+      part("Second internet connection", "If you have two, the firewall can use the second one while the first has no internet. It checks both every 5 seconds, and moves over after about 15 seconds without an answer.", null,
+        wans.length === 2 ? field("Backup", h("select", { ariaLabel: "Backup", onchange: (e) => { draft.failover = e.target.value ? { backup: e.target.value } : null; save(); } },
+          h("option", { value: "" }, "None"), wans.map((name) => h("option", { value: name, selected: Boolean(draft.failover) && draft.failover.backup === name }, name))), "Both ports need an address that is set on this page, automatic or with a gateway")
+          : h("p", { className: "soft" }, "To use this, connect the second one to a free port and choose the zone WAN for it above.")),
       part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Give it a zone and an address above. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
         table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
@@ -919,9 +924,9 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", decoys: "Decoy",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", decoys: "Decoy", failover: "Backup connection",
 };
-const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", apps: "Blocked apps", value: "" };
+const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 

@@ -56,6 +56,7 @@ class Engine:
         self._wall = wall
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
+        self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: set[str] | None = None  # the addresses that nftables drops for it
         self._audit = audit
@@ -145,6 +146,30 @@ class Engine:
                 self._load(self._timed[0], self._timed[1])
                 log.info("the list of countries is loaded: %d address ranges", len(self._places[2]))
             return 10
+
+    def follow_internet(self) -> float | None:
+        """Use the backup connection while the first one has no internet. Return the seconds until the next look."""
+        with self._mutex, self._store.lock():
+            ports = self._timed[1].failover if self._in_use() else None
+            if not ports:
+                if self._through is not None and self._kernel.use_backup(None):
+                    self._through = None
+                return None
+            works = self._kernel.internet_works()
+            if works is None:
+                return 5  # nobody measures, so everything stays as it is
+            first, backup = ports
+            wanted = backup if works.get(backup) and not works.get(first) else backup if self._through == backup and not works.get(first) else None
+            before = self._through
+            if not self._kernel.use_backup(wanted):  # each time, because networkd takes away routes that it does not know
+                return 5
+            self._through = wanted
+            if wanted != before and (wanted or before):
+                self._kernel.end_connections()  # they belong to the address of the other connection
+                text = f"{first} has no internet; using {backup}" if wanted else f"{first} works again"
+                log.info("internet: %s", text)
+                self._note("internet", {"user": "firewall", "source": "local"}, text)
+            return 5
 
     def follow_friction(self) -> float | None:
         """Friction Mode: cut its devices off and let them back at irregular times. Return the seconds until the next step."""

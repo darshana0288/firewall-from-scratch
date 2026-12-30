@@ -213,6 +213,7 @@ class Config:
     friction: tuple[Friction, ...]
     countries: Countries | None
     decoys: tuple[Decoy, ...]
+    failover: tuple[str, str] | None  # the WAN port that is used, and the one for when it fails
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -376,7 +377,7 @@ def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
     return InterfaceAddress(address, gateway, dns)
 
 
-def _interface_addresses(items, interfaces: dict[str, str]) -> dict[str, InterfaceAddress]:
+def _interface_addresses(items, interfaces: dict[str, str], gateways: int) -> dict[str, InterfaceAddress]:
     if not isinstance(items, dict):
         raise ConfigError("interface_addresses: expected an object of interface: settings")
     found: dict[str, InterfaceAddress] = {}
@@ -389,9 +390,20 @@ def _interface_addresses(items, interfaces: dict[str, str]) -> dict[str, Interfa
         for other, taken in fixed[:index]:
             if network.overlaps(taken):
                 raise ConfigError(f"address of {name}: {network} overlaps the network of {other}; every port needs its own network")
-    if sum(a.gateway is not None for a in found.values()) > 1:
-        raise ConfigError("interface_addresses: only one port can have a gateway")
+    if sum(a.gateway is not None for a in found.values()) > gateways:
+        raise ConfigError("interface_addresses: only one port can have a gateway, unless one of two is the backup")
     return found
+
+
+def _failover(item, zones: dict[str, str]) -> tuple[str, str] | None:
+    if item is None:
+        return None
+    where = "backup connection"
+    backup = _fields(item, where, ("backup",), {})["backup"]
+    ports = sorted(name for name, zone in zones.items() if zone == "WAN")
+    if len(ports) != 2 or backup not in ports:
+        raise ConfigError(f"{where}: this needs exactly two ports in the zone WAN, and one of them is the backup")
+    return next(name for name in ports if name != backup), backup
 
 
 def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
@@ -693,6 +705,7 @@ SECTIONS = {
     "friction": [],
     "countries": None,
     "decoys": [],
+    "failover": None,
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -836,7 +849,11 @@ def parse(data) -> Config:
         zone = _choice(item["zone"], f"{label}.zone", ("LAN", "DMZ", "MGMT"))
         guests.append(Guest(name, zone, _address(item["address"], label)))
 
-    ports = _interface_addresses(top["interface_addresses"], interfaces)
+    failover = _failover(top["failover"], interfaces)
+    ports = _interface_addresses(top["interface_addresses"], interfaces, 2 if failover else 1)
+    for name in failover or ():
+        if name not in ports or ports[name].address and not ports[name].gateway:
+            raise ConfigError(f"backup connection: set the address of {name} on this page, automatic or with a gateway")
     network_services = _network_services(top["network_services"], interfaces, ports)
     reservations = _reservations(top["reservations"], network_services)
     vpn = _vpn(top["vpn"], top["vpn_devices"], ports)
@@ -857,6 +874,7 @@ def parse(data) -> Config:
         friction=_friction(top["friction"]),
         countries=_countries(top["countries"]),
         decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
+        failover=failover,
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

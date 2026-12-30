@@ -17,7 +17,8 @@ from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
 from .compiler import TABLE
 from .filter import FILTER_FILE
 from .model import VPN_INTERFACE
-from .monitor import ACTIVITY_FILE
+from .monitor import ACTIVITY_FILE, FAILOVER_FILE
+from .monitor import RUN as MONITOR_RUN
 from .services import DNS_FILE, LEASES
 from .store import write_file
 
@@ -27,7 +28,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None}
+UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
@@ -75,6 +76,32 @@ def hold(addresses: set[str]) -> None:
     """Drop everything of these devices, and of no others in Friction Mode."""
     add = f"add element inet {TABLE} friction {{ {', '.join(sorted(addresses))} }}\n" if addresses else ""
     _nft("-f", "-", script=f"flush set inet {TABLE} friction\n{add}")
+
+
+def internet_works() -> dict[str, bool] | None:
+    """{port: whether the internet answers there}, measured by the monitor. None if it does not measure now."""
+    try:
+        found = json.loads((MONITOR_RUN / "wan.json").read_text(encoding="utf-8"))
+        return found["ports"] if time.time() - found["time"] < 60 else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def use_backup(port: str | None) -> bool:
+    """Send the traffic to the internet through this port, with a route that goes first, or take that route away. True if that is so now."""
+    ours = ["proto", "88", "metric", "50"]
+    now = json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "proto", "88") or "[]")
+    if port is None:
+        if now:
+            _tell("the way to the internet", "ip", "route", "del", "default", *ours)
+        return True
+    routes = json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "dev", port) or "[]")
+    router = next((route["gateway"] for route in routes if "gateway" in route and route.get("metric") != 50), None)
+    if router is None:
+        return False  # it has no cable or no address
+    if not any(route.get("dev") == port and route.get("gateway") == router for route in now):
+        _tell("the way to the internet", "ip", "route", "replace", "default", "via", router, "dev", port, *ours)
+    return True
 
 
 def country_list() -> int | None:

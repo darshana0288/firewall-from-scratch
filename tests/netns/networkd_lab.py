@@ -142,6 +142,26 @@ class NetworkdTest(unittest.TestCase):
         self.keep(eth2="192.168.50.1/24")
         self.until("no route", lambda: not routes())
 
+    def test_two_internet_connections(self):
+        def metrics():
+            return {route["dev"]: route["metric"] for route in json.loads(run("ip", "-j", "-4", "route", "show", "default").stdout or "[]")}
+
+        def two(**change):
+            ways = {name: {"mode": "static", "address": f"{net}.2/24", "gateway": f"{net}.1"} for name, net in (("eth0", "203.0.113"), ("eth2", "198.51.100"))}
+            return {**ways, **change, "more": {"interfaces": {"eth0": "WAN", "eth1": "MGMT", "eth2": "WAN"}, "failover": {"backup": "eth2"}}}
+
+        self.keep(**two())
+        self.until("both ways", lambda: metrics() == {"eth0": 100, "eth2": 200})
+        with mock.patch.object(kernel, "internet_works", lambda: {"eth0": False, "eth2": True}), mock.patch.object(kernel, "end_connections"):
+            self.engine.follow_internet()
+            self.assertIn("dev eth2", run("ip", "route", "get", "1.1.1.1").stdout)
+            self.keep(**two(eth1="10.10.10.60/24"))  # networkd reads its files again
+            self.engine.follow_internet()
+            self.assertIn("dev eth2", run("ip", "route", "get", "1.1.1.1").stdout)
+        self.keep()
+        self.assertIsNone(self.engine.follow_internet())
+        self.until("no way left", lambda: metrics() == {})
+
     @needs_vlans
     def test_vlans_come_and_go(self):
         both = {"eth2": "192.168.50.1/24", "eth2.20": "192.168.60.1/24"}

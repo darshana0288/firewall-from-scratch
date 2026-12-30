@@ -17,7 +17,7 @@ A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 
 class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
-        self.list_date = None
+        self.list_date, self.works, self.through = None, None, None
         self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
 
     def check(self, script):
@@ -28,6 +28,13 @@ class FakeKernel:
         if any(text in script for text in self.refuse):
             raise KernelError("refused")
         self.script = script
+
+    def internet_works(self):
+        return self.works
+
+    def use_backup(self, port):
+        self.through = port
+        return True
 
     def country_list(self):
         return self.list_date

@@ -172,7 +172,7 @@ async function speedTest() {
 function firewallPart() {
   const { machine, series, speedtest } = dash, address = live.interfaces.filter((i) => active().interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
   return part(machine.name, null, h("span", { className: dash.live && dash.live.ports.length ? "allow" : "deny" }, dash.live && dash.live.ports.length ? "Online" : "No internet connection"),
-    h("dl", {}, [["Internet address", words(address, "None")], ["Running for", lasting(machine.uptime)], ["Version", machine.version], ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"],
+    h("dl", {}, [["Internet address", words(address, "None")], ...(active().failover && dash.live && dash.live.through ? [["Internet through", dash.live.through + (dash.live.through === active().failover.backup ? ", the backup" : "")]] : []), ["Running for", lasting(machine.uptime)], ["Version", machine.version], ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"],
       ["Data this month", amount(series.month[0] + series.month[1])]].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])),
     h("h3", {}, "Right now"), h("div", { id: "now" }, liveNow()),
     h("h3", {}, "Speed test"),
@@ -311,6 +311,8 @@ function alerts() {
   const found = events.map(({ time, kind, detail }) => {
     if (kind === "internet_gone") return { time, what: "Internet gone", detail: "None of the test sites answered." };
     if (kind === "internet_back") return { time, what: "Internet back", detail: `It was gone for ${lasting(Number(detail)).toLowerCase()}.` };
+    if (kind === "way_gone") return { time, what: "Connection failed", detail: `${detail} has no internet.` };
+    if (kind === "way_back") return { time, what: "Connection back", detail: `${detail} has internet again.` };
     const [mac, address, port] = JSON.parse(detail);
     return { time, what: "New device", address, detail: `${nameOf(address)} (${[nameOf(address) !== address && address, mac].filter(Boolean).join(", ")}) on ${networkName(port)}` };
   });

@@ -21,6 +21,7 @@ def render(config: Config) -> dict[str, str]:
     files = {}
     for name, item in sorted(config.interface_addresses.items()):
         wan = config.interfaces.get(name) == "WAN"
+        metric = 200 if config.failover and name == config.failover[1] else 100  # the lowest is used
         lines = [_NOTE, "[Match]", f"Name={name}", ""]
         if not wan:
             lines += ["[Link]", "RequiredForOnline=no", ""]
@@ -28,14 +29,15 @@ def render(config: Config) -> dict[str, str]:
         lines += [f"VLAN={vlan.interface}" for vlan in config.vlans if vlan.port == name]
         if item.address is None:
             # Only the internet side may set the default route and the DNS servers.
-            lines += ["DHCP=ipv4", "", "[DHCPv4]", "RouteMetric=100", "UseMTU=yes"]
+            lines += ["DHCP=ipv4", "", "[DHCPv4]", f"RouteMetric={metric}", "UseMTU=yes"]
             lines += [] if wan else ["UseGateway=no", "UseRoutes=no", "UseDNS=no"]
         else:
             # Without a cable the port keeps its address, so nothing that uses it fails.
             lines += ["DHCP=no", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
             lines += [f"Address={decoy.address}/32" for decoy in config.decoys if decoy.interface == name]
-            lines += [f"Gateway={item.gateway}"] if item.gateway else []
+            lines += [f"Gateway={item.gateway}"] if item.gateway and not config.failover else []
             lines += [f"DNS={server}" for server in item.dns]
+            lines += ["", "[Route]", f"Gateway={item.gateway}", f"Metric={metric}"] if item.gateway and config.failover else []
             for route in config.routes:
                 if route.interface == name:
                     lines += ["", "[Route]", f"Destination={route.destination}", f"Gateway={route.gateway}"]

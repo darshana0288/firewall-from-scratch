@@ -24,7 +24,7 @@ from .apps import APP_OF
 from .model import Config
 from .store import write_file
 
-ACTIVITY_FILE = "activity.json"
+ACTIVITY_FILE, FAILOVER_FILE = "activity.json", "failover.json"
 FOLDER, RUN = Path("/var/lib/fwcore-monitor"), Path("/run/fwcore-monitor")
 EVENT_DAYS, MOST_EVENTS = 30, 1000
 LIVE_SECONDS, PING_SECONDS, COUNT_SECONDS = 3, 10, 10
@@ -33,6 +33,8 @@ KEEP = {"minutes": 26 * 3600, "tens": 35 * 86400}
 # Well-known sites, to see how fast the internet answers.
 SITES = {"Google": "www.google.com", "Cloudflare": "1.1.1.1", "Microsoft": "www.microsoft.com"}
 MOST_NAMES, MOST_FLOWS = 50_000, 200_000
+# Asked through each of two internet connections. Three rounds in a row decide.
+PROBES, PROBE_SECONDS, ROUNDS = ("1.1.1.1", "8.8.8.8", "9.9.9.9"), 5, 3
 UNKNOWN = ""  # the site of traffic whose server was never looked up
 log = logging.getLogger("fwcore")
 
@@ -41,10 +43,11 @@ _TWO_LEVELS = {"co", "com", "net", "org", "gov", "ac", "edu", "gob", "go", "ne",
 
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content} with the networks whose activity is recorded, or nothing when it is off."""
+    files = {FAILOVER_FILE: json.dumps({"ports": config.failover}) + "\n"} if config.failover else {}
     if not config.activity:
-        return {}
+        return files
     networks = [str(config.network_services[name].address.network) for name in config.activity.networks]
-    return {ACTIVITY_FILE: json.dumps({"networks": networks, "days": config.activity.days}, indent=2) + "\n"}
+    return {**files, ACTIVITY_FILE: json.dumps({"networks": networks, "days": config.activity.days}, indent=2) + "\n"}
 
 
 def site_of(name: str) -> str:
@@ -73,6 +76,13 @@ def internet_ports(routes: str) -> set[str]:
     return {row[0] for row in rows if len(row) > 7 and row[1] == "00000000" and row[7] == "00000000"}
 
 
+def port_in_use(routes: str) -> str | None:
+    """The port that traffic to the internet takes: the one with the lowest metric."""
+    rows = [line.split() for line in routes.splitlines()[1:]]
+    ways = [(int(row[6]), row[0]) for row in rows if len(row) > 7 and row[1] == "00000000" and row[7] == "00000000"]
+    return min(ways)[1] if ways else None
+
+
 def port_bytes(text: str, ports: set[str]) -> tuple[int, int]:
     """Received and sent bytes of these ports together, from /proc/net/dev."""
     down = up = 0
@@ -96,10 +106,12 @@ def _checksum(data: bytes) -> int:
     return ~(total + (total >> 16)) & 0xFFFF
 
 
-def ping(addresses: list[str], number: int, wait: float = 2) -> dict[str, float]:
+def ping(addresses: list[str], number: int, wait: float = 2, port: str | None = None) -> dict[str, float]:
     """Milliseconds until each address answered. One that did not answer is missing."""
     mark, found, sent = os.getpid() & 0xFFFF, {}, {}
     with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as s:
+        if port:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, port.encode())
         for address in addresses:
             head = struct.pack("!BBHHH", 8, 0, 0, mark, number & 0xFFFF)
             data = b"firewall-monitor"
@@ -410,6 +422,49 @@ def near(internet: set[str]) -> list[tuple[str, str, str]]:
 # --- the service ---
 
 
+class Ways:
+    """Which internet connections work. One lost answer changes nothing."""
+
+    def __init__(self):
+        self.works, self._rounds = {}, {}
+
+    def round(self, port: str, answered: bool) -> bool | None:
+        """Add a result. Return whether the port works, if that changed just now."""
+        same = self._rounds.get(port, 0)
+        self._rounds[port] = (max(same, 0) + 1) if answered else (min(same, 0) - 1)
+        if port not in self.works:
+            self.works[port] = answered
+        elif answered != self.works[port] and abs(self._rounds[port]) >= ROUNDS:
+            self.works[port] = answered
+            return answered
+        return None
+
+
+def watch_ways(settings: str, run: Path, changed) -> None:
+    ways, number = Ways(), 0
+    while True:
+        number += 1
+        try:
+            ports = json.loads(Path(settings).read_text(encoding="utf-8"))["ports"]
+        except (OSError, ValueError, KeyError):
+            ways = Ways()
+            with contextlib.suppress(OSError):
+                (run / "wan.json").unlink(missing_ok=True)
+            time.sleep(PROBE_SECONDS)
+            continue
+        for port in ports:
+            try:
+                answered = bool(ping(list(PROBES), number, 1, port))
+            except OSError:
+                answered = False  # the port is not there
+            now = ways.round(port, answered)
+            if now is not None:
+                changed.append(("way_back" if now else "way_gone", port))
+        with contextlib.suppress(OSError):
+            write_file(run / "wan.json", json.dumps({"time": time.time(), "ports": {port: ways.works[port] for port in ports}}), 0o640)
+        time.sleep(PROBE_SECONDS)
+
+
 class _Pinger(threading.Thread):
     """Asks the well-known sites every few seconds."""
 
@@ -465,11 +520,14 @@ def _listen_names(activity: Activity, run: Path) -> None:
                 activity.learn(*json.loads(s.recv(4096)))
 
 
-def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
+def serve(settings: str, places: str | None = None, failover: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
     database, activity, pinger = Database(folder), Activity(), _Pinger()
     pinger.start()
     if places:
         threading.Thread(target=countries.keep_current, args=(places, folder / "countries"), daemon=True).start()
+    changed = collections.deque(maxlen=100)
+    if failover:
+        threading.Thread(target=watch_ways, args=(failover, run, changed), daemon=True).start()
     threading.Thread(target=_listen_names, args=(activity, run), daemon=True).start()
     threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
     speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None
@@ -489,7 +547,8 @@ def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: 
                     chosen = json.loads(Path(settings).read_text(encoding="utf-8"))
             activity.watch(chosen["networks"])
             days = chosen["days"]
-        ports = internet_ports(_read("/proc/net/route"))
+        routes = _read("/proc/net/route")
+        ports = internet_ports(routes)
         total = (ports, *port_bytes(_read("/proc/net/dev"), ports))
         if last and last[0] == ports and clock > last_time:
             more = [max(0, new - old) for new, old in zip(total[1:], last[1:], strict=True)]
@@ -512,10 +571,12 @@ def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: 
                     database.event(now, "internet_back", str(round(now - gone))) if gone else database.event(now, "internet_gone")
                     gone = None if gone else now
                 database.devices(now, near(ports))
+                while changed:
+                    database.event(now, *changed.popleft())
                 database.activity(activity.take(), now, days)
                 minute, down, up = int(now) // 60 * 60, 0, 0
         except sqlite3.Error as error:
             log.warning("could not save the measurements: %s", error)
-        write_file(run / "live.json", json.dumps({"time": now, "ports": sorted(ports), "speeds": list(speeds), "seconds": LIVE_SECONDS,
+        write_file(run / "live.json", json.dumps({"time": now, "ports": sorted(ports), "through": port_in_use(routes), "speeds": list(speeds), "seconds": LIVE_SECONDS,
                                                   "sites": pinger.last, "connections": connections}), 0o640)
         time.sleep(max(0.5, LIVE_SECONDS - (time.monotonic() - clock)))
