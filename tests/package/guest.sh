@@ -91,6 +91,19 @@ assert {("casino.net", "own"), ("1.1.1.1", "default")} <= {(r["name"] or r["addr
     done
     cat records.log; journalctl -u fwcore-monitor --no-pager | tail -5; return 1
 }
+terminal() { # through the services that really run it, with their limits
+    PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c '
+from fwcore.helper import ask
+who = {"user": "test"}
+for text in ("interfaces", "routes", "neighbors", "services", "log 20", "uptime", "memory", "disk"):
+    print("---", text); print(ask("terminal", text=text, admin=False, who=who))
+for text in ("rules", "restart dns"): print("---", text); print(str(ask("terminal", text=text, admin=True, who=who))[:300])
+try: ask("terminal", text="rules", admin=False, who=who)
+except Exception as error: print("refused:", error)
+else: raise SystemExit("rules without admin")
+' && systemd-run -q --pipe --wait -p User=fwcore -p NoNewPrivileges=yes -p PrivateDevices=yes -p "RestrictAddressFamilies=AF_UNIX AF_INET" -p CapabilityBoundingSet= -E PYTHONPATH=/usr/share/fwcore -E PYTHONDONTWRITEBYTECODE=1 \
+        python3 -c 'from fwcore.terminal import run; text = run("ping 192.168.78.1"); print(text); assert "4 of 4" in text; print(run("trace 192.168.78.1"))'
+}
 next() { echo "$1" > stage; sync; reboot; exit; }
 wan=$(ip -4 route show default | awk '{ print $5; exit }')
 lan=$(ip -br link | awk -v wan="$wan" '$1 != "lo" && $1 != wan && $1 != "vpn0" { print $1; exit }')
@@ -147,6 +160,11 @@ EOF
     check "it holds back this site for this device" slowed
     check "safe search leads to the strict server" strict
     nft list table inet fwcore > set.log; check "the speed limit is there" grep -q 'limit rate over 312500 bytes/second' set.log
+    sed 's/"version": 1,/"version": 1, "network_templates": [{"name": "school", "devices": ["kids"], "access": "only", "allow": ["bing.com"], "vpn": "block"}],/' friction.json > template.json
+    check "applies a network template with only one site" keep template.json
+    check "the site works" answers www.bing.com other
+    check "another site gets the page" answers www.reddit.com page
+    check "the terminal looks at the machine" terminal
     # The same server, reached as an encrypted one. First nobody answers there.
     ip -n far addr add 1.1.1.1/32 dev lo; ip route add 1.1.1.1 via 100.64.9.2; ip route add blackhole 1.0.0.1
     sed 's/"version": 1,/"version": 1, "secure_dns": "cloudflare",/' friction.json > secure.json
