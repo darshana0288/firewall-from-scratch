@@ -15,12 +15,15 @@ from pathlib import Path
 
 import segno
 
+from . import __version__, speedtest
 from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
 from .diff import compare
 from .engine import DEFAULT_SECONDS, MAX_ENTRIES, ApplyError
 from .helper import SOCKET, ask
 from .model import ConfigError, parse
+from .monitor import RANGES, Reader
+from .store import write_file
 from .vpn import device_file
 
 IDLE_SECONDS = 30 * 60
@@ -32,6 +35,7 @@ _STATIC = Path(__file__).parent / "static"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 _POLICY = (
@@ -308,6 +312,35 @@ class _Handler(BaseHTTPRequestHandler):
     def leases(self, _):
         self._json(200, self._ask("leases"))
 
+    def dashboard(self, _):
+        reader, tested = self.server.reader, None
+        try:
+            tested = json.loads((self.server.folder / "speedtest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass  # there was no test yet
+        self._json(200, {
+            "machine": {"name": socket.gethostname(), "version": __version__, "uptime": int(time.clock_gettime(time.CLOCK_BOOTTIME))},
+            "live": reader.live(), "series": reader.series(self.path.rpartition("/")[2]), "speedtest": tested, "devices": self._ask("devices"),
+        })
+
+    def speed_test(self, _):
+        if not self.server.testing.acquire(blocking=False):
+            raise ApplyError("A speed test is running already")
+        try:
+            found = speedtest.run()
+            write_file(self.server.folder / "speedtest.json", json.dumps(found))
+        except OSError as error:
+            raise ApplyError(str(error)) from None
+        finally:
+            self.server.testing.release()
+        self._json(200, found)
+
+    def activity(self, data):
+        hours, device = data.get("hours"), data.get("device")
+        if hours not in (1, 24, 7 * 24, 30 * 24) or not isinstance(device, str | None):
+            raise _Refused(400, "Bad request")
+        self._json(200, {**self.server.reader.activity(hours, device), "devices_known": self._ask("devices")})
+
     def dns_filter(self, _):
         self._json(200, self._ask("dns_filter"))
 
@@ -400,6 +433,9 @@ _ROUTES = {
     ("GET", "/api/overview"): (_Handler.overview, "Auditor"),
     ("GET", "/api/audit"): (_Handler.audit, "Auditor"),
     ("GET", "/api/leases"): (_Handler.leases, "Auditor"),
+    **{("GET", f"/api/dashboard/{name}"): (_Handler.dashboard, "Auditor") for name in RANGES},
+    ("POST", "/api/speedtest"): (_Handler.speed_test, "Operator"),
+    ("POST", "/api/activity"): (_Handler.activity, "Admin"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
     ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),
@@ -459,6 +495,7 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     tls.load_cert_chain(folder / "cert.pem", folder / "key.pem")
     server = _Server((host, port), _Handler)
     server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
+    server.folder, server.reader, server.testing = folder, Reader(), threading.Lock()
     server.open_connections = set()
     server.fresh_until = 0.0  # while a change waits for a confirm
     server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)

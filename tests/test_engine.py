@@ -52,6 +52,9 @@ class FakeKernel:
     def save_settings(self, files):
         self.files = dict(files)
 
+    def devices(self):
+        return []
+
     def leases(self):
         return []
 

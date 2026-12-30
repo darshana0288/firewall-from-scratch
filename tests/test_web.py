@@ -9,9 +9,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from fwcore import helper, web
+from fwcore import helper, monitor, web
 from fwcore.audit import Audit
 from fwcore.auth import totp
 from fwcore.engine import Engine
@@ -165,14 +166,42 @@ class WebTest(unittest.TestCase):
         self.cookie, self.csrf = admin
         return theirs
 
+    def test_dashboard_and_activity(self):
+        self.sign_in()
+        folder = self.server.folder
+        self.server.reader = monitor.Reader(folder, folder)
+        database = monitor.Database(folder)
+        self.addCleanup(database._db.close)
+        now = int(time.time())
+        database.minute(now // 60 * 60 - 60, 1000, 200, 12.5, 6, 0, 40)
+        database.activity([(now // 3600 * 3600, "192.168.60.194", "youtube.com", 900, 100)], now, 7)
+        self.assertEqual(self.request("GET", "/api/dashboard/hour")[0], 200)
+        found = self.request("GET", "/api/dashboard/day")[1]
+        self.assertEqual((found["series"]["month"], found["live"], found["speedtest"], len(found["series"]["rows"])), ([1000, 200], None, None, 1))
+        self.assertGreater(found["machine"]["uptime"], 0)
+        found = self.post("/api/activity", {"hours": 24, "device": "192.168.60.194"})[1]
+        self.assertEqual(found["apps"][0][:3], ["YouTube", 900, 100])
+        for wrong in ({"hours": 5}, {"hours": 24, "device": ["x"]}, {}):
+            self.assertEqual(self.post("/api/activity", wrong)[0], 400)
+
+    def test_the_speed_test_runs_once_at_a_time(self):
+        self.sign_in()
+        with mock.patch.object(web.speedtest, "run", return_value={"time": 5, "down": 100, "up": 10}):
+            self.assertEqual(self.post("/api/speedtest", {}), (200, {"time": 5, "down": 100, "up": 10}))
+            self.assertEqual(self.request("GET", "/api/dashboard/hour")[1]["speedtest"]["down"], 100)
+            with self.server.testing:
+                self.assertEqual(self.post("/api/speedtest", {})[0], 409)
+        with mock.patch.object(web.speedtest, "run", side_effect=OSError("no answer")):
+            self.assertEqual(self.post("/api/speedtest", {}), (409, {"error": "no answer"}))
+
     def test_each_role_can_do_only_its_part(self):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 8)
+        self.assertEqual(len(reads), 13)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (7, 4))
+        self.assertEqual((len(changes), len(managing)), (8, 5))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)
@@ -327,7 +356,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/session", Cookie="__Host-fwcore=x; =;")[0], 200)
 
     def test_pages_and_headers(self):
-        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root")):
+        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/dashboard.js", "use strict"), ("/app.css", ":root")):
             status, body = self.request("GET", path)
             self.assertEqual((status, text in body), (200, True))
             self.assertIn("default-src 'none'", self.reply.headers["Content-Security-Policy"])

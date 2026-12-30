@@ -231,6 +231,10 @@ class Engine:
         """Devices that got an address from this firewall."""
         return self._kernel.leases()
 
+    def devices(self) -> list:
+        """The devices in our networks, with the maker of their network card."""
+        return self._kernel.devices()
+
     def dns_filter(self) -> dict | None:
         """What the DNS filter blocked today, and the state of its lists. None when it does not run."""
         return self._kernel.filter_status()

@@ -1,4 +1,5 @@
 """Everything that changes the running system. Needs root."""
+import contextlib
 import grp
 import json
 import os
@@ -263,6 +264,36 @@ def leases() -> list[dict]:
             expires, mac, address, name = parts[:4]
             found.append({"expires": int(expires), "mac": mac, "address": address, "name": "" if name == "*" else name})
     return found
+
+
+MAKERS = Path("/usr/share/ieee-data/oui.txt")  # from the package ieee-data, if it is there
+_makers: dict[str, str] = {}
+
+
+def maker(mac: str) -> str:
+    """The company that made a network card, from the public list of the IEEE."""
+    if not _makers and MAKERS.exists():
+        with contextlib.suppress(OSError):
+            for line in MAKERS.read_text(encoding="utf-8", errors="replace").splitlines():
+                prefix, found, name = line.partition("(hex)")
+                if found:
+                    _makers[prefix.strip().replace("-", ":").lower()] = name.strip()
+    return _makers.get(mac[:8].lower(), "")
+
+
+def devices() -> list[dict]:
+    """The devices in our networks: those with an address from us, and those the machine talked to."""
+    try:
+        done = subprocess.run(["ip", "-j", "-4", "neigh"], text=True, capture_output=True, timeout=10, check=True)
+        near = json.loads(done.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise KernelError(f"could not list the devices: {error}") from None
+    found = {d["address"]: {"address": d["address"], "mac": d["mac"], "name": d["name"], "interface": "", "online": False} for d in leases()}
+    for item in near:
+        if "lladdr" in item and not {"FAILED", "INCOMPLETE", "NOARP"} & set(item.get("state", [])):
+            device = found.setdefault(item["dst"], {"address": item["dst"], "mac": item["lladdr"], "name": ""})
+            device |= {"interface": item["dev"], "online": True}
+    return [{**device, "maker": maker(device["mac"])} for device in found.values()]
 
 
 def filter_status() -> dict | None:

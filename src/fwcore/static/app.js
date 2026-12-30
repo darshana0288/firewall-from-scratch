@@ -9,10 +9,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null,
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null,
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -35,8 +35,8 @@ const stored = {
   set: (key, value) => value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, JSON.stringify(value)),
 };
 
-async function call(path, data, background = false) {
-  const options = { headers: {}, signal: AbortSignal.timeout(background ? 5000 : 20000) };
+async function call(path, data, background = false, patience = 20000) {
+  const options = { headers: {}, signal: AbortSignal.timeout(background ? 5000 : patience) };
   if (background) options.headers["X-Background"] = "1";
   if (data !== undefined) {
     options.method = "POST";
@@ -202,7 +202,9 @@ function moveVlan(from, to = null) {
     if (to && from !== to && settings[from] !== undefined) settings[to] = settings[from];
     if (from !== to) delete settings[from];
   }
-  if (from !== to && filterOff(from) && to) draft.dns_filter.networks.push(to);
+  for (const key of ["dns_filter", "activity"]) {
+    if (from !== to && networkOff(key, from) && to) draft[key] = { ...draft[key], networks: [...(draft[key] || { networks: [] }).networks, to] };
+  }
 }
 
 function rename(kind, from, to) {
@@ -416,7 +418,8 @@ function editService(name) {
       const before = clone(draft), text = (key) => data.get(key).trim();
       if (!data.get("mode")) {
         delete draft.network_services[name];
-        filterOff(name);
+        networkOff("dns_filter", name);
+        networkOff("activity", name);
       }
       else draft.network_services[name] = data.get("mode") === "dhcp" ? { dhcp: { from: text("from"), to: text("to") } } : {};
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
@@ -454,9 +457,10 @@ const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: []
 const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
 const toggled = (list, item, on) => on ? [...list, item] : list.filter((other) => other !== item);
 
-function filterOff(name) {
-  const on = dnsFilter().networks.includes(name);
-  if (on) draft.dns_filter = { ...dnsFilter(), networks: dnsFilter().networks.filter((other) => other !== name) };
+// Takes a network out of the ad filter or the activity, and says if it was in there.
+function networkOff(key, name) {
+  const on = Boolean(draft[key]) && draft[key].networks.includes(name);
+  if (on) draft[key] = { ...draft[key], networks: draft[key].networks.filter((other) => other !== name) };
   return on;
 }
 
@@ -568,7 +572,7 @@ function showVpnFile({ device, file, qr }) {
   ));
 }
 
-const amount = (bytes) => bytes < 1e6 ? `${Math.round(bytes / 1e3)} KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+const amount = (bytes) => bytes < 1e6 ? `${Math.round(bytes / 1e3)}\u00a0KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)}\u00a0MB` : `${(bytes / 1e9).toFixed(1)}\u00a0GB`;
 function lastSeen(device) {
   const found = vpn.devices.find((d) => d.public_key === device.public_key);
   if (!found) return vpnOn() ? "Not applied yet" : "";
@@ -599,11 +603,6 @@ function crossing(from, to) {
     text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
 }
 
-const facts = () => [
-  ["Internet address", words(live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]), "None")],
-  ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"], ["Rules", draft.rules.length], ["Port forwards", draft.port_forwards.length],
-  ["VLANs", draft.vlans.length], ["VPN", vpnOn() ? "On" : "Off"], ["Guest networks", draft.guest_networks.length], ["Isolated devices", draft.isolated_devices.length],
-];
 const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device" };
 
 const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
@@ -642,28 +641,27 @@ async function openBackup(input) {
     try { backup = JSON.parse(await input.files[0].text()); } catch { throw new Error("This file is not a backup of this firewall"); }
     const { config } = await call("/api/backup/open", { backup });
     draft = { ...clone(EMPTY), ...config };
-    page = "Overview";
+    page = "Network";
     save();
   } catch (error) { problem.textContent = error.message; input.value = ""; }
 }
 
 const PAGES = {
-  Overview() {
+  Dashboard: () => dashboardPage(),
+  Activity: () => activityPage(),
+  Network() {
     const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
-      h("h1", {}, "Overview"),
-      h("div", { className: "columns" }, part("This firewall", null, null, h("dl", {}, facts().map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
+      h("h1", {}, "Network"),
       part("Who can reach what", null, null,
         h("p", { className: "soft" }, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
           h("thead", {}, h("tr", {}, h("td", {}), shown.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
           h("tbody", {}, shown.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), shown.map((to) => h("td", {}, crossing(from, to)))))))),
-        h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic."))),
-      live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
-      part("Recently blocked", null, button("Open the log", () => go("Log"), "reading"), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
+        h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic.")),
       part("Interfaces", "Choose which zone each network port belongs to, and give it an address. A port without a zone is blocked.", null,
         h("div", { className: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
@@ -726,7 +724,7 @@ const PAGES = {
               h("td", { className: "address" }, fixed || draft.network_services[name] ? showService(name) : "Needs a fixed address first"),
               h("td", { className: "tools" }, fixed ? button("Change", () => editService(name), "plain", { ariaLabel: `Change DHCP and DNS on ${name}` })
                 : button("Set the address", () => editAddress(name), "plain", { ariaLabel: `Set the address of ${name}` })));
-          })))) : h("p", { className: "soft" }, "No port is in LAN, DMZ or MGMT yet. Choose zones on the Overview page.")),
+          })))) : h("p", { className: "soft" }, "No port is in LAN, DMZ or MGMT yet. Choose zones on the Network page.")),
       part("Devices with an address from the firewall", null, null, leaseTable()),
       part("Devices that always get the same address", "Use this for printers, servers and devices you make rules for. A device takes its new address when it reconnects.", button("Add device", () => edit("reservations"), "main"),
         table("reservations", [["Name", (r) => r.name], ["Hardware address", (r) => r.mac], ["Address", (r) => r.address]], "None yet.")),
@@ -837,7 +835,7 @@ const PAGES = {
     part("What the roles may do", null, null, Object.entries(ROLES).map(([role, text]) => h("p", {}, h("strong", {}, role), ` ${text}.`))),
   ],
 };
-const pages = () => Object.keys(PAGES).filter((name) => name === "Users" ? session.role === "Admin" : name === "Backup" ? canChange() : true);
+const pages = () => Object.keys(PAGES).filter((name) => ["Users", "Activity"].includes(name) ? session.role === "Admin" : name === "Backup" ? canChange() : true);
 
 // For an auditor, every control that is not marked for reading goes away or is switched off. The firewall itself also refuses their changes.
 function readOnly(main) {
@@ -856,9 +854,9 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity",
 };
-const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", value: "" };
+const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
@@ -1044,8 +1042,8 @@ function clockText() {
 /* ---------- frame ---------- */
 
 const ICONS = {
-  Overview: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
-  Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+  Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
+  Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01",
   "Ad blocking": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M5.7 5.7l12.6 12.6",
   VPN: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", Templates: "M13 3 5 14h6l-1 7 8-11h-6z", Log: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
   Backup: "M12 4v11M7.5 11 12 15.5 16.5 11M4 20h16", History: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
@@ -1065,7 +1063,7 @@ function go(name) { page = name; everything = { Log: null, History: null }; refr
 
 function render() {
   const typing = document.activeElement, focused = typing && typing.getAttribute("aria-label"), caret = typing && typing.type === "search" ? typing.selectionStart : null;
-  if (!pages().includes(page)) page = "Overview";
+  if (!pages().includes(page)) page = "Dashboard";
   const main = h("main", {}, bar(), ...PAGES[page]().filter(Boolean));
   app.replaceChildren(h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
@@ -1078,10 +1076,11 @@ function render() {
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked]);
+  const before = live && shownNow();
   live = await call("/api/overview", undefined, background);
-  if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
-  if (page === "Ad blocking") blocked = await call("/api/filter", undefined, background).catch(() => blocked);
+  if (page === "Dashboard" || page === "Activity" && session.role === "Admin") await fetchFigures(background);
+  if (page === "Log" || page === "Dashboard") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
+  if (page === "Ad blocking" || page === "Dashboard" && dnsFilter(active()).networks.length) blocked = await call("/api/filter", undefined, background).catch(() => blocked);
   if (page === "DHCP and DNS" || page === "Ad blocking") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
@@ -1093,16 +1092,34 @@ async function refresh(background = false) {
   if (!draft) draft = { ...clone(EMPTY), ...(canChange() && stored.get("draft") || active()) };
   const { seconds_left: _, ...rest } = live;
   live = rest;
-  // Redrawing would interrupt someone who is typing or has a menu open.
+  // Redrawing would interrupt someone who is typing, has a menu open or reads the chart.
   const typing = document.activeElement, busy = background && !live.pending && typing.closest("main") && (typing.tagName === "SELECT" || (typing.tagName === "INPUT" && !["checkbox", "search"].includes(typing.type)));
-  if (busy) return;
-  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked])) render();
+  if (busy || background && !live.pending && app.querySelector(".chart:hover, .chart svg:focus, main details[open]")) return;
+  if (!background || before !== shownNow()) render();
+}
+
+// Everything on the page that is worth drawing it again. The live figures draw themselves.
+const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+
+async function fetchFigures(background) {
+  const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });
+  if (on && page === "Activity" && TIMES[activityRange][1] > on.days * 24) activityRange = "day";
+  if (page === "Dashboard") dash = await call(`/api/dashboard/${dashRange}`, undefined, background).catch(() => dash);
+  if (!on || session.role !== "Admin") activity = null;
+  else activity = await call("/api/activity", page === "Activity" ? { ...hours(activityRange), device: activityDevice } : hours(dashRange), background).catch(() => activity);
+}
+
+async function showLive() {
+  const found = await call(`/api/dashboard/${dashRange}`, undefined, true), place = document.getElementById("now");
+  if (page !== "Dashboard" || !dash || !place) return;
+  dash.live = found.live;
+  place.replaceChildren(liveNow());
 }
 
 let starts = 0;
 async function start() {
   const turn = ++starts, [kind, code] = location.hash.slice(1).split("=");
-  live = draft = null;
+  live = draft = dash = activity = activityDevice = blocked = null;
   if (kind === "confirm" && code) { session = null; return showConfirm(code); }
   if (kind === "setup" && code) { session = null; return showSetup(code); }
   try {
@@ -1120,7 +1137,14 @@ setInterval(() => { const clock = document.getElementById("clock"); if (clock) c
 let ticks = 0, asking = false;
 setInterval(async () => {
   ticks += 1;
-  if (asking || !(session && session.user && live && (live.pending || offline || ticks % 5 === 0))) return;
+  if (asking || !(session && session.user && live)) return;
+  if (!live.pending && !offline && ticks % 5) {
+    if (page !== "Dashboard" || document.hidden) return;
+    asking = true;
+    await showLive().catch(() => {});
+    asking = false;
+    return;
+  }
   const before = offline;
   asking = true;
   await refresh(true).catch(() => {});

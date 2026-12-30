@@ -1,6 +1,8 @@
 import json
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from fwcore import kernel
@@ -39,6 +41,18 @@ class TrafficLogTest(unittest.TestCase):
         self.assertEqual(self.read(code=1), [])
         with self.assertRaisesRegex(kernel.KernelError, "could not read the log"):
             self.read(code=2)
+
+
+class DevicesTest(unittest.TestCase):
+    def test_joins_addresses_we_gave_out_and_devices_seen(self):
+        near = [{"dst": "10.1.0.5", "dev": "eth2", "lladdr": "3c:22:fb:01:02:03", "state": ["STALE"]}, {"dst": "10.1.0.6", "dev": "eth2", "state": ["FAILED"]},
+                {"dst": "10.1.0.7", "dev": "eth2", "lladdr": "00:15:5d:01:02:03", "state": ["REACHABLE"]}]
+        given = [{"address": a, "mac": "3c:22:fb:01:02:03", "name": n, "expires": 1} for a, n in (("10.1.0.5", "phone"), ("10.1.0.9", "tv"))]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kernel, "MAKERS", Path(folder) / "oui.txt"), mock.patch.dict(kernel._makers, clear=True), \
+                mock.patch.object(kernel, "leases", return_value=given), mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(near), "")):
+            kernel.MAKERS.write_text("3C-22-FB   (hex)\t\tApple, Inc.\n3C22FB     (base 16)\t\tApple, Inc.\n", encoding="utf-8")
+            found = {d["address"]: (d["name"], d["interface"], d["online"], d["maker"]) for d in kernel.devices()}
+        self.assertEqual(found, {"10.1.0.5": ("phone", "eth2", True, "Apple, Inc."), "10.1.0.9": ("tv", "", False, "Apple, Inc."), "10.1.0.7": ("", "eth2", True, "")})
 
 
 if __name__ == "__main__":

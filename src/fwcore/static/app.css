@@ -2,6 +2,7 @@
   color-scheme: light; font-size: 87.5%;
   --ground: #f6f7f8; --sheet: #fff; --field: #f3f4f6; --ink: #212327; --soft: #5f666f; --line: #e4e7ea;
   --act: #006fff; --act-bg: #ebf3ff; --pass: #157a43; --pass-bg: #dff6e8; --stop: #c4302b;
+  --down: #006fff; --up: #eb6834;
   --wait: #fff3d1; --wait-line: #f3cf72;
 }
 * { box-sizing: border-box; }
@@ -79,6 +80,50 @@ section { display: grid; grid-template-columns: minmax(0, 1fr); align-content: s
 dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem 1rem; }
 dd { margin: 0; text-align: right; color: var(--soft); overflow-wrap: anywhere; }
 
+.columns.even { grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(21rem, 100%), 1fr)); gap: 1rem; }
+
+/* Figures and charts */
+section h3 { margin-top: .4rem; }
+.now { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.now div { display: grid; }
+.now strong { font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.figure { font-size: 1.6rem; font-weight: 600; }
+.key { display: inline-block; width: .7rem; height: .2rem; border-radius: 1px; margin-right: .45rem; vertical-align: .25rem; }
+.key.down { background: var(--down); }
+.key.up { background: var(--up); }
+.legend { display: flex; gap: 1.25rem; color: var(--soft); }
+.choice { display: flex; flex-wrap: wrap; gap: .15rem; padding: .15rem; background: var(--field); border-radius: 5px; }
+.choice button { border-color: transparent; background: none; color: var(--soft); padding: .2rem .75rem; }
+.choice button[aria-pressed=true] { background: var(--sheet); color: var(--act); font-weight: 500; box-shadow: 0 0 0 1px var(--line); }
+.chart { position: relative; min-height: 260px; min-width: 0; }
+.chart svg { display: block; border-radius: 3px; }
+.chart svg + svg { margin-top: 6px; }
+.chart text { fill: var(--soft); font-size: 12px; }
+.chart .grid { stroke: var(--line); }
+.chart .axis { stroke: #b9bfc6; }
+.chart .cross { stroke: #8b929a; }
+.chart .unknown { fill: var(--line); }
+.chart .there { fill: #9bd9b4; }
+.chart .gone { fill: var(--stop); }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.line.down { stroke: var(--down); }
+.line.up { stroke: var(--up); }
+.area { opacity: .08; }
+.area.down, .dot.down { fill: var(--down); }
+.area.up, .dot.up { fill: var(--up); }
+.dot { stroke: var(--sheet); stroke-width: 2; }
+.spark { display: block; width: 100%; height: 44px; }
+.tip { position: absolute; top: 14px; z-index: 1; display: grid; gap: .15rem; padding: .55rem .75rem; pointer-events: none; white-space: nowrap; background: var(--sheet); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 4px 14px rgb(33 35 39 / .12); }
+.tip div { display: flex; align-items: center; }
+.tip b { margin-left: auto; padding-left: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tall { max-height: 20rem; overflow: auto; }
+.ranking { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
+.ranking li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 1rem; align-items: baseline; overflow-wrap: anywhere; }
+.ranking button { justify-self: start; padding: 0; text-align: left; }
+.meter { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--field); }
+.meter i { display: block; height: 100%; border-radius: 2px; background: var(--down); }
+
 /* The one loud element: a change that is waiting */
 .bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; padding: .7rem 1.25rem; border: 1px solid #b8d6ff; border-radius: 6px; background: var(--act-bg); }
 .bar p { flex: 1 1 18rem; max-width: none; }
@@ -94,6 +139,8 @@ td select { min-width: 7.5rem; }
 td small { color: var(--soft); font-size: .93rem; }
 td.address button { margin-left: -.5rem; }
 td.tools button { margin: -.2rem 0; }
+td:not(.tools, .address) > button.plain { padding: 0; }
+section > label.field > select { max-width: 24rem; }
 td.tools { white-space: nowrap; text-align: right; padding-right: 0; }
 tr.off td:not(.tools) { opacity: .5; }
 .allow { color: var(--pass); }

@@ -33,6 +33,7 @@ _ARGUMENTS = {
     "leases": (),
     "vpn": (),
     "dns_filter": (),
+    "devices": (),
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }
