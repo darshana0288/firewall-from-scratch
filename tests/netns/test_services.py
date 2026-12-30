@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import filter, kernel
+from fwcore import filter, kernel, monitor
 from fwcore.compiler import compile_config
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, render
@@ -187,6 +187,65 @@ class FilterTest(ServiceTest):
         self.assertOpen("lan", WAN, 443, source=LAN)
         # The port of the filter itself is not open to anyone.
         self.assertBlocked("lan", "10.1.0.1", 5300, source=LAN)
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class ActivityTest(ServiceTest):
+    """Names from the DNS filter and bytes from the kernel come together."""
+
+    SITE = "151.101.1.1"
+    ON = {"activity": {"networks": ["lan0"]}, "dns_filter": {"networks": ["dmz0"]}}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run(*inside("wan", "ip", "addr", "add", cls.SITE + "/32", "dev", "lo"))
+        run(*inside("fw", "ip", "route", "add", cls.SITE + "/32", "via", WAN))
+        run(*inside("fw", "sh", "-c", "echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct"))
+        files = {**monitor.render(config := parse(lab(**SERVICES, **cls.ON))), **filter.render(config)}
+        for name, text in files.items():
+            (cls.folder / name).write_text(text)
+        (cls.folder / "state").mkdir()
+        for name in ("ads", "bypass"):
+            (cls.folder / "state" / f"{name}.txt").write_text("ads.example.com\n")
+        cls.run_python("from fwcore import monitor; monitor.COUNT_SECONDS = 1; monitor.LIVE_SECONDS = 0.5; from pathlib import Path; "
+                       f"monitor.serve({str(cls.folder / monitor.ACTIVITY_FILE)!r}, Path({str(cls.folder)!r}), Path({str(cls.folder)!r}))", "names.sock")
+        cls.run_python(f"from fwcore import filter; filter.MONITOR = {str(cls.folder / 'names.sock')!r}; "
+                       f"filter.serve({str(cls.folder / filter.FILTER_FILE)!r}, {str(cls.folder / 'state')!r}, {str(cls.folder)!r})", "status.json")
+
+    @classmethod
+    def run_python(cls, code, made):
+        process = subprocess.Popen(inside("fw", sys.executable, "-c", code))
+        cls.addClassCleanup(process.wait)
+        cls.addClassCleanup(process.terminate)
+        end = time.monotonic() + 8
+        while not (cls.folder / made).exists():
+            assert time.monotonic() < end, f"{made} is not there"
+            time.sleep(0.05)
+
+    @classmethod
+    def start(cls, ns, text):
+        super().start(ns, text.replace("except-interface=lo\n", "") + (f"address=/reddit.com/{cls.SITE}\n" if ns == "wan" else ""))
+
+    def load(self, **more):
+        super().load(**{**self.ON, **more})
+
+    def test_a_site_appears_under_the_device_that_opened_it(self):
+        self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])
+        self.assertEqual(self.ask("lan", "dns", "9.9.9.9", "www.reddit.com", LAN), self.SITE)
+        use = self.hold("lan", self.SITE, 443, LAN)
+        for _ in range(20):
+            use()
+            time.sleep(0.05)
+        self.assertOpen("lan", self.SITE, 80, source=LAN)
+        reader, end = monitor.Reader(self.folder, self.folder), time.monotonic() + 75
+        self.assertIsNotNone(reader.live())
+        while not (rows := reader.activity(24)["sites"]) and time.monotonic() < end:  # it writes once a minute
+            time.sleep(0.5)
+        self.assertEqual([row[0] for row in rows], ["reddit.com"])
+        self.assertGreater(rows[0][1], 1000)
+        self.assertEqual([d[0] for d in reader.activity(24)["devices"]], [LAN])
 
 
 if __name__ == "__main__":

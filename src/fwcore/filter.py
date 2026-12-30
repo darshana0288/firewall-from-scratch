@@ -5,6 +5,8 @@ blocked names and passes everything else on to the first one, counts what it blo
 keeps the lists up to date. nftables sends the DNS lookups of the filtered networks here.
 """
 import collections
+import contextlib
+import ipaddress
 import json
 import logging
 import os
@@ -18,7 +20,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .model import FILTER_PORT, Config
+from .model import FILTER_PORT, WATCH_PORT, Config
 from .store import write_file
 
 FILTER_FILE = "filter.json"
@@ -43,15 +45,20 @@ SHOW_SECONDS = 3  # how often the numbers are written for the web page
 RECENT, MOST_NAMES = 200, 5000
 _DOMAIN = re.compile(r"(?=.{4,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]")
 _LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN)")
+_ANSWER = re.compile(r"dnsmasq\[\d+\]: (\d+) ([0-9.]{7,15})/\d+ (?:query\[[^]]*\] (\S+) from |(?:reply|cached|cached-stale) \S+ is ([0-9.]{7,15})$)")
+MONITOR = "/run/fwcore-monitor/names.sock"
 log = logging.getLogger("fwcore")
 
 
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content} with what the service must do, or nothing when it is off."""
-    if not config.dns_filter:
+    chosen, watch = config.dns_filter, config.activity
+    if not chosen and not watch:
         return {}
-    chosen = config.dns_filter
-    return {FILTER_FILE: json.dumps({"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": chosen.block}, indent=2) + "\n"}
+    wanted = {"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": chosen.block} if chosen else {}
+    if watch:  # the monitor needs the names that these devices look up
+        wanted |= {"watch": watch.networks, "watch_addresses": [str(config.network_services[name].address.network) for name in watch.networks]}
+    return {FILTER_FILE: json.dumps(wanted, indent=2) + "\n"}
 
 
 def read_list(text: str) -> set[str]:
@@ -132,6 +139,35 @@ class Counter:
                     "devices": [[ip, *n] for ip, n in sorted(self.devices.items(), key=lambda item: -item[1][1])[:50]], "recent": list(self.recent)}
 
 
+class Names:
+    """Tells the monitor which address belongs to the name that a device asked for."""
+
+    def __init__(self, networks, tell=None):
+        self._networks = [ipaddress.IPv4Network(network) for network in networks]
+        self._asked, self._socket = {}, None if tell else socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._tell = tell or self._send
+        if self._socket:
+            self._socket.setblocking(False)
+
+    def _send(self, *found) -> None:
+        with contextlib.suppress(OSError):  # the monitor is not there; it is not needed to look up names
+            self._socket.sendto(json.dumps(found).encode(), MONITOR)
+
+    def line(self, text: str) -> None:
+        match = _ANSWER.match(text)
+        if not match:
+            return
+        number, client, asked, address = match.groups()
+        if asked:
+            if len(self._asked) > 2000:
+                self._asked.clear()
+            if any(ipaddress.IPv4Address(client) in network for network in self._networks):
+                self._asked[number] = asked
+        elif number in self._asked and _DOMAIN.fullmatch(self._asked[number].lower()):
+            # The answer can go through other names; the one that was asked for says most.
+            self._tell(client, self._asked[number].lower(), address)
+
+
 class Lists:
     """The block lists on disk."""
 
@@ -182,9 +218,9 @@ class Lists:
         return {name: {"updated": int(self._file(name).stat().st_mtime) if self._file(name).exists() else None, "problem": self.problems.get(name)} for name in self.wanted}
 
 
-def _command(networks, names: Path) -> list[str]:
-    return ["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--pid-file=", f"--port={FILTER_PORT}", "--bind-dynamic", "--except-interface=lo",
-            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", "--server=127.0.0.1", "--cache-size=5000", f"--servers-file={names}",
+def _command(networks, port: int, *more: str) -> list[str]:
+    return ["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--pid-file=", f"--port={port}", "--bind-dynamic", "--except-interface=lo",
+            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", "--server=127.0.0.1", "--cache-size=5000", *more,
             f"--user={pwd.getpwuid(os.getuid()).pw_name}",  # started without root, there is nothing to switch
             "--log-queries=extra", "--log-facility=-"]
 
@@ -198,7 +234,7 @@ def _tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = json.loads(Path(settings).read_text(encoding="utf-8"))
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
     lists, counter = Lists(Path(state), wanted["lists"]), Counter()
     names, page = Path(run) / "names.conf", Path(run) / "status.json"
     size = 0
@@ -209,16 +245,27 @@ def serve(settings: str, state: str, run: str) -> int:
         size = text.count("\n")
         write_file(names, text, 0o640)
 
-    write_names()
-    dnsmasq = subprocess.Popen(_command(wanted["networks"], names), stderr=subprocess.PIPE, text=True, errors="replace")
-    signal.signal(signal.SIGTERM, lambda *_: dnsmasq.terminate())
+    commands = []
+    if wanted["networks"]:
+        write_names()
+        commands.append(_command(wanted["networks"], FILTER_PORT, f"--servers-file={names}"))
+    if wanted["watch"]:
+        commands.append(_command(wanted["watch"], WATCH_PORT))
+    running = [subprocess.Popen(command, stderr=subprocess.PIPE, text=True, errors="replace") for command in commands]
+    started = threading.Semaphore(0)
+
+    def stop(*_) -> None:
+        for dnsmasq in running:
+            dnsmasq.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
 
     def update() -> None:
         while True:
             try:
                 if lists.update():
                     write_names()
-                    dnsmasq.send_signal(signal.SIGHUP)  # reads the names again, without a gap
+                    running[0].send_signal(signal.SIGHUP)  # reads the names again, without a gap
             except Exception:
                 log.exception("updating the lists failed")
             time.sleep(60)
@@ -228,12 +275,30 @@ def serve(settings: str, state: str, run: str) -> int:
             write_file(page, json.dumps({**counter.show(), "lists": lists.show(), "size": size}), 0o640)
             time.sleep(SHOW_SECONDS)
 
-    for line in dnsmasq.stderr:
-        if ": started, version" in line:
-            for work in (update, show):
-                threading.Thread(target=work, daemon=True).start()
-            _tell_systemd("READY=1")
-        elif "FAILED" in line or "failed" in line:
-            log.error("%s", line.strip())
-        counter.line(line)
-    return dnsmasq.wait()
+    def read(dnsmasq, use) -> None:
+        for line in dnsmasq.stderr:
+            if ": started, version" in line:
+                started.release()
+            elif "FAILED" in line or "failed" in line:
+                log.error("%s", line.strip())
+            for each in use:
+                each(line)
+        started.release()
+        stop()  # one without the other is of no use
+
+    readers = []
+    for number, dnsmasq in enumerate(running):
+        use = [counter.line] if wanted["networks"] and number == 0 else []
+        if wanted["watch"]:
+            use.append(Names(wanted["watch_addresses"]).line)
+        readers.append(threading.Thread(target=read, args=(dnsmasq, use)))
+        readers[-1].start()
+    for _ in running:
+        started.acquire()
+    if all(dnsmasq.poll() is None for dnsmasq in running):
+        for work in (update, show) if wanted["networks"] else ():
+            threading.Thread(target=work, daemon=True).start()
+        _tell_systemd("READY=1")
+    for reader in readers:
+        reader.join()
+    return max(abs(dnsmasq.wait()) for dnsmasq in running)

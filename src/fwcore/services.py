@@ -15,7 +15,7 @@ def render(config: Config) -> dict[str, str]:
         # Listen on these ports only. They may appear, or get their address, later.
         "bind-dynamic",
         # The DNS filter passes on what it does not block. Nobody else needs an answer on the machine itself.
-        *([] if config.dns_filter else ["except-interface=lo"]),
+        *([] if config.dns_filter or config.activity else ["except-interface=lo"]),
         *(f"interface={name}" for name in sorted(config.network_services)),
         "no-hosts",
         # Names without a dot, private addresses and our own domain are never asked on the internet.

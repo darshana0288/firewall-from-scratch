@@ -14,15 +14,17 @@ from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
 from .compiler import TABLE
 from .filter import FILTER_FILE
 from .model import VPN_INTERFACE
+from .monitor import ACTIVITY_FILE
 from .services import DNS_FILE, LEASES
 from .store import write_file
 
 RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
+_COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
-# These files each belong to one service. The filter asks the first one, so it comes second.
-UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service"}
+# The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
+UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
@@ -75,6 +77,8 @@ def set_forwarding(on: bool) -> None:
     try:
         with open(_FORWARD, "w", encoding="ascii") as file:
             file.write("1" if on else "0")
+        if on and _COUNT.exists():
+            _COUNT.write_text("1", encoding="ascii")  # each connection counts its bytes, for the activity page
     except OSError as error:
         raise KernelError(f"could not change packet forwarding: {error}") from None
 
@@ -171,7 +175,7 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
             _wait_for(expected)
     finally:
         for name, unit in UNITS.items():
-            if name in changed:
+            if name in changed and unit:
                 _tell("DHCP and DNS", "systemctl", "restart" if _place(name).exists() else "stop", unit)
 
 

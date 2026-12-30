@@ -18,6 +18,7 @@ ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
 MAX_LEASES = 1000  # dnsmasq does not hand out more
 FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
+WATCH_PORT = 5301  # the same without block lists, for networks whose activity is recorded
 LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
@@ -157,6 +158,14 @@ class DnsFilter:
 
 
 @dataclass(frozen=True)
+class Activity:
+    """Networks where the firewall records which sites the devices use."""
+
+    networks: tuple[str, ...]
+    days: int  # how long the records are kept
+
+
+@dataclass(frozen=True)
 class Config:
     interfaces: dict[str, str]
     management_zones: tuple[str, ...]
@@ -174,6 +183,7 @@ class Config:
     reservations: tuple[Reservation, ...]
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
     dns_filter: DnsFilter | None  # None also when no network uses it
+    activity: Activity | None
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -525,6 +535,20 @@ def _dns_filter(item, services: dict[str, NetworkService]) -> DnsFilter | None:
     return DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, skip) if networks else None
 
 
+def _activity(item, services: dict[str, NetworkService]) -> Activity | None:
+    if item is None:
+        return None
+    where = "activity"
+    item = _fields(item, where, (), {"networks": [], "days": 7})
+    networks = _list(item["networks"], where)
+    for name in networks:
+        if not isinstance(name, str) or name not in services:
+            raise ConfigError(f"{where}: {name!r} does not use DNS from this firewall; turn that on first, on the page DHCP and DNS")
+    if isinstance(item["days"], bool) or item["days"] not in (1, 7, 30):
+        raise ConfigError(f"{where}: records can be kept for 1, 7 or 30 days")
+    return Activity(tuple(sorted(set(networks))), item["days"]) if networks else None
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -570,6 +594,7 @@ SECTIONS = {
     "reservations": [],
     "dns_servers": [],
     "dns_filter": None,
+    "activity": None,
     "routes": [],
 }
 
@@ -728,6 +753,7 @@ def parse(data) -> Config:
         reservations=_reservations(top["reservations"], network_services),
         dns_servers=_dns_servers(top["dns_servers"], ports),
         dns_filter=_dns_filter(top["dns_filter"], network_services),
+        activity=_activity(top["activity"], network_services),
     )
 
 

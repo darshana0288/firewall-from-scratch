@@ -104,7 +104,9 @@ class CompilerTest(unittest.TestCase):
         many["rules"].append(rule(name="N" * 32, source=["g"], services=["mix", "web", "ping"], action="reject", log=True))
         many["outbound_nat"].append({"name": "d", "src_zone": "DMZ", "snat_to": "198.51.100.1"})
         filtered = lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}}, dns_filter={"networks": ["lan0"], "skip": ["10.1.0.7"]})
-        for data in [LAB, many, filtered, {"version": 1, "interfaces": {}}]:
+        both = {**filtered, "activity": {"networks": ["lan0"]}}
+        self.assertLess(chain(text(both), "prerouting").index(":5300"), chain(text(both), "prerouting").index(":5301"))
+        for data in [LAB, many, filtered, both, {**both, "dns_filter": None}, {"version": 1, "interfaces": {}}]:
             # A new network namespace keeps this away from the machine's rules.
             done = subprocess.run(["unshare", "-n", "nft", "-f", "-"], input=text(data), text=True, capture_output=True)
             self.assertEqual(done.returncode, 0, done.stderr)

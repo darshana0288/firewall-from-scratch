@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel
+from . import __version__, filter, helper, kernel, monitor
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -37,13 +37,14 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--port", type=int, default=443, help="port of the web interface (default %(default)s)")
     add("cancel", "undo the change that is waiting for a confirm")
     add("status", "show the active and pending versions")
-    add("show", "print the configuration in use, for a backup or to change it and apply it")
+    add("show", "print the configuration in use, or what the DNS filter does").add_argument("what", nargs="?", choices=("config", "dns_filter"), default="config")
     recover = add("recover", "console recovery: reload the last confirmed version, even if the service is down")
     recover.add_argument("--disable", action="store_true", help="remove all rules and stop routing traffic")
     add("boot", "used at startup: load the confirmed version")
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
     add("web", "run the web interface").add_argument("--port", type=int, default=443)
     add("filter", "run the DNS filter")
+    add("monitor", "run the measurements for the dashboard")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
     add("unlock", "clear a login lockout")
     return parser
@@ -87,7 +88,8 @@ def run(args) -> None:
     elif args.command == "status":
         print(json.dumps(helper.ask("status", args.socket), indent=2))
     elif args.command == "show":
-        print(json.dumps(helper.ask("overview", args.socket)["config"], indent=2))
+        found = helper.ask("overview", args.socket)["config"] if args.what == "config" else helper.ask(args.what, args.socket)
+        print(json.dumps(found, indent=2))
     elif args.command == "recover":
         version = _engine(args).recover(args.disable)["version"]
         print(f"Active version: {version}" if version else "No rules are active and traffic is not routed.")
@@ -101,6 +103,8 @@ def run(args) -> None:
         web.make_server(args.web_state, args.port, args.socket).serve_forever()
     elif args.command == "filter":
         sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
+    elif args.command == "monitor":
+        monitor.serve("/etc/fwcore/activity.json")
     elif args.command in ("setup-code", "unlock"):
         from .auth import Auth
 
@@ -125,7 +129,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "monitor") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

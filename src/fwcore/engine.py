@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, diff, filter, services
+from . import addresses, diff, filter, monitor, services
 from . import kernel as real_kernel
 from .compiler import compile_config
 from .model import Config, loads
@@ -34,7 +34,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **filter.render(config)}
+    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:

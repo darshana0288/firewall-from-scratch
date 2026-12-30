@@ -1,0 +1,470 @@
+"""Measures the internet connection for the dashboard, and the activity of devices if an admin turned that on.
+
+It runs as a service of its own, without root, and only watches: if it fails, traffic is not affected.
+The web app reads its database. Activity comes from the connection counters of the kernel, and
+the names from the DNS filter. The content of the traffic is never looked at.
+"""
+import collections
+import contextlib
+import ipaddress
+import json
+import logging
+import os
+import select
+import socket
+import sqlite3
+import struct
+import threading
+import time
+from pathlib import Path
+
+from .model import Config
+from .store import write_file
+
+ACTIVITY_FILE = "activity.json"
+FOLDER, RUN = Path("/var/lib/fwcore-monitor"), Path("/run/fwcore-monitor")
+LIVE_SECONDS, PING_SECONDS, COUNT_SECONDS = 3, 10, 10
+SAMPLES = 60  # of the speed, for the small graph
+KEEP = {"minutes": 26 * 3600, "tens": 35 * 86400}
+# Well-known sites, to see how fast the internet answers.
+SITES = {"Google": "www.google.com", "Cloudflare": "1.1.1.1", "Microsoft": "www.microsoft.com"}
+MOST_NAMES, MOST_FLOWS = 50_000, 200_000
+UNKNOWN = ""  # the site of traffic whose server was never looked up
+log = logging.getLogger("fwcore")
+
+_TWO_LEVELS = {"co", "com", "net", "org", "gov", "ac", "edu", "gob", "go", "ne", "or"}
+APPS = {
+    "YouTube": "youtube.com googlevideo.com ytimg.com youtu.be youtubei.googleapis.com", "Netflix": "netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com",
+    "Facebook": "facebook.com fbcdn.net fb.com facebook.net messenger.com", "Instagram": "instagram.com cdninstagram.com", "WhatsApp": "whatsapp.com whatsapp.net",
+    "TikTok": "tiktok.com tiktokcdn.com tiktokv.com tiktokcdn-us.com ttwstatic.com byteoversea.com ibytedtos.com", "X": "x.com twitter.com twimg.com", "Reddit": "reddit.com redd.it redditmedia.com redditstatic.com",
+    "Spotify": "spotify.com scdn.co spotifycdn.com", "Twitch": "twitch.tv ttvnw.net jtvnw.net", "Disney+": "disneyplus.com dssott.com disney-plus.net bamgrid.com", "Prime Video": "primevideo.com aiv-cdn.net pv-cdn.net",
+    "Zoom": "zoom.us zoom.com", "Microsoft Teams": "teams.microsoft.com skype.com teams.live.com", "Windows Update": "windowsupdate.com update.microsoft.com delivery.mp.microsoft.com",
+    "Microsoft 365": "office.com office365.com office.net outlook.com onedrive.com sharepoint.com live.com microsoftonline.com", "Steam": "steampowered.com steamcontent.com steamstatic.com steamserver.net steamcommunity.com",
+    "Xbox": "xboxlive.com xbox.com", "PlayStation": "playstation.com playstation.net sonyentertainmentnetwork.com", "Discord": "discord.com discord.gg discordapp.com discordapp.net discord.media",
+    "Apple": "apple.com icloud.com mzstatic.com aaplimg.com icloud-content.com cdn-apple.com", "Gmail and Google": "google.com gstatic.com googleusercontent.com googleapis.com gvt1.com gvt2.com",
+    "Amazon": "amazon.com media-amazon.com ssl-images-amazon.com", "Dropbox": "dropbox.com dropboxusercontent.com", "ChatGPT": "chatgpt.com openai.com oaiusercontent.com", "Claude": "claude.ai anthropic.com",
+    "Telegram": "telegram.org t.me", "Snapchat": "snapchat.com sc-cdn.net", "GitHub": "github.com githubusercontent.com githubassets.com",
+}
+_APP_OF = {domain: app for app, domains in APPS.items() for domain in domains.split()}
+
+
+def render(config: Config) -> dict[str, str]:
+    """Return {file name: content} with the networks whose activity is recorded, or nothing when it is off."""
+    if not config.activity:
+        return {}
+    networks = [str(config.network_services[name].address.network) for name in config.activity.networks]
+    return {ACTIVITY_FILE: json.dumps({"networks": networks, "days": config.activity.days}, indent=2) + "\n"}
+
+
+def site_of(name: str) -> str:
+    """The site a server name belongs to: www.news.example.com is example.com."""
+    parts = name.split(".")
+    if len(parts) < 3:
+        return name
+    for start in range(1, len(parts) - 2):
+        if ".".join(parts[start:]) in _APP_OF:  # some apps are known by a longer name
+            return ".".join(parts[start:])
+    if name in _APP_OF:
+        return name
+    return ".".join(parts[-3:] if len(parts[-1]) == 2 and parts[-2] in _TWO_LEVELS else parts[-2:])
+
+
+def app_of(site: str) -> str | None:
+    return _APP_OF.get(site)
+
+
+# --- what the machine tells ---
+
+
+def internet_ports(routes: str) -> set[str]:
+    """The ports with a way to the internet, from /proc/net/route."""
+    rows = (line.split() for line in routes.splitlines()[1:])
+    return {row[0] for row in rows if len(row) > 7 and row[1] == "00000000" and row[7] == "00000000"}
+
+
+def port_bytes(text: str, ports: set[str]) -> tuple[int, int]:
+    """Received and sent bytes of these ports together, from /proc/net/dev."""
+    down = up = 0
+    for line in text.splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        if name.strip() in ports:
+            values = rest.split()
+            down, up = down + int(values[0]), up + int(values[8])
+    return down, up
+
+
+def _read(path: str) -> str:
+    with contextlib.suppress(OSError):
+        return Path(path).read_text(encoding="ascii")
+    return ""
+
+
+def _checksum(data: bytes) -> int:
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    total = (total >> 16) + (total & 0xFFFF)
+    return ~(total + (total >> 16)) & 0xFFFF
+
+
+def ping(addresses: list[str], number: int, wait: float = 2) -> dict[str, float]:
+    """Milliseconds until each address answered. One that did not answer is missing."""
+    mark, found, sent = os.getpid() & 0xFFFF, {}, {}
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as s:
+        for address in addresses:
+            head = struct.pack("!BBHHH", 8, 0, 0, mark, number & 0xFFFF)
+            data = b"firewall-monitor"
+            packet = struct.pack("!BBHHH", 8, 0, _checksum(head + data), mark, number & 0xFFFF) + data
+            sent[address] = time.monotonic()
+            with contextlib.suppress(OSError):  # no way there
+                s.sendto(packet, (address, 0))
+        end = time.monotonic() + wait
+        while len(found) < len(sent) and (left := end - time.monotonic()) > 0:
+            if not select.select([s], [], [], left)[0]:
+                break
+            reply, (address, _) = s.recvfrom(2048)
+            icmp = reply[(reply[0] & 15) * 4:]
+            if len(icmp) >= 8 and address in sent and struct.unpack("!BBHHH", icmp[:8])[::4] == (0, number & 0xFFFF) and icmp[4:6] == struct.pack("!H", mark):
+                found[address] = (time.monotonic() - sent[address]) * 1000
+    return found
+
+
+# --- connections, read from the kernel over netlink ---
+
+
+def _attributes(data: bytes) -> dict[int, bytes]:
+    found, at = {}, 0
+    while at + 4 <= len(data):
+        size, kind = struct.unpack_from("=HH", data, at)
+        if size < 4:
+            break
+        found[kind & 0x3FFF] = data[at + 4:at + size]
+        at += (size + 3) & ~3
+    return found
+
+
+Flow = collections.namedtuple("Flow", "key source destination port up down")
+
+
+def read_flow(data: bytes) -> Flow | None:
+    """One connection: who started it, to where, and the bytes each way."""
+    top = _attributes(data)
+    if not {1, 9, 10} <= top.keys():
+        return None
+    start = _attributes(top[1])
+    ip = _attributes(start.get(1, b""))
+    if 1 not in ip or 2 not in ip:
+        return None
+    port = int.from_bytes(_attributes(start.get(2, b"")).get(3, b""), "big")
+    up, down = (int.from_bytes(_attributes(top[kind]).get(2, b""), "big") for kind in (9, 10))
+    return Flow((top.get(12, b""), top[1]), socket.inet_ntoa(ip[1]), socket.inet_ntoa(ip[2]), port, up, down)
+
+
+def _messages(data: bytes):
+    at = 0
+    while at + 16 <= len(data):
+        size, kind = struct.unpack_from("=IH", data, at)
+        if size < 16:
+            return
+        yield kind, data[at + 16:at + size]
+        at += (size + 3) & ~3
+
+
+def open_flows():
+    """All connections that are open now."""
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as s:
+        s.settimeout(5)
+        s.bind((0, 0))
+        s.send(struct.pack("=IHHII", 20, (1 << 8) | 1, 0x301, 1, 0) + bytes([socket.AF_INET, 0, 0, 0]))
+        while True:
+            for kind, body in _messages(s.recv(1 << 18)):
+                if kind == 3:  # done
+                    return
+                if kind == 2:
+                    code = struct.unpack_from("=i", body)[0]
+                    raise OSError(-code, os.strerror(-code))
+                flow = read_flow(body[4:])
+                if flow:
+                    yield flow
+
+
+def ended_flows(use) -> None:
+    """Call use with every connection when it ends, so that short ones count too. Does not return."""
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        s.bind((0, 0))
+        s.setsockopt(270, 1, 3)  # NETLINK_ADD_MEMBERSHIP, NFNLGRP_CONNTRACK_DESTROY
+        while True:
+            try:
+                data = s.recv(1 << 18)
+            except OSError:  # too many at once; the next ones count again
+                continue
+            for _, body in _messages(data):
+                flow = read_flow(body[4:])
+                if flow:
+                    use(flow)
+
+
+# --- activity ---
+
+
+class Activity:
+    """Adds up what the devices of the chosen networks exchange with the internet, per hour and site."""
+
+    def __init__(self, clock=time.time):
+        self._clock, self._mutex = clock, threading.Lock()
+        self.networks: list[ipaddress.IPv4Network] = []
+        self._names, self._any, self._seen, self._sums = collections.OrderedDict(), collections.OrderedDict(), {}, {}
+
+    def watch(self, networks) -> None:
+        with self._mutex:
+            self.networks = [ipaddress.IPv4Network(network) for network in networks]
+            if not networks:
+                self._names.clear()
+                self._any.clear()
+                self._seen.clear()
+
+    def _watched(self, address: str) -> bool:
+        ip = ipaddress.IPv4Address(address)
+        return any(ip in network for network in self.networks)
+
+    def learn(self, device: str, name: str, address: str) -> None:
+        """The device asked for this name and got this address."""
+        with self._mutex:
+            for known, key in ((self._names, (device, address)), (self._any, address)):
+                known[key] = site_of(name.lower())
+                known.move_to_end(key)
+                if len(known) > MOST_NAMES:
+                    known.popitem(last=False)
+
+    def _add(self, flow: Flow) -> None:
+        up0, down0 = self._seen.get(flow.key, (0, 0))
+        up, down = (now - before if now >= before else now for now, before in ((flow.up, up0), (flow.down, down0)))
+        to = ipaddress.IPv4Address(flow.destination)
+        # The firewall itself answers every DNS lookup, whatever address it was sent to.
+        if not up and not down or flow.port == 53 or not to.is_global or to.is_multicast or not self._watched(flow.source):
+            return
+        site = self._names.get((flow.source, flow.destination)) or self._any.get(flow.destination, UNKNOWN)
+        total = self._sums.setdefault((int(self._clock()) // 3600 * 3600, flow.source, site), [0, 0])
+        total[0] += down
+        total[1] += up
+
+    def count(self, flows) -> None:
+        """Every connection that is open now. Forgets the ones that are gone."""
+        with self._mutex:
+            seen = {}
+            for flow in flows:
+                self._add(flow)
+                if len(seen) < MOST_FLOWS:
+                    seen[flow.key] = (flow.up, flow.down)
+            self._seen = seen
+
+    def ended(self, flow: Flow) -> None:
+        with self._mutex:
+            if self.networks:
+                self._add(flow)
+                self._seen[flow.key] = (flow.up, flow.down)  # a count that runs at this moment may still hold it
+
+    def take(self) -> list[tuple]:
+        """What was added since the last time, as (hour, device, site, down, up)."""
+        with self._mutex:
+            rows = [(*key, *total) for key, total in self._sums.items()]
+            self._sums = {}
+            return rows
+
+
+# --- the database ---
+
+_SCHEMA = """
+create table if not exists minutes (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
+create table if not exists tens (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
+create table if not exists days (day text primary key, down integer, up integer);
+create table if not exists activity (hour integer, device text, site text, down integer, up integer, primary key (hour, device, site)) without rowid;
+"""
+
+
+class Database:
+    """Written by the monitor only."""
+
+    def __init__(self, folder: Path):
+        old = os.umask(0o027)  # the web app reads it through its group
+        try:
+            self._db = sqlite3.connect(folder / "monitor.db")
+            self._db.executescript("pragma secure_delete=on;" + _SCHEMA)
+        finally:
+            os.umask(old)
+
+    def minute(self, t: int, down: int, up: int, latency: float | None, sent: int, lost: int, connections: int) -> None:
+        with self._db as db:
+            db.execute("insert or replace into minutes values (?, ?, ?, ?, ?, ?, ?)", (t, down, up, latency, sent, lost, connections))
+            ten = t // 600 * 600
+            db.execute("insert or replace into tens select ?, sum(down), sum(up), avg(latency), sum(sent), sum(lost), max(connections) from minutes where t >= ? and t < ?", (ten, ten, ten + 600))
+            day = time.strftime("%Y-%m-%d", time.localtime(t))
+            db.execute("insert into days values (?, ?, ?) on conflict (day) do update set down = down + excluded.down, up = up + excluded.up", (day, down, up))
+            for table, seconds in KEEP.items():
+                db.execute(f"delete from {table} where t < ?", (t - seconds,))  # noqa: S608  (names from KEEP)
+
+    def activity(self, rows, now: float, days: int) -> None:
+        with self._db as db:
+            db.executemany("insert into activity values (?, ?, ?, ?, ?) on conflict do update set down = down + excluded.down, up = up + excluded.up", rows)
+            db.execute("delete from activity where hour < ?", (int(now) // 3600 * 3600 - days * 86400,))
+
+
+RANGES = {"hour": ("minutes", 3600, 60), "day": ("minutes", 86400, 300), "week": ("tens", 7 * 86400, 3600), "month": ("tens", 30 * 86400, 4 * 3600)}
+
+
+class Reader:
+    """For the web app, which can only read."""
+
+    def __init__(self, folder: Path = FOLDER, run: Path = RUN, clock=time.time):
+        self._folder, self._run, self._clock = folder, run, clock
+
+    def _ask(self, query: str, *values) -> list:
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{self._folder / 'monitor.db'}?mode=ro", uri=True, timeout=2)) as db:
+                return db.execute(query, values).fetchall()
+        except sqlite3.Error:
+            return []  # the monitor is starting, or it is off
+
+    def live(self) -> dict | None:
+        try:
+            found = json.loads((self._run / "live.json").read_text(encoding="utf-8"))
+            return found if self._clock() - found["time"] < 30 else None
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def series(self, name: str) -> dict:
+        """The internet connection over time: [start, down, up, latency, sent, lost, connections] for each step."""
+        table, seconds, step = RANGES[name]
+        now = int(self._clock())
+        rows = self._ask(f"select t / ? * ?, sum(down), sum(up), avg(latency), sum(sent), sum(lost), max(connections) from {table} where t >= ? group by 1 order by 1",  # noqa: S608
+                         step, step, (now - seconds) // step * step)
+        month = self._ask("select sum(down), sum(up) from days where day like ?", time.strftime("%Y-%m-", time.localtime(now)) + "%")
+        return {"step": step, "from": (now - seconds) // step * step, "to": now, "rows": rows, "month": month[0] if month and month[0][0] is not None else [0, 0]}
+
+    def activity(self, hours: int, device: str | None = None) -> dict:
+        """Who used what: the devices, or the sites of one device by hour."""
+        since = int(self._clock()) // 3600 * 3600 - (hours - 1) * 3600
+        where, values = ("hour >= ? and device = ?", (since, device)) if device else ("hour >= ?", (since,))
+        rows = self._ask(f"select site, device, sum(down), sum(up), max(hour) from activity where {where} group by site, device", *values)  # noqa: S608
+        sites, apps, devices = {}, {}, {}
+        for site, who, down, up, last in rows:
+            for table, key in ((sites, site), (devices, who), (apps, app_of(site))):
+                if key is not None:
+                    total = table.setdefault(key, [0, 0, set(), 0])
+                    total[0] += down
+                    total[1] += up
+                    total[2].add(who)
+                    total[3] = max(total[3], last)
+
+        def largest(table):
+            return [[key, down, up, len(who), last] for key, (down, up, who, last) in sorted(table.items(), key=lambda item: -item[1][0] - item[1][1])]
+
+        found = {"sites": largest(sites)[:200], "apps": largest(apps), "devices": largest(devices)[:200]}
+        if device:
+            found["hours"] = self._ask("select hour, site, down, up from activity where hour >= ? and device = ? order by hour desc, down + up desc limit 1000", since, device)
+        return found
+
+
+# --- the service ---
+
+
+class _Pinger(threading.Thread):
+    """Asks the well-known sites every few seconds."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._mutex, self._results, self.last, self._found, self._resolved = threading.Lock(), [], {}, {}, 0.0
+
+    def _addresses(self) -> dict[str, str]:
+        if time.monotonic() - self._resolved > 600 or len(self._found) < len(SITES):
+            for name, host in SITES.items():
+                with contextlib.suppress(OSError):
+                    self._found[name] = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+            self._resolved = time.monotonic()
+        return dict(self._found)
+
+    def run(self):
+        number = 0
+        while True:
+            start = time.monotonic()
+            number += 1
+            try:
+                sites = self._addresses()
+                answers = ping(list(sites.values()), number)
+                result = {name: answers.get(address) for name, address in sites.items()} or dict.fromkeys(SITES)
+                with self._mutex:
+                    self._results.append(result)
+                    self.last = {**dict.fromkeys(SITES), **result}
+            except OSError as error:
+                log.warning("could not measure the response time: %s", error)
+            time.sleep(max(1, PING_SECONDS - (time.monotonic() - start)))
+
+    def take(self) -> tuple[float | None, int, int]:
+        with self._mutex:
+            results, self._results = self._results, []
+        return summary(results)
+
+
+def summary(results: list[dict]) -> tuple[float | None, int, int]:
+    """Average milliseconds, questions and lost ones. A site that never answers while others do has another reason than our connection."""
+    answered = {name for result in results for name, ms in result.items() if ms is not None}
+    values = [ms for result in results for name, ms in result.items() if name in answered or not answered]
+    times = [ms for ms in values if ms is not None]
+    return (sum(times) / len(times) if times else None), len(values), len(values) - len(times)
+
+
+def _listen_names(activity: Activity, run: Path) -> None:
+    path = run / "names.sock"
+    path.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.bind(str(path))
+        while True:
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                activity.learn(*json.loads(s.recv(4096)))
+
+
+def serve(settings: str, folder: Path = FOLDER, run: Path = RUN) -> None:
+    database, activity, pinger = Database(folder), Activity(), _Pinger()
+    pinger.start()
+    threading.Thread(target=_listen_names, args=(activity, run), daemon=True).start()
+    threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
+    speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None
+    last, last_time, next_count = None, 0.0, 0.0
+    minute, down, up = int(time.time()) // 60 * 60, 0, 0
+    while True:
+        now, clock = time.time(), time.monotonic()
+        # Read again when the admin changed it.
+        try:
+            found = os.stat(settings).st_mtime_ns
+        except FileNotFoundError:
+            found = None
+        if found != stamp:
+            stamp, chosen = found, {"networks": [], "days": days}
+            if found is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    chosen = json.loads(Path(settings).read_text(encoding="utf-8"))
+            activity.watch(chosen["networks"])
+            days = chosen["days"]
+        ports = internet_ports(_read("/proc/net/route"))
+        total = (ports, *port_bytes(_read("/proc/net/dev"), ports))
+        if last and last[0] == ports and clock > last_time:
+            more = [max(0, new - old) for new, old in zip(total[1:], last[1:], strict=True)]
+            down, up = down + more[0], up + more[1]
+            speeds.append([round(value * 8 / (clock - last_time)) for value in more])
+        last, last_time = total, clock
+        connections = int(_read("/proc/sys/net/netfilter/nf_conntrack_count") or 0)
+        if activity.networks and clock >= next_count:
+            next_count = clock + COUNT_SECONDS
+            try:
+                activity.count(list(open_flows()))
+            except OSError as error:
+                log.warning("could not read the connections: %s", error)
+        try:
+            if now >= minute + 60 or now < minute:
+                database.minute(minute, down, up, *pinger.take(), connections)
+                database.activity(activity.take(), now, days)
+                minute, down, up = int(now) // 60 * 60, 0, 0
+        except sqlite3.Error as error:
+            log.warning("could not save the measurements: %s", error)
+        write_file(run / "live.json", json.dumps({"time": now, "ports": sorted(ports), "speeds": list(speeds), "seconds": LIVE_SECONDS,
+                                                  "sites": pinger.last, "connections": connections}), 0o640)
+        time.sleep(max(0.5, LIVE_SECONDS - (time.monotonic() - clock)))

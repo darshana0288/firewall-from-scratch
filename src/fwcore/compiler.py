@@ -1,7 +1,7 @@
 """Compile a Config into one nftables script that replaces our table atomically."""
 import ipaddress
 
-from .model import FILTER_PORT, MAX_IP, Config, Guest, PortForward, Range, Rule, Service
+from .model import FILTER_PORT, MAX_IP, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service
 
 TABLE = "fwcore"
 _LOG_LIMIT = "limit rate 10/second burst 20 packets"
@@ -136,6 +136,9 @@ def compile_config(config: Config) -> str:
         # Only what the rule below sent there.
         inbound.append(f'{_filtered(config)} ct status dnat meta l4proto {{ tcp, udp }} th dport {FILTER_PORT} counter accept comment "dns filter"')
 
+    if config.activity:
+        inbound.append(f'iifname {_names(list(config.activity.networks))} ct status dnat meta l4proto {{ tcp, udp }} th dport {WATCH_PORT} counter accept comment "dns names"')
+
     if config.vpn and config.zone_interfaces("WAN"):
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
@@ -174,6 +177,9 @@ def compile_config(config: Config) -> str:
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
         dnat.append(f'{_filtered(config)} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
+    if config.activity:
+        # The devices that the rule above left out.
+        dnat.append(f'iifname {_names(list(config.activity.networks))} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{WATCH_PORT} comment "dns names"')
     if wan:
         for item in config.port_forwards:
             if config.zone_interfaces(item.to_zone):

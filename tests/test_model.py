@@ -119,6 +119,16 @@ class ModelTest(unittest.TestCase):
                 self.rejects(with_(allow=[bad]), "not the name of a site")
         self.rejects(with_(allow=["a.com"], block=["A.com"]), "both always allowed")
 
+    def test_activity(self):
+        def with_(**more):
+            return lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}}, activity=more)
+
+        self.assertIsNone(parse(with_()).activity)
+        self.assertEqual(parse(with_(networks=["lan0"])).activity.days, 7)
+        self.rejects(with_(networks=["dmz0"]), "turn that on first")
+        for days in (0, 8, True, "7", None):
+            self.rejects(with_(networks=["lan0"], days=days), "1, 7 or 30")
+
     def test_vlans(self):
         def with_(*vlans, **more):
             return lab(**{"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, "vlans": list(vlans), **more})
