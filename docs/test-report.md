@@ -159,11 +159,12 @@ The new pages were checked in a browser with sample data, on wide and phone scre
 
 2026-12-30, 1.2.0~rc8, with encrypted DNS to the internet:
 
-- Unit and web tests: 195 of 195 passed.
-- Network tests on the lab VM: @VM@
-- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: a change to encrypted DNS is undone when nobody answers, stays when the server answers, and
+- Unit and web tests: 196 of 196 passed.
+- Network tests on the lab VM: 69 of 69 passed, and the VM's own network was unchanged.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed on both. New in it: a change to encrypted DNS is undone when nobody answers, stays when the server answers, and
   the service has no user of its own.
-- With the real servers, from the lab VM: @REAL@
+- With the real servers, from the lab VM: Cloudflare, Quad9 and Google all answered. One lookup took 5 to 47 ms, ten at the same time 15 to 64 ms. Certificates were checked, TLS 1.3. This ran the service's code as a normal user. The installed service has not used a real server yet.
+- Fixed: in 1.2.0~rc7 (never installed) the service asked for sudo and did not start; the change was undone, as it should be. A test now starts every service as its own user.
 
 ## Findings
 
