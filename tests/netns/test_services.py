@@ -93,6 +93,8 @@ class ServiceTest(NetLab):
     def test_a_vlan_is_a_network_of_its_own(self):
         run("ip", "netns", "add", PREFIX + "vlan")
         self.addCleanup(run, "ip", "netns", "delete", PREFIX + "vlan")
+        # With Ubuntu's default, a host without any address drops every answer. Real DHCP clients read below that check.
+        run(*inside("vlan", "sysctl", "-w", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0"))
         run(*inside("fw", "ip", "link", "add", "link", "lan0", "name", "lan0.20", "type", "vlan", "id", "20"))
         self.addCleanup(run, *inside("fw", "ip", "link", "delete", "lan0.20"))
         run(*inside("fw", "ip", "addr", "add", "10.5.0.1/24", "dev", "lan0.20"))
