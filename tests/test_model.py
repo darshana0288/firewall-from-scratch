@@ -98,6 +98,27 @@ class ModelTest(unittest.TestCase):
         self.rejects(with_(dns_servers=["10.1.0.1"]), "this firewall")
         self.rejects(with_(dns_servers=["::1"]), "IPv6")
 
+    def test_vlans(self):
+        def with_(*vlans, **more):
+            return lab(**{"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, "vlans": list(vlans), **more})
+
+        def vlan(name="guests", port="lan0", number=20):
+            return {"name": name, "port": port, "id": number}
+
+        files = render(parse(with_(vlan(), vlan("cams", number=30))))
+        self.assertIn("VLAN=lan0.20\nVLAN=lan0.30\n", files["05-fwcore-lan0.network"])
+        self.assertIn("Name=lan0.20\nKind=vlan\n\n[VLAN]\nId=20\n", files["05-fwcore-lan0.20.netdev"])
+        self.assertIn("DHCP=no", files["05-fwcore-lan0.20.network"])
+        for number in (0, 4095, "20", True, None):
+            self.rejects(with_(vlan(number=number)), "not a VLAN number")
+        self.rejects(with_(vlan(port="wan0")), "address is set on this page")
+        self.rejects(with_(vlan(port=["lan0"])), "address is set on this page")
+        self.rejects(with_(vlan(), vlan("other")), "exists already")
+        nested = {"lan0": {"mode": "static", "address": "10.1.0.1/24"}, "lan0.20": {"mode": "static", "address": "10.5.0.1/24"}}
+        self.rejects(with_(vlan(), vlan("other", "lan0.20", 5), interfaces={**LAB["interfaces"], "lan0.20": "LAN"}, interface_addresses=nested), "a VLAN itself")
+        long = "enp10s0f1np1"
+        self.rejects(with_(vlan(port=long, number=4000), interfaces={**LAB["interfaces"], long: "LAN"}, interface_addresses={long: {"mode": "dhcp"}}), "too long")
+
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")
 

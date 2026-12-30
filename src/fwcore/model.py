@@ -81,6 +81,19 @@ class InterfaceAddress:
 
 
 @dataclass(frozen=True)
+class Vlan:
+    """A separate network on the same cable, told apart by a number (802.1Q)."""
+
+    name: str
+    port: str
+    number: int
+
+    @property
+    def interface(self) -> str:
+        return f"{self.port}.{self.number}"
+
+
+@dataclass(frozen=True)
 class NetworkService:
     """DNS for the devices behind one port, and addresses for them (DHCP) if there is a range."""
 
@@ -109,6 +122,7 @@ class Config:
     isolated: tuple[Range, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
+    vlans: tuple[Vlan, ...]
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
@@ -277,6 +291,28 @@ def _interface_addresses(items, interfaces: dict[str, str]) -> dict[str, Interfa
     return found
 
 
+def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
+    found: list[Vlan] = []
+    for name, item, label in _named(items, "VLANs"):
+        item = _fields(item, label, ("name", "port", "id"), {})
+        port, number = item["port"], item["id"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 4094:
+            raise ConfigError(f"{label}: {number!r} is not a VLAN number (1-4094)")
+        if not isinstance(port, str) or port not in ports:
+            # Only then does the port have a file of ours, which must list its VLANs.
+            raise ConfigError(f"{label}: choose a port whose address is set on this page, not in Ubuntu")
+        entry = Vlan(name, port, number)
+        if not _IFACE.fullmatch(entry.interface):
+            raise ConfigError(f"{label}: the name {entry.interface} is too long for a network interface")
+        if any(entry.interface == other.interface for other in found):
+            raise ConfigError(f"{label}: VLAN {number} on {port} exists already")
+        found.append(entry)
+    for entry in found:
+        if any(entry.port == other.interface for other in found):
+            raise ConfigError(f"VLANs {entry.name!r}: {entry.port} is a VLAN itself; choose a real port")
+    return tuple(found)
+
+
 def _usable(value, port: ipaddress.IPv4Interface, where: str) -> ipaddress.IPv4Address:
     """An address for a device in the network of this port."""
     address = ipaddress.IPv4Address(_host(value, where))
@@ -391,6 +427,7 @@ def parse(data) -> Config:
             "isolated_devices": [],
             "guest_networks": [],
             "interface_addresses": {},
+            "vlans": [],
             "network_services": {},
             "reservations": [],
             "dns_servers": [],
@@ -529,6 +566,7 @@ def parse(data) -> Config:
         isolated=merge(isolated),
         guests=tuple(guests),
         interface_addresses=ports,
+        vlans=_vlans(top["vlans"], ports),
         network_services=network_services,
         reservations=_reservations(top["reservations"], network_services),
         dns_servers=_dns_servers(top["dns_servers"], ports),

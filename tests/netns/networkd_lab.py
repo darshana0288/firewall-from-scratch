@@ -15,7 +15,7 @@ from fwcore import kernel
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
-from tests.netns.lab import run
+from tests.netns.lab import needs_vlans, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth>
@@ -23,9 +23,10 @@ BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration
 UBUNTU = "[Match]\nName=eth1\n[Network]\nLinkLocalAddressing=no\nAddress=10.10.10.50/24\n"
 
 
-def config(**addresses):
+def config(vlans=(), **addresses):
+    zones = {"eth0": "WAN", "eth1": "MGMT", "eth2": "LAN", **{f"eth2.{number}": "LAN" for number in vlans}}
     return json.dumps({
-        "version": 1, "interfaces": {"eth0": "WAN", "eth1": "MGMT", "eth2": "LAN"},
+        "version": 1, "interfaces": zones, "vlans": [{"name": f"v{number}", "port": "eth2", "id": number} for number in vlans],
         "interface_addresses": {name: a if isinstance(a, dict) else {"mode": "static", "address": a} for name, a in addresses.items()},
     })
 
@@ -37,29 +38,39 @@ class NetworkdTest(unittest.TestCase):
             raise unittest.SkipTest("runs only through test_addresses.py")
         run("mount", "-t", "tmpfs", "lab", "/run")
         run("mount", "-t", "tmpfs", "lab", "/etc/systemd/network")
-        # Without device events, networkd takes the ports as they are.
-        run("mount", "-t", "sysfs", "-o", "ro", "lab", "/sys")
-        for folder in ("dbus", "udev/data", "systemd/network", "systemd/system", "systemd/netif/links", "systemd/netif/leases"):
+        run("mount", "-t", "sysfs", "lab", "/sys")
+        # networkd waits until udev has seen a new port. This one has no rules, so it only takes notes.
+        run("mount", "-t", "tmpfs", "lab", "/usr/lib/udev/rules.d")
+        for folder in ("dbus", "systemd/network", "systemd/system", "systemd/netif/links", "systemd/netif/leases"):
             Path("/run", folder).mkdir(parents=True, exist_ok=True)
         run("chown", "-R", "systemd-network", "/run/systemd/netif")
         run("ip", "link", "set", "lo", "up")
+        cls.log = open("/run/networkd.log", "w+")
+        cls.addClassCleanup(cls.log.close)
+        cls.start("/usr/lib/systemd/systemd-udevd", "--resolve-names=never")
+        cls.until("udev", lambda: os.path.exists("/run/udev/control"))
         for number in range(3):
             run("ip", "link", "add", f"eth{number}", "type", "veth", "peer", "name", f"far{number}")
         for number in (0, 1):
             run("ip", "link", "set", f"far{number}", "up")  # eth2 stays without a cable
-        for item in json.loads(run("ip", "-j", "link").stdout):
-            Path(f"/run/udev/data/n{item['ifindex']}").write_text("I:1\n")
         Path("/run/bus.conf").write_text(BUS)
         Path("/run/systemd/network/10-netplan-eth1.network").write_text(UBUNTU)
-        cls.log = open("/run/networkd.log", "w+")
-        cls.addClassCleanup(cls.log.close)
-        cls.daemons = [
-            subprocess.Popen(["dbus-daemon", "--config-file=/run/bus.conf", "--nofork"], stderr=subprocess.DEVNULL),
-            subprocess.Popen(["/usr/lib/systemd/systemd-networkd"], stderr=cls.log),
-        ]
-        for process in cls.daemons:
-            cls.addClassCleanup(process.wait)
-            cls.addClassCleanup(process.kill)
+        cls.start("dbus-daemon", "--config-file=/run/bus.conf", "--nofork")
+        cls.networkd = cls.start("/usr/lib/systemd/systemd-networkd", stderr=cls.log)
+
+    @classmethod
+    def start(cls, *command, stderr=subprocess.DEVNULL):
+        process = subprocess.Popen(command, stderr=stderr)
+        cls.addClassCleanup(process.wait)
+        cls.addClassCleanup(process.kill)
+        return process
+
+    @staticmethod
+    def until(what, ready):
+        end = time.monotonic() + 8
+        while not ready():
+            assert time.monotonic() < end, f"{what} did not start"
+            time.sleep(0.05)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -108,6 +119,21 @@ class NetworkdTest(unittest.TestCase):
         self.keep()
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})  # back to the settings from Ubuntu
 
+    @needs_vlans
+    def test_vlans_come_and_go(self):
+        both = {"eth2": "192.168.50.1/24", "eth2.20": "192.168.60.1/24"}
+        self.keep(vlans=[20, 30], **both)
+        self.assertEqual({name: self.now()[name] for name in ("eth2", "eth2.20", "eth2.30")}, {**{n: [a] for n, a in both.items()}, "eth2.30": []})
+        link = json.loads(run("ip", "-d", "-j", "link", "show", "eth2.20").stdout)[0]
+        self.assertEqual((link["link"], link["linkinfo"]["info_data"]["id"]), ("eth2", 20))
+        self.apply(vlans=[40], eth2="192.168.50.1/24", **{"eth2.40": "192.168.60.1/24"})
+        self.assertEqual([name for name in sorted(self.now()) if name.startswith("eth2")], ["eth2", "eth2.40"])
+        self.engine.cancel()
+        self.wait_for({"eth2.20": ["192.168.60.1/24"]})
+        self.assertEqual([name for name in sorted(self.now()) if name.startswith("eth2")], ["eth2", "eth2.20", "eth2.30"])
+        self.keep()
+        self.assertEqual([name for name in self.now() if "." in name], [])
+
     def test_wan_and_automatic_addresses(self):
         self.keep(eth0={"mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "dns": ["1.1.1.1"]}, eth2={"mode": "dhcp"})
         end = time.monotonic() + 5
@@ -123,8 +149,8 @@ class NetworkdTest(unittest.TestCase):
 
     def test_a_dead_networkd_undoes_the_change(self):
         self.keep()
-        self.daemons[1].send_signal(19)  # SIGSTOP: it no longer answers
-        self.addCleanup(self.daemons[1].send_signal, 18)
+        self.networkd.send_signal(19)  # SIGSTOP: it no longer answers
+        self.addCleanup(self.networkd.send_signal, 18)
         real, kernel.RELOAD_SECONDS = kernel.RELOAD_SECONDS, 1
         self.addCleanup(setattr, kernel, "RELOAD_SECONDS", real)
         with self.assertLogs("fwcore", "ERROR"):

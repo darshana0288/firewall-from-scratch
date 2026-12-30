@@ -44,6 +44,13 @@ def cleanup():
         subprocess.run(["ip", "netns", "del", PREFIX + ns], capture_output=True)
 
 
+def has_vlans():
+    """Whether this kernel can do VLANs. Tried in a network of its own."""
+    script = "ip link add a0 type veth peer name b0 && ip link add link a0 name a0.5 type vlan id 5"
+    return os.geteuid() == 0 and subprocess.run(["unshare", "--net", "sh", "-c", script], capture_output=True).returncode == 0
+
+
+needs_vlans = unittest.skipUnless(has_vlans(), "this kernel has no VLAN support")
 needs_root = unittest.skipUnless(
     os.geteuid() == 0 and shutil.which("ip") and shutil.which("nft"), "needs root, ip and nft"
 )

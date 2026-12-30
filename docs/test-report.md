@@ -33,13 +33,17 @@ because the project is not on GitHub.
 
 2026-12-30, on the lab VM from the command line: the LAN port went from 192.168.50.1 to 192.168.60.1. Nobody confirmed
 within the 20 seconds set for the test, and the firewall brought 192.168.50.1 back. The other ports kept their
-addresses. Still open: the same from the web page (steps 10 to 12 of the smoke tests).
+addresses. Later the fixed address for the LAN port was also set and kept from the web page. Still open: moving the
+address of the page itself (step 11 of the smoke tests).
 
 ## DHCP and DNS
 
 2026-12-30, on the lab VM from the command line: both were turned on for the LAN port. The service started without root
 rights and looked up a name on the internet. Nobody confirmed within the 20 seconds set for the test, and the firewall
-turned both off again. Still open: a real client that gets its address from the firewall (step 12 of the smoke tests).
+turned both off again.
+
+The same evening Darshana turned both on from the web page and kept the change. The Windows client, set to automatic
+addresses, got 192.168.50.194 from the firewall and appeared in the list of devices with its name.
 
 ## Findings
 

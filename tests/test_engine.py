@@ -310,6 +310,24 @@ class EngineTest(unittest.TestCase):
             self.engine.apply(self.moved())
         self.engine.apply(A)  # without addresses, any network manager is fine
 
+    def test_a_new_vlan_need_not_exist_yet(self):
+        static = {name: {"mode": "static", "address": a} for name, a in (("lan0", "10.1.0.1/24"), ("lan0.20", "10.5.0.1/24"))}
+        zones = {**lab()["interfaces"], "lan0.20": "LAN"}
+        config = lab(interfaces=zones, interface_addresses=static, vlans=[{"name": "guests", "port": "lan0", "id": 20}])
+        self.engine.apply(json.dumps(config))
+        self.now += 2
+        self.engine.tick()
+        self.now += 1
+        self.kernel.ports.update({"lan0": ["10.1.0.1/24"], "lan0.20": ["10.5.0.1/24"]})
+        self.engine.confirm(self.engine._pending.token, self.now)
+        # Another number for the same network.
+        moved = json.loads(json.dumps(config).replace("lan0.20", "lan0.30").replace('"id": 20', '"id": 30'))
+        self.engine.apply(json.dumps(moved))
+        self.engine.cancel()
+        self.kernel.ports.pop("lan0.20")
+        with self.assertRaisesRegex(ApplyError, "lan0.20 does not exist"):
+            self.engine.apply(json.dumps({**config, "vlans": []}))
+
     def test_dhcp_and_dns_follow_the_version(self):
         self.engine.confirm(self.move(), self.now)
         static = {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}

@@ -3,11 +3,10 @@
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
 **Status: MVP complete, v1.0 in progress.** You manage zones, address and service objects, ordered rules, NAT and port
-forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups.
-You can also set the IP address of each network port, and let the firewall give devices their addresses (DHCP) and answer
-name lookups (DNS).
-Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
-come back. IPv6 is blocked.
+forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. You can
+also set the IP address of each network port, split one port into several networks (VLANs), and let the firewall give
+devices their addresses (DHCP) and answer name lookups (DNS). Changes are applied safely: unless you confirm one over
+a new connection within 90 seconds, the previous rules come back. IPv6 is blocked.
 
 ![The overview page](docs/images/overview.png)
 

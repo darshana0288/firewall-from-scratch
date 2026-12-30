@@ -21,6 +21,7 @@ The rules on the machine, the admin login, and access from one zone to another.
 
 - Devices on the same network talk directly. Isolation cannot stop that.
 - The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*.network` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
+- A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
 - DHCP trusts what a device says about itself. A device can copy the hardware address of another one and so get its reserved address.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.
 - Name lookups to the internet are not encrypted.

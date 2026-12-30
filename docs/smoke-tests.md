@@ -17,4 +17,5 @@ client VM on the LAN switch, and a Hyper-V checkpoint taken before you start.
 | 10 | Set a fixed address for the LAN port on the page, apply, keep | The client is online. `networkctl status` on the firewall shows our file |
 | 11 | Change the address of the MGMT port and apply. Do not open the new address | The old address answers again within 90 seconds |
 | 12 | On "DHCP and DNS", turn on both for the LAN port, apply, keep. Set the client to automatic addresses | The client is in the list of devices and online |
-| 13 | Restart the firewall VM | The confirmed version is active before the network starts |
+| 13 | Add a VLAN to the LAN port with a zone, an address and DHCP, apply, keep. Put the client in that VLAN on the virtual switch | The client gets an address of the VLAN. It reaches another zone only if a rule allows it |
+| 14 | Restart the firewall VM | The confirmed version is active before the network starts |

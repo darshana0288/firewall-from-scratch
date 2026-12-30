@@ -12,14 +12,18 @@ from fwcore import kernel
 from fwcore.compiler import compile_config
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, render
-from tests.netns.lab import LAN, SECOND_PC, WAN, NetLab, inside, needs_root, run
-from tests.test_model import lab
+from tests.netns.lab import LAN, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, needs_vlans, run
+from tests.test_model import LAB, lab
 
 CLIENT = str(Path(__file__).parent / "client.py")
 PC, PRINTER = "02:00:00:00:00:01", "02:00:00:00:00:02"
 SERVICES = {
-    "interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}, "dmz0": {"mode": "static", "address": "10.2.0.1/24"}},
-    "network_services": {"lan0": {"dhcp": {"from": "10.1.0.100", "to": "10.1.0.110"}}, "dmz0": {}},
+    "interfaces": {**LAB["interfaces"], "lan0.20": "LAN"},
+    "vlans": [{"name": "guests", "port": "lan0", "id": 20}],
+    "interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}, "lan0.20": {"mode": "static", "address": "10.5.0.1/24"},
+                            "dmz0": {"mode": "static", "address": "10.2.0.1/24"}},
+    "network_services": {"lan0": {"dhcp": {"from": "10.1.0.100", "to": "10.1.0.110"}},
+                         "lan0.20": {"dhcp": {"from": "10.5.0.100", "to": "10.5.0.110"}}, "dmz0": {}},
     "reservations": [{"name": "printer", "mac": PRINTER, "address": "10.1.0.40"}],
     "dns_servers": [WAN],
 }
@@ -84,6 +88,31 @@ class ServiceTest(NetLab):
         self.assertEqual(self.ask("wan", "dns", "198.51.100.1", "example.org"), "nothing")
         self.assertEqual(self.ask("mgmt", "dns", "10.3.0.1", "example.org"), "nothing")
         self.assertEqual(self.ask("dmz", "dhcp", PC), "nothing")
+
+    @needs_vlans
+    def test_a_vlan_is_a_network_of_its_own(self):
+        run("ip", "netns", "add", PREFIX + "vlan")
+        self.addCleanup(run, "ip", "netns", "delete", PREFIX + "vlan")
+        run(*inside("fw", "ip", "link", "add", "link", "lan0", "name", "lan0.20", "type", "vlan", "id", "20"))
+        self.addCleanup(run, *inside("fw", "ip", "link", "delete", "lan0.20"))
+        run(*inside("fw", "ip", "addr", "add", "10.5.0.1/24", "dev", "lan0.20"))
+        run(*inside("fw", "ip", "link", "set", "lan0.20", "up"))
+        # A device on the cable of the LAN, but with tagged traffic.
+        run(*inside("lan", "ip", "link", "add", "link", "eth0", "name", "eth0.20", "type", "vlan", "id", "20"))
+        run(*inside("lan", "ip", "link", "set", "eth0.20", "netns", PREFIX + "vlan", "name", "eth0"))
+        run(*inside("vlan", "ip", "link", "set", "eth0", "up"))
+        self.load()
+        address, router, *_ = self.ask("vlan", "dhcp", "02:00:00:00:00:04").split()
+        self.assertRegex(address, r"10\.5\.0\.10[0-9]|10\.5\.0\.110")
+        self.assertEqual(router, "10.5.0.1")
+        run(*inside("vlan", "ip", "addr", "add", f"{address}/24", "dev", "eth0"))
+        run(*inside("vlan", "ip", "route", "add", "default", "via", router))
+        self.assertOpen("vlan", router, 443)
+        self.assertEqual(self.ask("vlan", "dns", router, "example.org"), "203.0.113.5")
+        # Its former neighbour is in the same zone, but out of reach until a rule allows it.
+        self.assertBlocked("vlan", LAN, 443)
+        self.load(rules=[{"name": "inside", "src_zone": "LAN", "dst_zone": "LAN", "action": "allow"}])
+        self.assertOpen("vlan", LAN, 443, seen=address)
 
     def test_guests_may_use_it_and_isolated_devices_may_not(self):
         self.load(guest_networks=[{"name": "visitors", "zone": "LAN", "address": SECOND_PC}])

@@ -6,7 +6,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
-  network_services: {}, reservations: [], dns_servers: [],
+  vlans: [], network_services: {}, reservations: [], dns_servers: [],
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
@@ -185,10 +185,21 @@ function usedBy(kind, name) {
     draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
     if (draft.isolated.includes(name)) places.push("isolated devices");
   }
+  if (kind === "vlans" && draft.network_services[vlanPort(draft.vlans.find((v) => v.name === name))]) places.push("DHCP and DNS");
   return places;
 }
 
+// Everything that is set for a VLAN goes along when its port or number changes, and goes away with it.
+const vlanPort = (v) => `${v.port}.${v.id}`;
+function moveVlan(from, to = null) {
+  for (const settings of [draft.interfaces, draft.interface_addresses, draft.network_services]) {
+    if (to && from !== to && settings[from] !== undefined) settings[to] = settings[from];
+    if (from !== to) delete settings[from];
+  }
+}
+
 function rename(kind, from, to) {
+  if (kind === "vlans") return;
   const swap = (list) => (list || []).map((name) => name === from ? to : name);
   for (const rule of draft.rules) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
@@ -240,6 +251,11 @@ const KINDS = {
       { key: "mac", label: "Hardware (MAC) address", hint: "For example 00:15:5d:01:02:03" },
       { key: "address", label: "IP address it always gets", hint: "For example 192.168.50.20" }],
   },
+  vlans: {
+    title: "VLAN", fields: [{ ...NAME, hint: "For example guests or cameras" },
+      { key: "port", label: "On port", type: "select", options: () => Object.keys(draft.interface_addresses).filter((p) => !draft.vlans.some((v) => vlanPort(v) === p)).sort().map((p) => [p, p]) },
+      { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" }],
+  },
   addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
   address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
   services: {
@@ -282,6 +298,7 @@ function edit(kind, index = null, preset = {}) {
     if (old) {
       draft[kind][index] = item;
       if (old.name !== item.name) rename(kind, old.name, item.name);
+      if (kind === "vlans") moveVlan(vlanPort(old), vlanPort(item));
     } else draft[kind].push(item);
     // The firewall itself checks the draft, so the page cannot disagree with it.
     try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
@@ -295,6 +312,7 @@ function remove(kind, index) {
   if (places.length) {
     return dialog(`${name} is in use`, (close) => [h("p", {}, `Remove it from ${places.join(", ")} first.`), h("div", { className: "actions" }, button("Close", close, "main"))]);
   }
+  if (kind === "vlans") moveVlan(vlanPort(draft.vlans[index]));
   draft[kind].splice(index, 1);
   save();
 }
@@ -416,7 +434,7 @@ const part = (title, note, add, ...content) => h("section", {}, h("div", { class
 const interfacesIn = (z) => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === z);
 
 function crossing(from, to) {
-  if (from === to) return h("span", { className: "none" }, "Same zone");
+  if (from === to && interfacesIn(from).length < 2) return h("span", { className: "none" }, "Same zone");
   if (!interfacesIn(from).length || !interfacesIn(to).length) return h("span", { className: "none" }, "Not connected");
   const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && r.src_zone === from && r.dst_zone === to).length;
   const guests = to === "WAN" ? draft.guest_networks.filter((g) => g.zone === from).length : 0;
@@ -470,7 +488,7 @@ async function openBackup(input) {
 
 const PAGES = {
   Overview() {
-    const names = [...new Set([...live.interfaces.map((i) => i.name), ...Object.keys(draft.interfaces)])];
+    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].sort();
     const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
@@ -490,11 +508,16 @@ const PAGES = {
           h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
           h("tbody", {}, names.map((name) => {
             const found = live.interfaces.find((i) => i.name === name);
-            return h("tr", {}, h("td", {}, name), h("td", {}, found ? (found.up ? "Connected" : "Down") : "Missing"), h("td", { className: "address" }, h("div", {}, showAddress(name)),
+            const vlan = draft.vlans.find((v) => vlanPort(v) === name);
+            return h("tr", {}, h("td", {}, name, vlan && [h("br", {}), h("small", {}, `VLAN ${vlan.name}`)]), h("td", {}, found ? (found.up ? "Connected" : "Down") : vlan ? "Not applied yet" : "Missing"), h("td", { className: "address" }, h("div", {}, showAddress(name)),
               draft.interfaces[name] && button("Change", () => editAddress(name), "plain", { ariaLabel: `Change the address of ${name}` })),
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
                 h("option", { value: "" }, "No zone"), ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
+      part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Give it a zone and an address above. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
+        Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
+        table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
+          Object.keys(draft.interface_addresses).length ? "No VLANs." : "To add one, first give a port a fixed or automatic address above.")),
       part("Access to the firewall itself", "Keep port 443 open for this page. SSH uses 22 and Cockpit uses 9090.", null,
         h("div", { className: "choices" }, ["LAN", "MGMT"].map((z) => h("label", { className: "check" },
           h("input", { type: "checkbox", checked: draft.management.zones.includes(z), onchange: (e) => setManaged(z, e.target.checked) }), `Allow from ${z}`))),

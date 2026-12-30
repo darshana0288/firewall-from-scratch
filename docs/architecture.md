@@ -42,6 +42,15 @@ The addresses change 1.5 seconds after the answer to the browser, because the an
 confirm counts only over a connection opened after that. If a port does not get its address, the change is undone at
 once. The boot service writes the files of the confirmed version before the network starts.
 
+## VLANs
+
+A VLAN is an interface on a port, named after both, such as `eth2.20`. It gets a zone, an address, and DHCP and DNS like
+any port. The port needs an address set on the page, because only then does it have a file of ours that can name its
+VLANs. systemd-networkd creates VLANs from our `.netdev` files but does not remove them, so the helper does that.
+
+The rules look at the interface, so two VLANs in the same zone are still separate: traffic between them needs a rule
+from that zone to itself.
+
 ## DHCP and DNS
 
 For each inside port with a fixed address, the firewall can answer name lookups and give devices an address. It writes

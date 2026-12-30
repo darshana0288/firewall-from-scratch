@@ -120,7 +120,8 @@ class Engine:
             moves = _settings(config) != self._kernel.setting_files()
             if moves:
                 self._check_addresses(config)
-            found = self._kernel.warnings(config.interfaces)
+            # The VLANs of this version do not exist yet.
+            found = self._kernel.warnings(set(config.interfaces) - {vlan.interface for vlan in config.vlans})
             version = self._store.add(text)
             # Written before the rules change, so a crash at any point rolls back.
             self._store.set_state(replace(state, pending=version))
@@ -241,8 +242,11 @@ class Engine:
         if not self._kernel.manages_addresses():
             raise ApplyError("addresses can only be set here on a machine whose network is run by systemd-networkd, like Ubuntu Server")
         present = {item["name"]: item["addresses"] for item in self._kernel.interfaces()}
-        for name in sorted(set(config.interface_addresses) - set(present)):
+        for name in sorted(set(config.interface_addresses) - set(present) - {vlan.interface for vlan in config.vlans}):
             raise ApplyError(f"{name} does not exist on this machine, so it cannot get an address")
+        # VLANs that this version removes make room for others.
+        for name in addresses.vlans(self._kernel.setting_files()) - {vlan.interface for vlan in config.vlans}:
+            present.pop(name, None)
         wanted = addresses.fixed(config)
         for name, text in wanted.items():
             network = ipaddress.IPv4Interface(text).network

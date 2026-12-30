@@ -8,7 +8,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from .addresses import PREFIX, SUFFIX
+from . import addresses
+from .addresses import DEVICE, PREFIX, SUFFIX
 from .compiler import TABLE
 from .services import DNS_FILE, LEASES
 from .store import write_file
@@ -118,9 +119,9 @@ def _place(name: str) -> Path:
 
 
 def setting_files() -> dict[str, str]:
-    """Our files with addresses, DHCP and DNS, as {name: content}."""
+    """Our files with addresses, VLANs, DHCP and DNS, as {name: content}."""
     try:
-        found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *DNS_FILES.glob(DNS_FILE)]
+        found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *NETWORK_FILES.glob(f"{PREFIX}*{DEVICE}"), *DNS_FILES.glob(DNS_FILE)]
         return {p.name: p.read_text(encoding="utf-8") for p in found}
     except (OSError, UnicodeDecodeError) as error:
         raise KernelError(f"could not read the network settings: {error}") from None
@@ -153,11 +154,19 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
     """Let the services read the changed files. Expected are the fixed addresses the ports must have then."""
     try:
         if changed - {DNS_FILE}:
+            for name in sorted(addresses.vlans(changed)):
+                if not _place(f"{PREFIX}{name}{DEVICE}").exists():
+                    _remove_vlan(name)  # networkd would leave it behind
             _tell("the addresses", "networkctl", "reload")
             _wait_for(expected)
     finally:
         if DNS_FILE in changed:
             _tell("DHCP and DNS", "systemctl", "restart" if _place(DNS_FILE).exists() else "stop", DNS_UNIT)
+
+
+def _remove_vlan(name: str) -> None:
+    if name in {found for _, found in socket.if_nameindex()}:
+        _tell("the VLANs", "ip", "link", "delete", "dev", name, "type", "vlan")
 
 
 def _wait_for(expected: dict[str, str], wait: float = 8) -> None:

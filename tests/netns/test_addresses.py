@@ -9,7 +9,7 @@ from tests.netns.lab import needs_root
 
 
 @needs_root
-@unittest.skipUnless(os.path.exists("/usr/lib/systemd/systemd-networkd") and shutil.which("dbus-daemon"), "needs systemd-networkd and dbus")
+@unittest.skipUnless(os.path.exists("/usr/lib/systemd/systemd-networkd") and os.path.exists("/usr/lib/systemd/systemd-udevd") and shutil.which("dbus-daemon"), "needs systemd-networkd, udev and dbus")
 class AddressTest(unittest.TestCase):
     def test_with_a_real_networkd(self):
         done = subprocess.run(
