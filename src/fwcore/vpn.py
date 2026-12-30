@@ -11,9 +11,11 @@ def device_file(config: Config, device: VpnDevice, private_key: str, server_key:
         # IPv6 goes in too, or it would bypass the VPN. The firewall then blocks it.
         networks = ["0.0.0.0/0", "::/0"]
     else:
-        inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and config.interfaces[name] != "WAN"}
+        # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
+        zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
+        inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and config.interfaces[name] in zones}
         for port in interfaces:
-            if config.interfaces.get(port["name"]) not in (None, "WAN", "VPN") and port["name"] not in config.interface_addresses:
+            if config.interfaces.get(port["name"]) in zones and port["name"] not in config.interface_addresses:
                 inside |= {ipaddress.IPv4Interface(address).network for address in port["addresses"]}
         networks = [str(network) for network in sorted(inside)]
     return "\n".join([

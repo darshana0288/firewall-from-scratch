@@ -155,13 +155,18 @@ class ModelTest(unittest.TestCase):
         self.rejects({**with_(port=5000), "port_forwards": [{"name": "game", "protocol": "udp", "port": 5000, "to_zone": "LAN", "to_address": "10.1.0.5"}]}, "already forwarded by 'game'")
 
     def test_vpn_device_file(self):
-        config = parse(lab(vpn={"address": "10.8.0.1/24", "endpoint": "203.0.113.7", "port": 5000}, vpn_devices=[{"name": "p", "address": "10.8.0.2", "public_key": base64.b64encode(bytes([1] * 32)).decode()}],
-                           interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}))
-        ports = [{"name": n, "addresses": [a]} for n, a in (("lan0", "10.99.0.1/24"), ("dmz0", "10.2.0.1/24"), ("wan0", "203.0.113.7/24"), ("eth9", "10.98.0.1/24"), ("vpn0", "10.8.0.1/24"))]
-        text = device_file(config, config.vpn.devices[0], "KEY", "SERVER", ports, everything=False)
+        def file(everything=False, **more):
+            config = parse(lab(vpn={"address": "10.8.0.1/24", "endpoint": "203.0.113.7", "port": 5000}, vpn_devices=[{"name": "p", "address": "10.8.0.2", "public_key": base64.b64encode(bytes([1] * 32)).decode()}],
+                               interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, **more))
+            return device_file(config, config.vpn.devices[0], "KEY", "SERVER", ports, everything)
+
+        ports = [{"name": n, "addresses": [a]} for n, a in (("lan0", "10.99.0.1/24"), ("dmz0", "10.2.0.1/24"), ("mgmt0", "10.3.0.1/24"), ("wan0", "203.0.113.7/24"), ("eth9", "10.98.0.1/24"), ("vpn0", "10.8.0.1/24"))]
+        text = file()
         self.assertIn("PrivateKey = KEY\nAddress = 10.8.0.2/32\nDNS = 10.8.0.1, lan\n", text)
         self.assertIn("Endpoint = 203.0.113.7:5000\nAllowedIPs = 10.1.0.0/24, 10.2.0.0/24, 10.8.0.0/24\n", text)
-        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", device_file(config, config.vpn.devices[0], "KEY", "SERVER", ports, everything=True))
+        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", file(everything=True))
+        self.assertIn("10.2.0.0/24, 10.3.0.0/24, 10.8.0.0/24", file(rules=[rule(src_zone="VPN", dst_zone="MGMT")]))
+        self.assertNotIn("10.3.0.0", file(rules=[rule(src_zone="VPN", dst_zone="MGMT", enabled=False)]))
 
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")

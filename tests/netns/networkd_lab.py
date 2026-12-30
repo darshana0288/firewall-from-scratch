@@ -71,8 +71,8 @@ class NetworkdTest(unittest.TestCase):
         return process
 
     @staticmethod
-    def until(what, ready):
-        end = time.monotonic() + 8
+    def until(what, ready, seconds=20):
+        end = time.monotonic() + seconds
         while not ready():
             assert time.monotonic() < end, f"{what} did not start"
             time.sleep(0.05)
@@ -211,7 +211,8 @@ class NetworkdTest(unittest.TestCase):
         self.assertFalse(reaches("192.168.50.9", 80))
         self.engine.cancel()
         self.assertEqual({d["public_key"] for d in self.engine.vpn()["devices"]}, {first["public_key"], second["public_key"]})
-        self.until("the first device", lambda: reaches("192.168.50.9", 80))
+        # It notices that its old connection is gone after 15 seconds without an answer.
+        self.until("the first device", lambda: reaches("192.168.50.9", 80), 30)
         # Another port and address.
         self.keep(**vpn(first, port=5000, address="10.8.0.5/24"))
         self.assertEqual((self.now()["vpn0"], run("wg", "show", "vpn0", "listen-port").stdout.strip()), (["10.8.0.5/24"], "5000"))
