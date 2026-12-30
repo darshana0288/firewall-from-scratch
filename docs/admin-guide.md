@@ -73,6 +73,8 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Isolate a device** (Templates, or the Log): cuts one device or one group off at once, also its open connections. It can still reach devices on its own network.
 - **Friction Mode** (Templates): makes connections drop again and again, for the devices and groups you choose. It can hit everything on the device, or only the apps and sites you tick, such as TikTok or roblox.com, while the rest keeps working; always or only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
   For apps and sites, the devices must use DNS from this firewall, which it makes sure of itself once DNS is on for their network. It starts when the app next looks up its servers, which can take a few minutes. For YouTube only the videos stop, because its pages share servers with Google. Other sites on a shared server can be slowed down too, for example some behind Cloudflare. An app with its own encrypted lookups or a VPN can escape.
+- **Speed limits** (Templates): a download and an upload speed for devices and groups, for each device or for all of them together, always or at set times. Only
+  internet traffic counts. A speed is reached within a second or two, because the firewall drops what comes too fast and the sender then slows down. Traffic to the firewall itself is not limited.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 

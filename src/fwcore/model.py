@@ -242,6 +242,19 @@ class Friction:
 
 
 @dataclass(frozen=True)
+class Limit:
+    """Devices that get only a part of the speed of the internet connection."""
+
+    name: str
+    addresses: tuple[Range, ...]
+    macs: tuple[str, ...]  # a device matches by either one
+    down: float | None  # megabits per second, or None for no limit
+    up: float | None
+    together: bool  # they share it; otherwise each device gets this speed
+    schedule: Schedule | None
+
+
+@dataclass(frozen=True)
 class WanChoice:
     """Traffic that goes to the internet through a chosen port."""
 
@@ -278,6 +291,7 @@ class Config:
     decoys: tuple[Decoy, ...]
     failover: tuple[str, str] | None  # the WAN port that is used, and the one for when it fails
     wan_choices: tuple[WanChoice, ...]  # the first match counts
+    limits: tuple[Limit, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -731,6 +745,25 @@ def _friction(items, known: dict, services: dict[str, NetworkService]) -> tuple[
     return tuple(found)
 
 
+def _limits(items, known: dict) -> tuple[Limit, ...]:
+    found = []
+    for name, item, label in _named(items, "speed limit"):
+        item = _fields(item, label, ("name", "devices"), {"down": None, "up": None, "together": False, "schedule": None})
+        for key in ("down", "up"):
+            speed = item[key]
+            if speed is not None and (isinstance(speed, bool) or not isinstance(speed, int | float) or not 0.1 <= speed <= 100_000):
+                raise ConfigError(f"{label}: a speed must be 0.1 to 100000 Mbit/s")
+        if item["down"] is None and item["up"] is None:
+            raise ConfigError(f"{label}: enter a speed for downloads, for uploads, or for both")
+        if not isinstance(item["together"], bool):
+            raise ConfigError(f"{label}: together must be true or false")
+        ranges, macs = _devices(_list(item["devices"], label), known, label)
+        if not ranges and not macs:
+            raise ConfigError(f"{label}: choose at least one device, or a group that is not empty")
+        found.append(Limit(name, ranges, macs, item["down"], item["up"], item["together"], _schedule(item["schedule"], f"{label}: schedule")))
+    return tuple(found)
+
+
 def _block_page(item) -> BlockPage | None:
     if item is None:
         return None
@@ -867,6 +900,7 @@ SECTIONS = {
     "decoys": [],
     "failover": None,
     "wan_choices": [],
+    "limits": [],
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -1047,6 +1081,7 @@ def parse(data) -> Config:
         decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
         failover=failover,
         wan_choices=_wan_choices(top["wan_choices"], failover, addresses, services),
+        limits=_limits(top["limits"], addresses),
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

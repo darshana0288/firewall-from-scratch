@@ -145,14 +145,16 @@ The new pages were checked in a browser with sample data, on wide and phone scre
 - During a stop, an open connection to the chosen app ends, while another connection of the same device, and the same app on another device, go on.
 - The new form was checked in a browser with sample data, wide and phone. Not tried yet with the real YouTube or TikTok.
 
-2026-12-30, 1.2.0~rc5, with traffic for a chosen internet port (rc4) and safe search:
+2026-12-30, 1.2.0~rc6, with traffic for a chosen internet port (rc4), safe search (rc5) and speed limits:
 
-- Unit and web tests: 188 of 188 passed.
+- Unit and web tests: 189 of 189 passed.
 - Network tests on the lab VM: @VM@
-- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: Friction Mode for one site and safe search, through the installed services and their real rights.
+- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: Friction Mode for one site, safe search and a speed limit, through the installed services and their real rights.
 - With two simulated internet connections, a chosen device used the second one, moved to the first when the second had no internet, and moved back.
   Another device stayed on the first one all the time. Not tried with a second real provider: the lab VM has one internet connection.
 - On the lab VM, the real strict servers of Google, Bing, DuckDuckGo, Brave and YouTube were found. What a browser then shows was not checked.
+- Speed limits, measured in the simulated network: with 10 Mbit/s down for each device, two devices got 9.8 and 9.5 at the same time; with 4 up, 3.9 and 3.9.
+  A device without a limit was not slowed. Not measured on a real internet connection.
 - Fixed: since 1.2.0~rc2, ticking two apps or two lists one after the other on Ad blocking kept only the second one. The browser test now ticks several.
 
 ## Findings

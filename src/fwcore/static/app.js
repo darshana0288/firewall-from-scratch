@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [],
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -194,6 +194,7 @@ function usedBy(kind, name) {
     if (draft.isolated.includes(name) || draft.isolated_devices.some((d) => d.address === name)) places.push("isolated devices");
     dnsFilter().allow_for.forEach((e) => e.devices.includes(name) && places.push(`allowed site ${e.site}`));
     draft.wan_choices.forEach((c) => [...(c.source || []), ...(c.destination || [])].includes(name) && places.push(`internet choice ${c.name}`));
+    draft.limits.forEach((l) => l.devices.includes(name) && places.push(`speed limit ${l.name}`));
     draft.friction.forEach((d) => slowDevices(d).includes(name) && places.push(`Friction Mode ${d.name}`));
     if (dnsFilter().skip.includes(name)) places.push("devices without the ad filter");
   }
@@ -225,6 +226,7 @@ function rename(kind, from, to) {
     draft.address_groups.forEach((group) => { group.members = swap(group.members); });
     draft.isolated = swap(draft.isolated);
     draft.isolated_devices.forEach((d) => { [d.address] = swap([d.address]); });
+    draft.limits.forEach((l) => { l.devices = swap(l.devices); });
     draft.friction.forEach((d) => { if (d.devices) d.devices = swap(d.devices); });
     if (draft.dns_filter) draft.dns_filter = { ...draft.dns_filter, skip: swap(draft.dns_filter.skip), allow_for: dnsFilter().allow_for.map((e) => ({ ...e, devices: swap(e.devices) })) };
   }
@@ -274,6 +276,14 @@ const KINDS = {
       { key: "apps", label: "What to interrupt", type: "scope" }, { key: "sites", label: "Other sites", type: "sites" },
       { key: "schedule", label: "When", type: "schedule" },
       { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" }],
+  },
+  limits: {
+    title: "speed limit", fields: [{ ...NAME, hint: "Of your choice, for example kids or cameras. Letters, digits, - and _" },
+      { key: "devices", label: "Devices and groups", type: "devices", hint: "Tick one or more. Make groups on the Objects page" },
+      { key: "down", label: "Download, in Mbit/s", type: "decimal", optional: true, hint: "For example 10. A video in HD needs about 5. Empty means no limit" },
+      { key: "up", label: "Upload, in Mbit/s", type: "decimal", optional: true, hint: "For example 2. Empty means no limit" },
+      { key: "together", label: "All of them share this speed (otherwise each device gets it)", type: "bool" },
+      { key: "schedule", label: "When", type: "schedule" }],
   },
   decoys: {
     title: "decoy", fields: [{ ...NAME, hint: "What it looks like, for example nas or camera" }, { key: "address", label: "Address", hint: "A free one in one of your networks, for example 192.168.60.250. Not one that DHCP gives out" }],
@@ -370,6 +380,7 @@ function read(spec, data) {
   const text = data.get(spec.key).trim();
   if (spec.optional && !text) return undefined;
   if (spec.type === "ports") return ports(text);
+  if (spec.type === "decimal") return /^[0-9]+([.,][0-9]+)?$/.test(text) ? Number(text.replace(",", ".")) : text;
   return spec.type === "number" ? numberOr(text) : text;
 }
 
@@ -945,6 +956,10 @@ const PAGES = {
       button("Add", () => edit("friction"), "", { ariaLabel: "Add Friction Mode" }),
       table("friction", [["Name", (d) => d.name], ["Devices", (d) => shownDevices(slowDevices(d))], ["What", (d) => slowSites(d).length ? `Only ${slowSites(d).join(", ")}` : "Everything"], ["Works, then stops", (d) => `about ${d.works} s, then ${d.stops} s`], ["When", (d) => shownSchedule(d.schedule)]], "No device is in Friction Mode."),
       changingAddresses(draft.friction.flatMap(slowDevices))),
+    part("Speed limits", "Keeps devices from using up the internet connection. It counts only for the internet, not between your own networks. If several limits match a device, the lowest one decides.",
+      button("Add", () => edit("limits"), "", { ariaLabel: "Add a speed limit" }),
+      table("limits", [["Name", (l) => l.name], ["Devices", (l) => shownDevices(l.devices)], ["Download", (l) => l.down ? `${l.down} Mbit/s` : "No limit"], ["Upload", (l) => l.up ? `${l.up} Mbit/s` : "No limit"], ["For", (l) => l.together ? "All together" : "Each device"], ["When", (l) => shownSchedule(l.schedule)]], "No speed limits."),
+      changingAddresses(draft.limits.flatMap((l) => l.devices))),
     part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They can use DNS and DHCP from this firewall if you turned them on. Otherwise they need a DNS server on the internet, such as 1.1.1.1.",
       button("Add guest network", () => edit("guest_networks")),
       table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),
@@ -1017,13 +1032,13 @@ function readOnly(main) {
 
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
-  outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
+  outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", limits: "Speed limit", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
 };
-const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
+const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", safe: "Safe search", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
-const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : item;
+const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : item;
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
 function labelOf(section, key) {

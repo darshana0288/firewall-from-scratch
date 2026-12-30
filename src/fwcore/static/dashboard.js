@@ -281,7 +281,7 @@ function devicesPage() {
 }
 
 function oneDevicePage(d, figures, data, now) {
-  const fixed = draft.reservations.find((r) => r.address === d.address), slow = draft.friction.filter((f) => slowDevices(f).some((ref) => covers(ref, d.address)));
+  const fixed = draft.reservations.find((r) => r.address === d.address), slow = draft.friction.filter((f) => slowDevices(f).some((ref) => covers(ref, d.address))), limits = draft.limits.filter((l) => l.devices.some((ref) => covers(ref, d.address)));
   return [
     h("h1", {}, nameOf(d.address)),
     h("div", { className: "choices" }, button("Back to all devices", () => { oneDevice = null; go("Devices"); })),
@@ -293,6 +293,7 @@ function oneDevicePage(d, figures, data, now) {
         !fixed && d.mac && h("div", {}, button("Always give it this address", () => edit("reservations", null, { name: safeName(d.address), mac: d.mac, address: d.address })), h("p", { className: "soft" }, "Do this before you block it or make a rule for it, because its address can change otherwise.")),
         h("div", {}, button("Add to a group", () => addToGroup(d.address)), h("p", { className: "soft" }, draft.address_groups.some((g) => covers(g.name, d.address)) ? `It is in ${draft.address_groups.filter((g) => covers(g.name, d.address)).map((g) => g.name).join(", ")}.` : "Then one rule or exception can count for several devices.")),
         h("div", {}, button("Friction Mode", () => edit("friction", null, { name: slow.length ? "" : safeName(d.address), devices: [d.address] })), h("p", { className: "soft" }, slow.length ? `It is on for ${slow.map((f) => slowSites(f).join(", ") || "everything").join("; ")}.` : "Its connection, or only some apps, stops for a few seconds, again and again.")),
+        h("div", {}, button("Limit its speed", () => edit("limits", null, { name: limits.length ? "" : safeName(d.address), devices: [d.address] })), h("p", { className: "soft" }, limits.length ? `It has the limit ${limits.map((l) => l.name).join(", ")}, on the page Templates.` : "It gets only a part of the speed of the internet connection.")),
         session.role === "Admin" && active().activity && h("div", {}, button("See its sites and apps", () => { activityDevice = d.address; activityRange = "day"; go("Activity"); }), h("p", { className: "soft" }, "Hour by hour, on the page Activity."))))),
   ];
 }

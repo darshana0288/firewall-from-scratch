@@ -3,9 +3,10 @@ import shutil
 import subprocess
 import unittest
 import os
+import time
 
-from fwcore.compiler import compile_config
-from fwcore.model import parse
+from fwcore.compiler import compile_config, rules_on
+from fwcore.model import ConfigError, parse
 from tests.test_model import LAB, lab, rule
 
 
@@ -50,6 +51,20 @@ class CompilerTest(unittest.TestCase):
     def test_overlapping_members_are_merged(self):
         out = text(lab(rules=[rule(source=["lan-net", "blocked-pc"])]))
         self.assertIn("ip saddr { 10.1.0.0-10.1.0.255 }", out)
+
+    def test_speed_limits(self):
+        night, evening, noon = {"days": ["wed"], "from": "20:00", "to": "21:00"}, *(time.struct_time((2026, 12, 30, hour, 30, 0, 2, 364, 0)) for hour in (20, 12))
+        config = parse(lab(limits=[{"name": "kids", "devices": ["10.1.0.5"], "down": 2.5}, {"name": "tv", "devices": ["10.1.0.6"], "up": 1, "together": True, "schedule": night}]))
+        text = compile_config(config, evening)
+        self.assertIn("update @limit_0_down_speed { ip daddr limit rate over 312500 bytes/second burst 100000 bytes } counter drop", text)
+        self.assertNotIn("goto limit_0_up", text)
+        forward = text[text.index("chain forward"):]
+        self.assertLess(forward.index("jump limit_1"), forward.index("ct state established"))  # open connections too
+        self.assertNotIn("limit_1", compile_config(config, noon))
+        self.assertEqual((rules_on(config, noon), rules_on(config, evening)), ((), ("speed limit tv",)))
+        for wrong in ({}, {"down": 0}, {"down": "10"}, {"down": True}, {"up": float("nan")}, {"up": 1, "together": 1}, {"devices": [], "up": 1}):
+            with self.assertRaises(ConfigError, msg=wrong):
+                parse(lab(limits=[{"name": "kids", "devices": ["10.1.0.5"], **wrong}]))
 
     def test_whole_internet_means_no_address_match(self):
         data = lab(addresses=[{"name": "all", "value": "0.0.0.0/0"}], rules=[rule(source=["all"])])

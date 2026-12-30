@@ -131,7 +131,7 @@ class Engine:
             if not self._in_use():
                 return None
             version, config, before = self._timed
-            if not any(rule.schedule and rule.enabled for rule in config.rules):
+            if not any(rule.schedule and rule.enabled for rule in config.rules) and not any(limit.schedule for limit in config.limits):
                 return None
             on = rules_on(config, self._local())
             if on != before:

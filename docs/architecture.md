@@ -122,6 +122,12 @@ for the chosen names. The list is in `/run`, so only in memory, and an address l
 addresses and not names, so another site at the same address is held back too, on that device. For this reason YouTube counts only as
 `googlevideo.com`, where the videos are; its pages come from servers that Google uses for everything.
 
+## Speed limits
+
+nftables counts the bytes of each device, or of all devices of a limit together, before it accepts open connections, and drops what goes over the speed. TCP
+then slows down. Nothing is queued, so there is no wait and no service that must run, but a line that is full for other reasons does not get fairer. A hardware
+address does not show in what comes back from the internet, so a set remembers for an hour which IP addresses these devices send from.
+
 ## Traffic through a chosen internet port
 
 nftables marks a new connection, before anything else, with the number of the port that was chosen for it, and later packets follow the first. A routing
@@ -201,5 +207,5 @@ Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt pu
 
 ## Order of checks in the rules
 
-IPv6 block, isolated devices, decoys, Friction Mode, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
+IPv6 block, isolated devices, decoys, Friction Mode, speed limits, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.

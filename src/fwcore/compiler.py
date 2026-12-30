@@ -191,8 +191,38 @@ def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
 
 
 def rules_on(config: Config, now) -> tuple[str, ...]:
-    """The names of the rules with a schedule that are on at this local time."""
-    return tuple(rule.name for rule in config.rules if rule.enabled and rule.schedule and is_on(rule.schedule, now))
+    """The names of the rules and speed limits with a schedule that are on at this local time."""
+    return (*(rule.name for rule in config.rules if rule.enabled and rule.schedule and is_on(rule.schedule, now)),
+            *(f"speed limit {limit.name}" for limit in config.limits if limit.schedule and is_on(limit.schedule, now)))
+
+
+def _limit(config: Config, now) -> tuple[list[str], list[str]]:
+    """(sets and chains, rules) for the speed limits. What comes too fast is dropped, and the sender slows down."""
+    parts, lines, wan = [], [], config.zone_interfaces("WAN")
+    memory = lambda name, keep: [f"\tset {name} {{", "\t\ttype ipv4_addr", "\t\tsize 4096", "\t\tflags dynamic,timeout", f"\t\ttimeout {keep}", "\t}"]  # noqa: E731
+    for number, limit in enumerate(config.limits if wan else ()):
+        if now is not None and limit.schedule and not is_on(limit.schedule, now):
+            continue
+        name, out, back, who = f"limit_{number}", f"oifname {_names(wan)}", f"iifname {_names(wan)}", []
+        up = [" ".join([out, *match]) for match in _match_source(limit.addresses, limit.macs)]
+        down = [" ".join([back, *_match_ip("daddr", limit.addresses)])] if limit.addresses else []
+        if limit.macs and limit.down:
+            # What comes back does not show the hardware address, so remember which IP address it uses.
+            parts += memory(f"{name}_devices", "1h")
+            who.append(f"{out} ether saddr {{ {', '.join(limit.macs)} }} update @{name}_devices {{ ip saddr }}")
+            down.append(f"{back} ip daddr @{name}_devices")
+        for way, speed, matches, device in (("up", limit.up, up, "ip saddr"), ("down", limit.down, down, "ip daddr")):
+            if speed:
+                # The kernel adds the amount of one second to the burst. The rest is for a slow limit, because a packet here can be 64 KB: the kernel joins small ones.
+                rate = f"limit rate over {round(speed * 125_000)} bytes/second burst 100000 bytes"
+                if not limit.together:
+                    parts += memory(f"{name}_{way}_speed", "5m")
+                    rate = f"update @{name}_{way}_speed {{ {device} {rate} }}"
+                parts += _chain(f"{name}_{way}", "", [f'{rate} counter drop comment "speed limit {limit.name}"'])
+                who += [f"{match} goto {name}_{way}" for match in matches]  # the first one that matches, so nothing counts twice
+        parts += _chain(name, "", who)
+        lines.append(f"jump {name}")
+    return parts, lines
 
 
 def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) -> str:
@@ -259,7 +289,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     # Also before established traffic. fwcore-helper puts a device, or a device with the address of a site, in and out of the sets.
     held = ("ip saddr @friction", "ip daddr @friction", "ether saddr @friction_macs", "ip saddr . ip daddr @friction_sites", "ip daddr . ip saddr @friction_sites")
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
-    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *stateful]
+    limit_parts, limited = _limit(config, now)
+    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *limited, *stateful]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
         forward.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} meta l4proto tcp counter reject with tcp reset comment "block page"')
@@ -351,6 +382,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
+    isolated += limit_parts
     steer = _choose_wan(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
