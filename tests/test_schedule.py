@@ -90,6 +90,45 @@ class ScheduleTest(unittest.TestCase):
         Engine(store, kernel, lambda: now[0], audit, lambda: now[0]).follow_schedules()
         self.assertIn("rule bedtime", kernel.script)
 
+    def test_friction_mode_cuts_the_device_off_now_and_then(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        now, kernel, store = [at("2026-12-30T20:00")], FakeKernel(), Store(folder.name)
+        engine = Engine(store, kernel, lambda: now[0], None, lambda: now[0])
+        slow = [{"name": "tv", "address": "10.1.0.5", "works": 40, "stops": 10}, {"name": "pc", "address": "10.1.0.6", "schedule": night()}]
+        engine.apply(json.dumps(lab(friction=slow)), 600)
+        self.assertIn("@friction", kernel.script)
+        self.assertLess(kernel.script.index("ip saddr @friction"), kernel.script.index("ct state established", kernel.script.index("chain forward")))
+        self.assertGreater(engine.follow_friction(), 10)
+        self.assertEqual(kernel.held, set())
+        off, changes, before = 0, 0, set()
+        for _ in range(5000):
+            now[0] += .1
+            engine.follow_friction()
+            off, changes, before = off + bool(kernel.held), changes + (kernel.held != before), kernel.held
+            self.assertLessEqual(kernel.held, {"10.1.0.5"})  # the other one starts at 21:00
+        self.assertTrue(500 * .08 < off * .1 < 500 * .36, off)
+        self.assertGreater(changes, 8)
+        now[0] = at("2026-12-30T21:00")
+        seen = set()
+        for _ in range(1200):
+            now[0] += .1
+            engine.follow_friction()
+            seen |= kernel.held
+        self.assertEqual(seen, {"10.1.0.5", "10.1.0.6"})
+        while not kernel.held:
+            now[0] += .1
+            engine.follow_friction()
+        engine.cancel()  # back to no version: nothing to hold
+        self.assertIsNone(engine.follow_friction())
+
+    def test_wrong_friction_is_refused(self):
+        for item, message in (({"works": 1}, "2 to 600"), ({"stops": "9"}, "2 to 600"), ({"address": "10.1.0.0/24"}, "10.1.0.0/24")):
+            with self.assertRaisesRegex(ConfigError, message):
+                parse(lab(friction=[{"name": "tv", "address": "10.1.0.5", **item}]))
+        with self.assertRaisesRegex(ConfigError, "twice"):
+            parse(lab(friction=[{"name": n, "address": "10.1.0.5"} for n in ("a", "b")]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -104,6 +104,12 @@ A rule with a schedule is in nftables only while it is on. `fwcore-helper` looks
 step, when a schedule starts or ends. If that ends access, the connection table is emptied, so that open connections are checked again. The local
 time of the machine counts, so daylight saving time needs nothing special. If `fwcore-helper` does not run, the rules stay as they are.
 
+## Friction Mode
+
+The rules drop everything from and to the addresses in a set, before established connections are accepted. `fwcore-helper` puts a device in
+the set and takes it out again. Each time is the chosen one, half shorter to half longer, at random. The rules themselves are not loaded again
+for this. When `fwcore-helper` stops, it lets all of them back.
+
 ## DNS filter
 
 `fwcore-filter.service` runs a second dnsmasq on port 5300, as a user of its own. nftables sends every DNS lookup of the filtered networks there,

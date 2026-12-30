@@ -161,6 +161,17 @@ class DnsFilter:
 
 
 @dataclass(frozen=True)
+class Friction:
+    """A device whose connection keeps dropping."""
+
+    name: str
+    address: int
+    works: int  # seconds, on average
+    stops: int
+    schedule: Schedule | None
+
+
+@dataclass(frozen=True)
 class Activity:
     """Networks where the firewall records which sites the devices use."""
 
@@ -177,6 +188,7 @@ class Config:
     outbound_nat: tuple[OutboundNat, ...]
     port_forwards: tuple[PortForward, ...]
     isolated: tuple[Range, ...]
+    friction: tuple[Friction, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -565,6 +577,19 @@ def _schedule(item, where: str) -> Schedule | None:
     return Schedule(tuple(day for day in DAYS if day in days), start, end)
 
 
+def _friction(items) -> tuple[Friction, ...]:
+    found = []
+    for name, item, label in _named(items, "friction"):
+        item = _fields(item, label, ("name", "address"), {"works": 40, "stops": 15, "schedule": None})
+        for key in ("works", "stops"):
+            if isinstance(item[key], bool) or not isinstance(item[key], int) or not 2 <= item[key] <= 600:
+                raise ConfigError(f"{label}: both times must be 2 to 600 seconds")
+        found.append(Friction(name, _host(item["address"], label), item["works"], item["stops"], _schedule(item["schedule"], f"{label}: schedule")))
+    if len({device.address for device in found}) < len(found):
+        raise ConfigError("friction: a device is listed twice")
+    return tuple(found)
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -601,6 +626,7 @@ SECTIONS = {
     "port_forwards": [],
     "isolated": [],
     "isolated_devices": [],
+    "friction": [],
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -761,6 +787,7 @@ def parse(data) -> Config:
         outbound_nat=tuple(outbound),
         port_forwards=tuple(forwards),
         isolated=merge(isolated),
+        friction=_friction(top["friction"]),
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

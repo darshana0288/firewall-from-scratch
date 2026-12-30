@@ -17,6 +17,7 @@ from . import addresses, diff, filter, monitor, services
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on
 from .model import Config, loads
+from .schedule import is_on
 from .store import State, Store
 
 CONSOLE = {"user": "console", "source": "local"}
@@ -54,6 +55,8 @@ class Engine:
     def __init__(self, store: Store, kernel=real_kernel, clock=time.monotonic, audit=None, wall=time.time):
         self._wall = wall
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
+        self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
+        self._held: set[str] | None = None  # the addresses that nftables drops for it
         self._audit = audit
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
@@ -72,6 +75,8 @@ class Engine:
         with self._mutex, self._store.lock():
             if self._store.state().pending is not None:
                 self._roll_back("the service stopped before a confirm")
+            elif self._held:
+                self._kernel.hold(set())  # nobody would let these devices back
 
     def boot(self) -> None:
         """Load the confirmed version before the network starts; forward only if that works."""
@@ -112,13 +117,9 @@ class Engine:
     def follow_schedules(self) -> float | None:
         """Turn rules with a schedule on and off. Return the seconds until the next look, or None if there are none."""
         with self._mutex, self._store.lock():
-            state = self._store.state()
-            version = state.pending or state.confirmed
-            if version is None:
+            if not self._in_use():
                 return None
-            if self._timed is None or self._timed[0] != version:
-                self._timed = (version, loads(self._store.read(version)), None)
-            _, config, before = self._timed
+            version, config, before = self._timed
             if not any(rule.schedule and rule.enabled for rule in config.rules):
                 return None
             on = rules_on(config, self._local())
@@ -132,6 +133,27 @@ class Engine:
                     words = [f"{name} is {'on' if name in on else 'off'}" for name in sorted(changed)]
                     self._note("schedule", {"user": "firewall", "source": "local"}, ", ".join(words))
             return 60 - self._wall() % 60
+
+    def follow_friction(self) -> float | None:
+        """Friction Mode: cut its devices off and let them back at irregular times. Return the seconds until the next step."""
+        with self._mutex, self._store.lock():
+            if not self._in_use() or not self._timed[1].friction:
+                return None
+            now, local, steps = self._clock(), self._local(), {}
+            for device in self._timed[1].friction:
+                if device.schedule and not is_on(device.schedule, local):
+                    continue
+                stopped, until = self._steps.get(device.name, (True, now))
+                if now >= until:
+                    stopped = not stopped
+                    until = now + (device.stops if stopped else device.works) * (0.5 + secrets.randbelow(1000) / 1000)
+                steps[device.name] = (stopped, until)
+            self._steps = steps
+            held = {str(ipaddress.IPv4Address(d.address)) for d in self._timed[1].friction if steps.get(d.name, (False,))[0]}
+            if held != self._held:
+                self._kernel.hold(held)
+                self._held = held
+            return max(0.1, min([60.0, *(until - now for _, until in steps.values())]))
 
     # --- requests ---
 
@@ -156,7 +178,7 @@ class Engine:
             self._store.set_state(replace(state, pending=version))
             try:
                 self._kernel.load(script)
-                self._timed = (version, config, rules_on(config, now))
+                self._timed, self._held = (version, config, rules_on(config, now)), None
                 self._kernel.set_forwarding(True)
                 if end_connections:
                     self._kernel.end_connections()
@@ -361,6 +383,14 @@ class Engine:
             log.exception("could not set the network settings of the confirmed version")
             self._note("problem", {"user": "firewall", "source": "local"}, f"the network settings were not set back: {error}; restart the machine")
 
+    def _in_use(self) -> bool:
+        """Read the version in use, unless that was done already."""
+        state = self._store.state()
+        version = state.pending or state.confirmed
+        if version is not None and (self._timed is None or self._timed[0] != version):
+            self._timed, self._held = (version, loads(self._store.read(version)), None), None
+        return version is not None
+
     def _local(self):
         time.tzset()  # the admin may have changed the time zone of the machine
         return time.localtime(self._wall())
@@ -368,7 +398,7 @@ class Engine:
     def _load(self, version: int, config: Config) -> None:
         now = self._local()
         self._kernel.load(compile_config(config, now))
-        self._timed = (version, config, rules_on(config, now))
+        self._timed, self._held = (version, config, rules_on(config, now)), None
 
     def _activate(self, version: int) -> None:
         self._load(version, loads(self._store.read(version)))

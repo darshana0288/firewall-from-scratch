@@ -8,7 +8,7 @@ const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and ans
 const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
-  isolated_devices: [], guest_networks: [], interface_addresses: {},
+  isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
   vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null,
 };
 const app = document.getElementById("app");
@@ -252,6 +252,11 @@ const KINDS = {
   isolated_devices: {
     title: "isolated device", save: "Isolate", fields: [NAME, { key: "address", label: "IP address of the device", hint: "For example 10.1.0.50" }],
   },
+  friction: {
+    title: "device for Friction Mode", fields: [NAME, { key: "address", label: "IP address of the device", hint: "For example 192.168.60.194. Give it a fixed address on the page DHCP and DNS" },
+      { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" },
+      { key: "schedule", label: "When", type: "schedule" }],
+  },
   guest_networks: {
     title: "guest network", fields: [NAME, zone("zone", "Zone the guests are in", ["LAN", "DMZ", "MGMT"]),
       { key: "address", label: "Guest addresses", hint: "One device, a range or a network, such as 10.1.0.128/25" }],
@@ -309,7 +314,7 @@ function control(spec, value) {
       : h("span", { className: "hint" }, "Nothing to choose yet. Add some on the Objects page")), spec.hint && h("span", { className: "hint" }, spec.hint));
   }
   if (spec.type === "select") return field(spec.label, h("select", { name: spec.key }, spec.options().map(([key, text]) => h("option", { value: key, selected: key === value }, text))));
-  return field(spec.label, input(spec.key, { value: Array.isArray(value) ? value.join(", ") : value ?? "" }), spec.hint);
+  return field(spec.label, input(spec.key, { value: Array.isArray(value) ? value.join(", ") : value ?? spec.initial ?? "" }), spec.hint);
 }
 
 function read(spec, data) {
@@ -802,6 +807,9 @@ const PAGES = {
     part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
       button("Isolate a device", () => edit("isolated_devices"), "main"),
       table("isolated_devices", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No device is isolated.")),
+    part("Friction Mode", "Makes the connection of a device drop again and again, at irregular moments, so that videos and games are no fun. Use it only for devices that you are responsible for. Traffic inside its own network does not pass the firewall and is not affected.",
+      button("Add device", () => edit("friction")),
+      table("friction", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Works, then stops", (d) => `about ${d.works} s, then ${d.stops} s`], ["When", (d) => shownSchedule(d.schedule)]], "No device is in Friction Mode.")),
     part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They can use DNS and DHCP from this firewall if you turned them on. Otherwise they need a DNS server on the internet, such as 1.1.1.1.",
       button("Add guest network", () => edit("guest_networks")),
       table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),
@@ -873,7 +881,7 @@ function readOnly(main) {
 
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
-  outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", guest_networks: "Guest network",
+  outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity",
 };

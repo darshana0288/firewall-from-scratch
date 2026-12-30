@@ -28,6 +28,9 @@ class FakeKernel:
             raise KernelError("refused")
         self.script = script
 
+    def hold(self, addresses):
+        self.held = addresses
+
     def remove(self):
         self.script = None
 

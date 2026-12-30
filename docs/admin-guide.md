@@ -65,6 +65,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device off at once, also its open connections. It can still reach devices on its own network.
+- **Friction Mode** (Templates): makes the connection of one device drop again and again, also only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
 ## Dashboard

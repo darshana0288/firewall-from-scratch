@@ -152,7 +152,9 @@ def compile_config(config: Config, now=None) -> str:
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
 
-    forward = [block_ipv6, *from_isolated, *to_isolated, *stateful]
+    # Also before established traffic. fwcore-helper puts a device in and out of the set.
+    friction = [f'ip {way} @friction counter drop comment "friction"' for way in ("saddr", "daddr")] if config.friction else []
+    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *stateful]
     if config.dns_filter:
         # Encrypted DNS goes around the filter. An answer makes devices fall back to normal DNS at once.
         refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
@@ -218,6 +220,8 @@ def compile_config(config: Config, now=None) -> str:
     if config.isolated:
         isolated.append(f"\t\telements = {{ {_elements(config.isolated, _ip)} }}")
     isolated.append("\t}")
+    if config.friction:
+        isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t}"]
 
     lines = [
         # Declare then delete, so the script works whether or not the table exists.

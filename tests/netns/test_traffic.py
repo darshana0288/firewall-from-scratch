@@ -6,7 +6,9 @@ FW_REQUIRE_IPV6=1 is set, which turns the skip into a failure.
 import os
 import subprocess
 import unittest
+from unittest import mock
 
+from fwcore import kernel
 from fwcore.compiler import compile_config
 from fwcore.model import parse
 from tests.netns.lab import DMZ, FW_WAN, HAS_IPV6, LAN, MGMT, NETS, SECOND_PC, WAN, NetLab, inside, needs_root, run
@@ -61,6 +63,16 @@ class TrafficTest(NetLab):
         self.assertEqual((isolated(), neighbour()), ("blocked", "open"))
         self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
         self.assertOpen("lan", "10.1.0.1", 443, source=LAN)
+
+    def test_friction_mode_stops_open_connections_and_lets_them_go_on(self):
+        self.load(lab(friction=[{"name": "pc", "address": SECOND_PC}]))
+        first, neighbour = self.hold("lan", DMZ, 80, SECOND_PC), self.hold("lan", DMZ, 80, LAN)
+        with mock.patch.object(kernel, "_nft", lambda *args, script: run(*inside("fw", "nft", *args), input=script)):
+            kernel.hold({SECOND_PC})
+            self.assertEqual((first(), neighbour()), ("blocked", "open"))
+            self.assertBlocked("lan", DMZ, 80, source=SECOND_PC)
+            kernel.hold(set())
+            self.assertOpen("lan", DMZ, 80, source=SECOND_PC)
 
     def test_isolate_template_stops_a_connection_and_ends_with_it(self):
         self.load()

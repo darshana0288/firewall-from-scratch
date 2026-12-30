@@ -69,6 +69,12 @@ def check(script: str) -> None:
     _nft("-c", "-f", "-", script=script)
 
 
+def hold(addresses: set[str]) -> None:
+    """Drop everything of these devices, and of no others in Friction Mode."""
+    add = f"add element inet {TABLE} friction {{ {', '.join(sorted(addresses))} }}\n" if addresses else ""
+    _nft("-f", "-", script=f"flush set inet {TABLE} friction\n{add}")
+
+
 def remove() -> None:
     """Remove our table, whether or not it exists."""
     _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
