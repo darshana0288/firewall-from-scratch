@@ -98,7 +98,7 @@ tr.off td:not(.tools) { opacity: .5; }
 .deny, .reject { color: var(--stop); }
 
 /* Which zone may start a connection to which */
-.crossing { width: auto; border-collapse: separate; border-spacing: 4px; margin: -4px; }
+.crossing { width: auto; border-collapse: separate; border-spacing: 4px; margin: -4px -4px 0; }
 .crossing th { padding: .25rem .75rem .25rem .25rem; border: 0; color: var(--ink); font-size: 1rem; vertical-align: middle; }
 .crossing th small { display: block; font-weight: 400; font-size: .93rem; color: var(--soft); }
 .crossing td { border: 0; padding: 0; width: 9rem; height: 3.1rem; }
