@@ -5,7 +5,7 @@ firewall. Show the firewall page and the client side by side.
 
 | Time | Show | Say |
 | --- | --- | --- |
-| 0:00 | Overview, the "Who can reach what" table | Everything is blocked until a rule allows it. Here only the LAN may reach the internet |
+| 0:00 | Network, the "Who can reach what" table | Everything is blocked until a rule allows it. Here only the LAN may reach the internet |
 | 0:30 | Rules, then Review and apply with the generated nftables rules open | The page writes normal nftables rules, and I can read them before I apply them |
 | 1:00 | Start a large download on the client. Log, Isolate, Apply, Keep these rules | One click cuts off a suspicious device, and the running download stops too |
 | 1:50 | Templates, delete the isolated device, apply, keep | Removing it removes exactly what it added |

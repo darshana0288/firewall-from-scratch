@@ -20,6 +20,9 @@ flowchart LR
 | Engine | `engine.py` | Safe apply: countdown, confirm, rollback, boot, recovery. |
 | Addresses | `addresses.py` | Turns the port addresses into files for systemd-networkd. |
 | DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
+| DNS filter | `filter.py`, `apps.py` | Blocks names, and knows which names belong to which app. |
+| Countries | `countries.py` | Reads the list of countries and their addresses. |
+| Measurements | `monitor.py` | Counts, pings, and keeps the figures, activity and alerts. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
 | Helper | `helper.py` | Offers the engine to the web app over a Unix socket. |
 | Web app | `web.py`, `auth.py`, `static/` | HTTPS, users and roles, sessions and the pages. |
@@ -127,14 +130,34 @@ Port 853 and the well-known public DNS servers on port 443 are refused for these
 - With activity on, a DNS service on port 5301, or the filter, tells it which address belongs to which name for a device. It reads the byte counters of
   the kernel's connection list every 10 seconds, and of each connection when it ends, and adds them up per hour, device and site.
 
+- Alerts are rows in the same file, kept for 30 days. The first look at the network records every device without an alert.
+
+## Countries
+
+`fwcore-monitor` downloads the monthly DB-IP list, only if a country is chosen or the log should show them. `fwcore-helper` puts the ranges of the blocked
+countries into one nftables set, and looks every 10 seconds if there is a newer list. Until the first download is done, nothing is blocked by country.
+A failed download keeps the previous list.
+
+## Decoys
+
+A decoy is one more address on the firewall's own port. The rules answer its pings, log every other packet to it and drop it, before
+anything else could allow it.
+
+## Second internet connection
+
+Both WAN ports have a default route, the backup with a higher metric, so Ubuntu alone never uses it while the first one has an address. `fwcore-monitor` pings three
+well-known addresses through each port every 5 seconds; three rounds with the same result change its opinion. `fwcore-helper` reads that, and
+adds a third default route (protocol 88, metric 50) through the backup, or removes it. It then empties the connection table, because the open connections belong to the
+address of the other port. If neither works, or nobody measures, the route stays where it is.
+
 ## Package
 
-`build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and four services in one `.deb`.
+`build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and its services in one `.deb`.
 Installing or updating restarts the helper and the web app, and never touches the rules. Before the package is removed,
 it deletes our table and the VPN interface, and sets packet forwarding back to what it was before the first installation.
 Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt purge` deletes them.
 
 ## Order of checks in the rules
 
-IPv6 block, isolated devices, open connections, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
+IPv6 block, isolated devices, decoys, Friction Mode, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.

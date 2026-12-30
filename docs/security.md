@@ -34,9 +34,12 @@ The rules on the machine, the logins, and access from one zone to another.
 - Name lookups to the internet are not encrypted.
 - A device is known by its IP address. If it changes the address, isolation no longer applies.
 - The ad filter works by name. A device with a VPN of its own, or an app with its own encrypted DNS at an unknown address, goes around it.
+- Blocking a country goes by a public list. It can be wrong, and an attacker can use a server in another country.
+- A decoy has the same hardware address as the firewall, so a careful attacker can recognise it.
+- Alerts are only shown on the page. Nobody is told while nobody looks.
 - Activity records say which sites a person uses. They are off by default, visible to admins only, deleted on time, and not part of a backup. Someone with
   root on the machine can read them. The file is overwritten on deletion, but a snapshot of a virtual machine keeps old copies.
-- The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else.
+- The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else. With a backup connection, Quad9 is asked too. The list of countries is downloaded from DB-IP, which learns the same.
 - IPv6 is blocked, not filtered.
 - The `.deb` file is not signed. Get it from a place you trust, or build it yourself: the same source always gives the same file.
 - Removing the package removes the protection: after that, nothing is filtered.

@@ -1,2 +1,2 @@
 """Firewall core: turns a validated configuration into an nftables ruleset."""
-__version__ = "1.1.0~dev7"
+__version__ = "1.1.0~rc1"

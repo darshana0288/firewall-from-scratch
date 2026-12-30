@@ -62,10 +62,14 @@ lookups. **Always this address** next to a device reserves its address, which yo
 ## More networks
 
 - **VLANs** (Network): several separate networks on one cable. Your switch or access point must use the same numbers.
+- **Second internet connection** (Network): give a second port the zone WAN and an address, then choose which of the two is the backup.
+  The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
+  Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
 - **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device off at once, also its open connections. It can still reach devices on its own network.
 - **Friction Mode** (Templates): makes the connection of one device drop again and again, also only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
+- **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
 ## Dashboard
@@ -74,13 +78,37 @@ The first page shows the firewall at a glance: its internet address, the speed a
 **speed test**. The graph shows traffic, response time, packet loss or open connections over an hour, a day, a week or a month. The bar below it is
 red where the internet was gone. The firewall keeps these figures for 35 days, on its own disk.
 
-Below are the devices that are online, what was blocked, and, if **Activity** is on, which devices, apps and sites use the most data.
+Next to the graph's totals you see in percent how long the internet worked. If you have a backup connection, the page says which one is used.
+
+Below are the devices that are online, the kinds of devices, the latest alerts, what was blocked, and, if **Activity** is on, which devices, apps and sites use the most data.
+
+## Devices
+
+**Devices** lists everything the firewall has seen in your networks, with its maker, network and address, and whether it is online. If **Activity** is on,
+you also see its speed at this moment and its data in the last 24 hours. Choose a device to see its details, or **Block** to cut it off after
+**Review and apply**.
+
+## Alerts and decoys
+
+**Alerts** shows, for 30 days: the internet or one of two connections gone or back, a device that was never here before, a network that has no free addresses left,
+and who touched a decoy. The page shows them; the firewall sends no email or phone message.
+
+A **decoy** is an address in your network where nothing is. No honest device has a reason to connect to it, so whoever does is looking around, for example a
+computer with malware. Choose a free address that is not in the DHCP range, for example 192.168.60.250.
+
+## Countries
+
+On **Countries** you can block all traffic from or to countries that you choose, and show the country next to each address in the log.
+Your own rules cannot allow an address that is blocked this way. The list comes from DB-IP and is updated every month. An address can be listed under the wrong country,
+and an attacker can use a server in another one, so this keeps out noise, not a determined person.
 
 ## Block ads and trackers
 
 1. The network needs DNS from the firewall. That is on if it has DHCP on the page **DHCP and DNS**.
 2. On **Ad blocking**, turn on the network and apply. Every device in it is covered at once, with nothing to install.
 3. If a site or app breaks, look under **Last blocked** and choose **Allow** next to the name it needed.
+
+**Block apps** on the same page stops an app, such as YouTube or TikTok, for the same networks. An app that is open can go on for a few minutes.
 
 The lists update themselves every day. A device that asks another DNS server gets its answers from the firewall too, and well-known encrypted DNS
 services are refused, so that the browser goes back to the normal way. A device with a VPN of its own goes around the filter.
@@ -122,7 +150,7 @@ You cannot change your own role or delete yourself, so one admin always remains.
 ## History, log and backup
 
 - **History** lists every version. **What changed** compares two of them, **Bring back** returns to one, with the same 90 seconds.
-- **Log** shows blocked traffic, and allowed traffic of rules with "Write matches to the log". Every word in the search must match, for example `192.168.50.20 443`.
+- **Log** shows blocked traffic, and allowed traffic of rules with "Write matches to the log". The country is shown if you turned that on under **Countries**. Every word in the search must match, for example `192.168.50.20 443`.
   **Include older entries** goes back before the last restart. **Export** saves what you see as a file for a spreadsheet.
 - **Backup** saves all settings in one file. Make one before every update, and keep it somewhere else. It holds no logins and no private keys.
 
@@ -138,6 +166,7 @@ You cannot change your own role or delete yourself, so one admin always remains.
 | Lost phone or password | Another admin makes a **New login link** for you. If there is none, on the console: `sudo fwctl setup-code`. It makes a new admin, or replaces your login if you enter your own name. |
 | A device has no internet | Look in the **Log** for its address. "No rule allows it" means step 4 is missing. If nothing is listed, check its address and gateway. |
 | One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. |
+| A site abroad does not open | Look in the **Log** for a blocked country, and take that country off the page **Countries**. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
 What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-monitor -u fwcore-boot`.
@@ -147,4 +176,5 @@ What is in use: `sudo fwctl show`, or `sudo fwctl show devices`, `dns_filter`, `
 
 - Devices on the same network talk to each other directly. No firewall between networks can stop that, so put devices you do not trust in a VLAN of their own.
 - IPv6 is blocked, not filtered.
+- It has no intrusion prevention, and does not manage WiFi. Your access point does that.
 - It looks at addresses, ports and the names that devices look up, not at the content of web pages.

@@ -2,7 +2,7 @@
 
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
-**Status: 1.0 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
+**Status: 1.1 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. You can
 also set the IP address of each network port, split one port into several networks (VLANs), and let the firewall give
 devices their addresses (DHCP) and answer name lookups (DNS). Phones and laptops elsewhere connect through a WireGuard
@@ -10,7 +10,10 @@ VPN. Several people can manage it, each with their own role, and every version o
 back. Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
 come back. IPv6 is blocked.
 
-![The overview page](docs/images/overview.png)
+Version 1.1 adds a live dashboard, a page for every device, ad, app and country blocking, an optional record of the sites and apps that devices use, rules at set
+times, decoy addresses, alerts, and a second internet connection as a backup.
+
+![The dashboard, with sample data](docs/images/dashboard.png)
 
 More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgrading.md), [architecture](docs/architecture.md), [security design and threat model](docs/security.md),
 [smoke tests for Hyper-V](docs/smoke-tests.md), [test report](docs/test-report.md),
@@ -20,7 +23,7 @@ More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgradin
 
 On a dedicated machine with Ubuntu Server 24.04 or 26.04:
 
-    sh build-deb.sh                               # makes dist/fwcore_1.0.0~rc2_all.deb
+    sh build-deb.sh                               # makes dist/the .deb file         
     sudo apt install ./dist/fwcore_*_all.deb      # install or update; does not change the active rules
 
 It prints a one-time link to create your admin login. The [admin guide](docs/admin-guide.md) goes on from there, and
