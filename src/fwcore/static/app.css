@@ -139,7 +139,7 @@ td select { min-width: 7.5rem; }
 td small { color: var(--soft); font-size: .93rem; }
 td.address button { margin-left: -.5rem; }
 td.tools button { margin: -.2rem 0; }
-td:not(.tools, .address) > button.plain { padding: 0; }
+td:not(.tools, .address) > button.plain { padding: 0; text-align: left; }
 section > label.field > select { max-width: 24rem; }
 td.tools { white-space: nowrap; text-align: right; padding-right: 0; }
 tr.off td:not(.tools) { opacity: .5; }
