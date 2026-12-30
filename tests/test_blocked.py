@@ -4,7 +4,6 @@ import json
 import socket
 import sqlite3
 import ssl
-import struct
 import tempfile
 import threading
 import unittest
@@ -13,7 +12,7 @@ from pathlib import Path
 from fwcore import blocked, page
 from fwcore.blocked import Blocked
 from fwcore.compiler import compile_config
-from fwcore.filter import FILTER_FILE, Lists, page_answer, render, servers, why
+from fwcore.filter import FILTER_FILE, Lists, render, servers, why
 from fwcore.model import PAGE_ADDRESS, ConfigError, parse
 from fwcore.monitor import Database, Reader
 from tests.test_model import LAB, lab
@@ -21,10 +20,6 @@ from tests.test_model import LAB, lab
 NOW = 1_800_000_000
 SERVICES = {"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, "network_services": {"lan0": {}}}
 FILTER = {"networks": ["lan0"], "lists": ["ads", "adult"], "apps": ["TikTok"], "block": ["casino.net"]}
-
-
-def question(name, kind=1):
-    return struct.pack("!HHHHHH", 7, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack("!HH", kind, 1)
 
 
 class PageTest(unittest.TestCase):
@@ -58,17 +53,12 @@ class PageTest(unittest.TestCase):
         with self.assertRaises((http.client.HTTPException, ConnectionError)):
             self.ask("www.msftconnecttest.com")
 
-    def test_dns_answer(self):
-        self.assertTrue(page_answer(question("tiktok.com")).endswith(socket.inet_aton(PAGE_ADDRESS)))
-        empty = page_answer(question("tiktok.com", 28))
-        self.assertEqual((empty[3] & 15, struct.unpack_from("!H", empty, 6)[0]), (0, 0))
-        for bad in (b"", b"x" * 12, question("tiktok.com")[:-3], question("tiktok.com")[:12] + b"\x3f"):
-            self.assertIsNone(page_answer(bad))
-
     def test_only_sites_that_people_visit_lead_to_the_page(self):
         text = servers({"ads.net", "adult.net"}, [], ["casino.net"], {"adult.net", "casino.net"})
         self.assertIn("server=/ads.net/\n", text)
-        self.assertIn("server=/adult.net/127.0.0.1#5302\n", text)
+        self.assertIn(f"address=/adult.net/{PAGE_ADDRESS}\n", text)
+        self.assertNotIn("address=/ads.net/", text)
+        self.assertNotIn("#", text)  # each name with a server of its own makes dnsmasq slower, up to hours
         settings = json.loads(render(parse(lab(**SERVICES, dns_filter=FILTER, block_page={"contact": ""})))[FILTER_FILE])
         self.assertTrue(settings["page"])
         self.assertNotIn("record", settings)

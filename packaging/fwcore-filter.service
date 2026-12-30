@@ -11,6 +11,8 @@ ExecStart=/usr/sbin/fwctl filter
 User=fwcore-filter
 Restart=always
 RestartSec=2
+# A change waits 20 seconds for the services, so one that hangs must end before that.
+TimeoutStopSec=10
 RuntimeDirectory=fwcore-filter
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=restart

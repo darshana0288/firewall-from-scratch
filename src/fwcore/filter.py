@@ -16,7 +16,6 @@ import pwd
 import re
 import signal
 import socket
-import struct
 import subprocess
 import threading
 import time
@@ -47,7 +46,6 @@ URLS = {
 CHECKS = ("msftconnecttest.com", "msftncsi.com", "captive.apple.com", "connectivitycheck.gstatic.com", "connectivitycheck.android.com", "clients3.google.com", "connectivity-check.ubuntu.com", "detectportal.firefox.com")
 # Firefox and Apple devices ask for these names, and use the DNS of the network when they do not exist.
 CANARIES = ("use-application-dns.net", "mask.icloud.com", "mask-h2.icloud.com")
-PAGE_DNS = "127.0.0.1#5302"  # answers every name with the address of the page for blocked sites
 NO_PAGE = {"ads", "ads_strict", "bypass", "vpn"}  # nobody visits these; an ad inside a page must just stay away
 MAX_LIST = 40 * 1024 * 1024
 MIN_NAMES = 100  # fewer means that it is not the list
@@ -120,7 +118,9 @@ def servers(blocked: set[str], allow, block, page=frozenset(), safe=()) -> str:
     Names in safe lead to the strict server of a search engine, unless they are blocked."""
     allowed = set(allow)
     names = {name for name in blocked if not _under(name, allowed)} | (set(block) - allowed)
-    lines = [f"server=/{name}/{PAGE_DNS if name in page else ''}" for name in sorted(names | set(CANARIES))]
+    lines = [f"server=/{name}/" for name in sorted(names | set(CANARIES))]
+    # An address, not a server: dnsmasq compares each new server with all the others, which takes hours for a large list.
+    lines += [f"address=/{name}/{PAGE_ADDRESS}" for name in sorted(names & set(page))]
     strict = {name for name in safe if not _under(name, names) or _under(name, allowed)} - names
     lines += [f"server=/{name}/127.0.0.1#{safesearch.PORT}" for name in sorted(strict)]
     return "\n".join([*lines, *(f"server=/{name}/#" for name in sorted(allowed - names - strict))]) + "\n"
@@ -353,33 +353,9 @@ def template_servers(template: dict, blocked: set[str], page=frozenset()) -> str
     return "\n".join([*lines, *(f"server=/{name}/" for name in sorted((inside | set(CANARIES)) - names - strict))]) + "\n"
 
 
-def page_answer(question: bytes) -> bytes | None:
-    """The DNS answer that leads to the page: its address for an A lookup, and nothing for the others."""
-    at = 12
-    if len(question) < 17 or struct.unpack_from("!H", question, 4)[0] != 1 or question[2] & 0xF8:
-        return None
-    while at < len(question) and question[at]:
-        at += question[at] + 1
-    end = at + 5
-    if end > len(question):
-        return None
-    found = struct.unpack_from("!HH", question, at + 1) == (1, 1)
-    answer = struct.pack("!HHHIH", 0xC00C, 1, 1, 10, 4) + socket.inet_aton(PAGE_ADDRESS) if found else b""
-    return question[:2] + bytes([0x84 | question[2] & 1, 0x80]) + struct.pack("!HHHH", 1, int(found), 0, 0) + question[12:end] + answer
-
-
-def _answer_for_page(s: socket.socket) -> None:
-    while True:
-        with contextlib.suppress(OSError):
-            question, client = s.recvfrom(2048)
-            answer = page_answer(question)
-            if answer:
-                s.sendto(answer, client)
-
-
-def _command(networks, port: int, *more: str, server: str = "--server=127.0.0.1") -> list[str]:
-    return ["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--pid-file=", f"--port={port}", "--bind-dynamic", "--except-interface=lo",
-            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", server, "--cache-size=5000", *more,
+def _command(networks, port: int, file="/dev/null", server: str = "--server=127.0.0.1") -> list[str]:
+    return ["dnsmasq", "--keep-in-foreground", f"--conf-file={file}", "--pid-file=", f"--port={port}", "--bind-dynamic", "--except-interface=lo",
+            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", server, "--cache-size=5000",
             f"--user={pwd.getpwuid(os.getuid()).pw_name}",  # started without root, there is nothing to switch
             "--log-queries=extra", "--log-facility=-"]
 
@@ -436,24 +412,21 @@ def serve(settings: str, state: str, run: str) -> int:
     safe = list(dict.fromkeys([*wanted["safe"], *(name for each in templates for name in each["safe"])]))
     if safe:
         safesearch.Safe(safe).serve()
-    if wanted["page"] or wanted["template_page"]:
-        host, _, port = PAGE_DNS.partition("#")
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind((host, int(port)))
-        threading.Thread(target=_answer_for_page, args=(s,), daemon=True).start()
     filtering = bool(filters or of_template)
     if filtering:
         write_names()
         # In the template that allows only some sites, no other name has a server to ask.
-        commands += [_command(wanted["template_networks"], port, f"--servers-file={file}", **({"server": "--address=/#/" + PAGE_ADDRESS * wanted["template_page"]} if each["only"] else {})) for port, file, each in of_template]
-        commands += [_command(wanted["networks"], port, f"--servers-file={file}") for port, file, _ in filters]
+        commands += [_command(wanted["template_networks"], port, file, **({"server": "--address=/#/" + PAGE_ADDRESS * wanted["template_page"]} if each["only"] else {})) for port, file, each in of_template]
+        commands += [_command(wanted["networks"], port, file) for port, file, _ in filters]
     if wanted["watch"] or wanted["listen"]:
         commands.append(_command(wanted["listen"] or wanted["watch"], WATCH_PORT))
     sites = Sites(Path(run) / "sites.json", wanted["sites"])
     running = [subprocess.Popen(command, stderr=subprocess.PIPE, text=True, errors="replace") for command in commands]
-    started = threading.Semaphore(0)
+    started, stopping, renew = threading.Semaphore(0), False, set()
 
     def stop(*_) -> None:
+        nonlocal stopping  # no lock here, because this can interrupt itself
+        stopping = True
         for dnsmasq in running:
             dnsmasq.terminate()
 
@@ -464,8 +437,9 @@ def serve(settings: str, state: str, run: str) -> int:
             try:
                 if lists.update():
                     write_names()
-                    for dnsmasq in running[:len(of_template) + len(filters)]:
-                        dnsmasq.send_signal(signal.SIGHUP)  # reads the names again, without a gap
+                    for number in range(len(of_template) + len(filters)):  # it reads the names only when it starts
+                        renew.add(number)
+                        running[number].terminate()
             except Exception:
                 log.exception("updating the lists failed")
             time.sleep(60)
@@ -475,14 +449,22 @@ def serve(settings: str, state: str, run: str) -> int:
             write_file(status, json.dumps({**counter.show(), "lists": lists.show(), "size": size, "allowed": allowed}), 0o640)
             time.sleep(SHOW_SECONDS)
 
-    def read(dnsmasq, use) -> None:
-        for line in dnsmasq.stderr:
-            if ": started, version" in line:
-                started.release()
-            elif "FAILED" in line or "failed" in line:
-                log.error("%s", line.strip())
-            for each in use:
-                each(line)
+    def read(number: int, use) -> None:
+        while True:
+            for line in running[number].stderr:
+                if ": started, version" in line:
+                    started.release()
+                elif "FAILED" in line or "failed" in line:
+                    log.error("%s", line.strip())
+                for each in use:
+                    each(line)
+            if number not in renew or stopping:
+                break
+            renew.discard(number)
+            running[number].wait()
+            running[number] = subprocess.Popen(commands[number], stderr=subprocess.PIPE, text=True, errors="replace")
+            if stopping:  # it was not there yet when the others were stopped
+                running[number].terminate()
         started.release()
         stop()  # one without the other is of no use
 
@@ -495,13 +477,13 @@ def serve(settings: str, state: str, run: str) -> int:
             time.sleep(0.5)
 
     readers = []
-    for number, dnsmasq in enumerate(running):
+    for number in range(len(running)):
         use = [functools.partial(counter.line, tell=functools.partial(tell, reason=reasons[of_template[number][0]]))] if number < len(of_template) else [counter.line] if number < len(of_template) + len(filters) else []
         if wanted["watch"]:
             use.append(Names(wanted["watch_addresses"]).line)
         if wanted["sites"]:
             use.append(Names(["0.0.0.0/0"], sites.add).line)
-        readers.append(threading.Thread(target=read, args=(dnsmasq, use)))
+        readers.append(threading.Thread(target=read, args=(number, use)))
         readers[-1].start()
     for _ in running:
         started.acquire()

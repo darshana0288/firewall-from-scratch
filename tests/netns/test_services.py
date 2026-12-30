@@ -233,6 +233,53 @@ class FilterTest(ServiceTest):
         self.load(address_groups=kids, dns_filter={**chosen, "allow_for": [], "skip": ["kids"]})
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "ads.example.com", LAN), "203.0.113.6")
 
+    def test_large_lists_with_the_page(self):
+        """300,000 names that lead to the page. Then the lists change while the filter runs, and in the end it stops at once."""
+        if type(self) is not FilterTest:
+            self.skipTest("once is enough")
+
+        def back():
+            type(self).process.terminate()
+            type(self).process.wait()
+            (self.folder / "state" / "adult.txt").unlink()
+            self.serve(self.settings, self.folder, ":5300 ")
+        self.addCleanup(back)
+        chosen = {**self.FILTER, "lists": ["ads", "adult"]}
+        run_folder, names = self.folder / "large", self.folder / "state" / "adult.txt"
+        run_folder.mkdir()
+        names.write_text("".join(f"a{number}.site{number % 977}.example.net\n" for number in range(300_000)))
+        config = lab(**SERVICES, dns_filter=chosen, block_page={"contact": ""})
+        (run_folder / "filter.json").write_text(filter.render(parse(config))[filter.FILTER_FILE])
+        self.process.terminate()
+        self.process.wait()
+        code = f"""import sys, time
+from fwcore import filter
+def update(self, done=[]):
+    if done: return False
+    done.append(1); time.sleep(4)
+    with open({str(names)!r}, "a") as file: file.write("new.example.com\\n")
+    return True
+filter.Lists.update = update
+sys.exit(filter.serve({str(run_folder / "filter.json")!r}, {str(self.folder / "state")!r}, {str(run_folder)!r}))"""
+        type(self).process = process = subprocess.Popen(inside("fw", sys.executable, "-c", code))
+        self.addClassCleanup(process.wait)
+        self.addClassCleanup(process.terminate)
+        self.load(dns_filter=chosen, block_page={"contact": ""})
+
+        def wait(name, answer, seconds):
+            end = time.monotonic() + seconds
+            while (found := self.ask("lan", "dns", "10.1.0.1", name, LAN)) != answer:
+                self.assertLess(time.monotonic(), end, (name, found))
+                time.sleep(0.1)
+        wait("www.a7.site7.example.net", "192.0.2.1", 15)
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "new.example.com", LAN), "203.0.113.6")
+        wait("new.example.com", "192.0.2.1", 20)
+        wait("www.example.com", "203.0.113.6", 1)
+        start = time.monotonic()
+        process.terminate()
+        process.wait(10)
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_encrypted_dns_is_refused(self):
         self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])
         for host, port in ((WAN, 853), ("8.8.8.8", 443)):
