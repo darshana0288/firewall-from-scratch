@@ -56,6 +56,18 @@ The same evening Darshana applied and kept VLAN 20 on the LAN port from the web 
 client in that VLAN. It got 192.168.60.194 from the firewall, and the log showed its connections to the internet
 leaving under the rule for the LAN zone.
 
+## VPN
+
+2026-12-29, 21:00 New York time, on the lab VM: all 125 tests pass, among them a real WireGuard connection between
+network namespaces. The first run had one failure: the test gave a WireGuard client 8 seconds to notice that its old
+connection was gone, and WireGuard takes 15.
+
+The same evening Darshana set up the VPN from the web page and connected the laptop that hosts the lab with the
+WireGuard app for Windows. The firewall listed it as connected, DNS answers came through the VPN, and the log showed its
+pings to the Windows client allowed under the rule from VPN to LAN. The client did not answer them, most likely because
+Windows blocks ping by default, so a reply from a LAN device to a real VPN device is still open. The automated test
+covers it with a web server.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
@@ -66,6 +78,12 @@ leaving under the rule for the LAN zone.
    separate the network, not files. The services kept running, and the file was written again from the confirmed
    version. Fixed: the tests use folders of their own, and `vm-test.sh` compares the live files and services before and
    after.
+
+4. The settings file for a VPN device also sent traffic for the admin network into the VPN. A laptop on that network
+   would have lost the web page. Found before the first real device; fixed: that network is only included if a rule
+   lets VPN devices in.
+5. The internet address of the lab VM changed while the VPN was being applied, because Ubuntu renewed it and Hyper-V
+   hands out a new one each time. The laptop then could not connect. The VPN page now says when that has happened.
 
 ## Known limits
 
