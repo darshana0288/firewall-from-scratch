@@ -13,12 +13,21 @@ forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
 state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
 page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
 version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
-running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns fwcore-filter; }
-filtering() { # the lists arrived, and the web app can read what the filter counted
+running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns fwcore-filter fwcore-monitor; }
+measuring() { # after a minute there is a first row; user fwcore has the group from the unit file only
+    for _ in $(seq 90); do
+        PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=fwcore --regid=fwcore --groups=fwcore-filter python3 -c '
+from fwcore.monitor import Reader
+assert Reader().live() and Reader().series("hour")["rows"]' 2>/dev/null && return
+        sleep 1
+    done
+    return 1
+}
+filtering() { # the lists arrived, or the filter says why not (this machine may reach the internet through a proxy only); the web app can read both
     for _ in $(seq 60); do
         PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c '
 from fwcore.helper import ask
-found = ask("dns_filter"); print(found); assert found["size"] > 100000' && return
+found = ask("dns_filter"); print(found); assert found["size"] > 100000 or found["lists"]["ads"]["problem"]' && return
         sleep 2
     done; return 1
 }
@@ -61,6 +70,7 @@ EOF
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
+    check "the web app can read the measurements" measuring
     check "the VPN, the address and the route are there" network
     rules > rules.txt
     next 2 ;;
