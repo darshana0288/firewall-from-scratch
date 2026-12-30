@@ -2,6 +2,7 @@
 import socket
 import struct
 import sys
+import time
 
 DEVICE = "eth0"
 
@@ -14,19 +15,28 @@ def dhcp(mac, name=""):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, DEVICE.encode())
         s.bind(("", 68))
-        s.settimeout(5)
 
         def ask(kind, *options):
             named = [(12, name.encode())] if name else []
             text = b"".join(bytes([code, len(value)]) + value for code, value in [(53, bytes([kind])), (55, bytes([1, 3, 6, 15])), *named, *options])
             packet = struct.pack("!4B4sHH16s16s192s4s", 1, 1, 6, 0, b"test", 0, 0x8000, bytes(16), raw, bytes(192), b"\x63\x82\x53\x63")
-            s.sendto(packet + text + b"\xff", ("255.255.255.255", 67))
-            reply = s.recv(2048)
-            found, at = {}, 240
-            while reply[at] != 255:
-                found[reply[at]] = reply[at + 2:at + 2 + reply[at + 1]]
-                at += 2 + reply[at + 1]
-            return reply[16:20], found
+            # Like every device, ask again if no answer comes. The first one takes 3 seconds: dnsmasq checks that the address is free.
+            for wait in (5, 5):
+                s.sendto(packet + text + b"\xff", ("255.255.255.255", 67))
+                end = time.monotonic() + wait
+                while (left := end - time.monotonic()) > 0:
+                    s.settimeout(left)
+                    try:
+                        reply = s.recv(2048)
+                    except TimeoutError:
+                        break
+                    found, at = {}, 240
+                    while reply[at] != 255:
+                        found[reply[at]] = reply[at + 2:at + 2 + reply[at + 1]]
+                        at += 2 + reply[at + 1]
+                    if found[53] != b"\x02" or kind == 1:  # not a late offer
+                        return reply[16:20], found
+            raise TimeoutError
 
         try:
             address, offer = ask(1)

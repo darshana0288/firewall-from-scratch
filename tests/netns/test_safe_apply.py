@@ -46,6 +46,11 @@ class SafeApplyTest(NetLab):
         self.folder.chmod(0o755)
         # The web app runs as nobody, who may not be able to read the checkout.
         shutil.copytree(Path(fwcore.__file__).parent, self.folder / "lib" / "fwcore")
+        # The network namespace does not separate files or services, so this copy must not reach the real ones.
+        own = self.folder / "etc"
+        own.mkdir()
+        with open(self.folder / "lib" / "fwcore" / "kernel.py", "a", encoding="utf-8") as file:
+            file.write(f"\n\nNETWORK_FILES = DNS_FILES = Path({str(own)!r})\n\n\ndef _tell(what, *command):\n    raise KernelError('not in a test')\n")
         self.environment = {**os.environ, "PYTHONPATH": str(self.folder / "lib"), "PYTHONDONTWRITEBYTECODE": "1"}
         self.socket = self.folder / "helper.sock"
         web_state = self.folder / "web"

@@ -38,6 +38,7 @@ class NetworkdTest(unittest.TestCase):
             raise unittest.SkipTest("runs only through test_addresses.py")
         run("mount", "-t", "tmpfs", "lab", "/run")
         run("mount", "-t", "tmpfs", "lab", "/etc/systemd/network")
+        kernel.DNS_FILES = Path("/etc/systemd/network/dns")  # never the real ones of this machine
         run("mount", "-t", "sysfs", "lab", "/sys")
         # networkd waits until udev has seen a new port. This one has no rules, so it only takes notes.
         run("mount", "-t", "tmpfs", "lab", "/usr/lib/udev/rules.d")
@@ -78,7 +79,7 @@ class NetworkdTest(unittest.TestCase):
         self.audit = Audit(Path(folder.name) / "audit.log")
         self.store = Store(folder.name)
         self.engine = self.restarted()
-        for file in kernel.NETWORK_FILES.iterdir():
+        for file in kernel.NETWORK_FILES.glob("*.*"):
             file.unlink()
         subprocess.run(["networkctl", "reload"], capture_output=True)
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})

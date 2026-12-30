@@ -51,6 +51,10 @@ addresses, got 192.168.50.194 from the firewall and appeared in the list of devi
    Fixed: the page now keeps the countdown and explains what happens. Checked in a browser test that cuts the
    connection right after a change.
 2. Announcements that devices send to everyone filled the log. Fixed: they are blocked without being listed.
+3. On 2026-12-30 the test suite itself deleted the live DHCP and DNS settings file of the lab VM: network namespaces
+   separate the network, not files. The services kept running, and the file was written again from the confirmed
+   version. Fixed: the tests use folders of their own, and `vm-test.sh` compares the live files and services before and
+   after.
 
 ## Known limits
 
