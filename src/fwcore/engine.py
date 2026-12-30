@@ -131,6 +131,7 @@ class Engine:
                     if any(rule.name in changed and (rule.action == "allow") != (rule.name in on) for rule in config.rules):
                         self._kernel.end_connections()
                     words = [f"{name} is {'on' if name in on else 'off'}" for name in sorted(changed)]
+                    log.info("schedule: %s", ", ".join(words))
                     self._note("schedule", {"user": "firewall", "source": "local"}, ", ".join(words))
             return 60 - self._wall() % 60
 
