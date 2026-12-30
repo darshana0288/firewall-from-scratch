@@ -962,7 +962,7 @@ def parse(data) -> Config:
     isolated = list(top["isolated"]) if isinstance(top["isolated"], list) else top["isolated"]
     for name, item, label in _named(top["isolated_devices"], "isolated_devices"):
         item = _fields(item, label, ("name", "address"), {})
-        _device(item["address"], label)
+        _members([item["address"]], addresses, label)
         isolated.append(item["address"])
     isolated, isolated_macs = _devices(isolated, addresses, "isolated")
     guests = []

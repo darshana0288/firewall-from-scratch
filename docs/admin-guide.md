@@ -69,7 +69,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
 - **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
-- **Isolate a device** (Templates, or the Log): cuts one device off at once, also its open connections. It can still reach devices on its own network.
+- **Isolate a device** (Templates, or the Log): cuts one device or one group off at once, also its open connections. It can still reach devices on its own network.
 - **Friction Mode** (Templates): makes the connection of one device drop again and again, also only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
@@ -98,6 +98,13 @@ and who touched a decoy. The page shows them; the firewall sends no email or pho
 A **decoy** is an address in your network where nothing is. No honest device has a reason to connect to it, so whoever does is looking around, for example a
 computer with malware. Choose a free address that is not in the DHCP range, for example 192.168.60.250.
 
+## Groups of devices
+
+On **Objects**, a group puts devices together, for example kids or cameras. Choose the members from the list of devices on your network, or type an
+address, a network or a range. You can also open a device on **Devices** and choose **Add to a group**. A group works in rules, for isolating, for
+allowed sites and for devices without the ad filter. A hardware (MAC) address in a group works for the source of a rule, not for the destination.
+Friction Mode and fixed addresses are for single devices.
+
 ## Countries
 
 On **Countries** you can block all traffic from or to countries that you choose, and show the country next to each address in the log.
@@ -108,7 +115,16 @@ and an attacker can use a server in another one, so this keeps out noise, not a 
 
 1. The network needs DNS from the firewall. That is on if it has DHCP on the page **DHCP and DNS**.
 2. On **Ad blocking**, turn on the network and apply. Every device in it is covered at once, with nothing to install.
-3. If a site or app breaks, look under **Last blocked** and choose **Allow** next to the name it needed.
+3. If a site or app breaks, look under **Last blocked** and choose **Allow** next to the name it needed. You then choose who may open it: only
+   some devices or groups, or every device.
+
+**Allowed sites** lists every exception: the site, for whom it is, and what blocks it without the exception. **Change** opens the choice again,
+and **Block again** ends the exception. A device can need a few minutes and a new browser window to notice. An exception opens that one name and
+everything under it, for example www.tiktok.com. The other names that the app uses stay blocked.
+
+A device can be chosen by its IP address or by its hardware (MAC) address. An IP address from DHCP can go to another device later, so give the device
+a fixed address, or use the hardware address. Phones can invent a new hardware address for each network; the owner can turn that off for yours.
+There can be 10 different mixes of allowed sites, because each one is a filter of its own in memory. Devices in one group share one.
 
 **Block apps** on the same page stops an app, such as YouTube or TikTok, for the same networks. An app that is open can go on for a few minutes.
 
@@ -182,7 +198,7 @@ You cannot change your own role or delete yourself, so one admin always remains.
 | "Too many failed logins" | Wait 15 minutes, or on the console: `sudo fwctl unlock`. |
 | Lost phone or password | Another admin makes a **New login link** for you. If there is none, on the console: `sudo fwctl setup-code`. It makes a new admin, or replaces your login if you enter your own name. |
 | A device has no internet | Look in the **Log** for its address. "No rule allows it" means step 4 is missing. If nothing is listed, check its address and gateway. |
-| One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. |
+| One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. To undo it, choose **Block again** under **Allowed sites**. |
 | A site abroad does not open | Look in the **Log** for a blocked country, and take that country off the page **Countries**. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 

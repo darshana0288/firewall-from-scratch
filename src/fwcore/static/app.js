@@ -174,7 +174,6 @@ function takesAccessAway() {
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
-const allAddresses = () => [...draft.addresses, ...draft.address_groups].map((a) => a.name);
 
 function numberOr(text) {
   const value = text.trim();
@@ -189,7 +188,9 @@ function usedBy(kind, name) {
   if (kind === "addresses" || kind === "address_groups") {
     draft.rules.forEach((r) => [...(r.source || []), ...(r.destination || [])].includes(name) && places.push(`rule ${r.name}`));
     draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
-    if (draft.isolated.includes(name)) places.push("isolated devices");
+    if (draft.isolated.includes(name) || draft.isolated_devices.some((d) => d.address === name)) places.push("isolated devices");
+    dnsFilter().allow_for.forEach((e) => e.devices.includes(name) && places.push(`allowed site ${e.site}`));
+    if (dnsFilter().skip.includes(name)) places.push("devices without the ad filter");
   }
   if (kind === "vlans" && draft.network_services[vlanPort(draft.vlans.find((v) => v.name === name))]) places.push("DHCP and DNS");
   return places;
@@ -218,6 +219,8 @@ function rename(kind, from, to) {
   if (kind !== "services") {
     draft.address_groups.forEach((group) => { group.members = swap(group.members); });
     draft.isolated = swap(draft.isolated);
+    draft.isolated_devices.forEach((d) => { [d.address] = swap([d.address]); });
+    if (draft.dns_filter) draft.dns_filter = { ...draft.dns_filter, skip: swap(draft.dns_filter.skip), allow_for: dnsFilter().allow_for.map((e) => ({ ...e, devices: swap(e.devices) })) };
   }
 }
 
@@ -228,8 +231,8 @@ const zone = (key, label, zones = ZONES) => ({ key, label, type: "select", optio
 const KINDS = {
   rules: {
     title: "rule", fields: [NAME, zone("src_zone", "From"), zone("dst_zone", "To"),
-      { key: "source", label: "Source devices", type: "multi", options: allAddresses, hint: "None ticked means any" },
-      { key: "destination", label: "Destination devices", type: "multi", options: allAddresses, hint: "None ticked means any" },
+      { key: "source", label: "Source devices", type: "devices", hint: "Devices and groups. Empty means any" },
+      { key: "destination", label: "Destination devices", type: "devices", macs: false, hint: "Empty means any" },
       { key: "services", label: "Services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means any" },
       { key: "action", label: "What to do", type: "select", options: () => Object.entries(ACTIONS) },
       { key: "schedule", label: "When", type: "schedule" },
@@ -241,7 +244,7 @@ const KINDS = {
       { key: "protocol", label: "Protocol", type: "select", options: () => [["tcp", "TCP"], ["udp", "UDP"]] },
       { key: "port", label: "Port on the internet side", type: "number" },
       zone("to_zone", "Send to zone", ["DMZ", "LAN"]),
-      { key: "to_address", label: "Send to address", hint: "For example 10.2.0.10" },
+      { key: "to_address", label: "Send to address", type: "device", names: false, hint: "For example 10.2.0.10" },
       { key: "to_port", label: "Port on that device", type: "number", optional: true, hint: "Leave empty to use the same port" },
       { key: "log", label: "Write matches to the log", type: "bool" }],
   },
@@ -250,10 +253,10 @@ const KINDS = {
       { key: "snat_to", label: "Fixed internet address", optional: true, hint: "Leave empty to use the firewall's own address" }],
   },
   isolated_devices: {
-    title: "isolated device", save: "Isolate", fields: [NAME, { key: "address", label: "IP address of the device", hint: "For example 10.1.0.50" }],
+    title: "isolated device", save: "Isolate", fields: [{ key: "address", label: "Device or group", type: "device", hint: "An IP address, a hardware (MAC) address or the name of a group" }, NAME],
   },
   friction: {
-    title: "device for Friction Mode", fields: [NAME, { key: "address", label: "IP address of the device", hint: "For example 192.168.60.194. Give it a fixed address on the page DHCP and DNS" },
+    title: "device for Friction Mode", fields: [NAME, { key: "address", label: "IP address of the device", type: "device", names: false, hint: "For example 192.168.60.194. Give it a fixed address on the page DHCP and DNS" },
       { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" },
       { key: "schedule", label: "When", type: "schedule" }],
   },
@@ -266,7 +269,7 @@ const KINDS = {
   },
   reservations: {
     title: "device", fields: [{ ...NAME, hint: "Letters, digits and -. The device also answers to this name with .lan at the end" },
-      { key: "mac", label: "Hardware (MAC) address", hint: "For example 00:15:5d:01:02:03" },
+      { key: "mac", label: "Hardware (MAC) address", type: "device", by: "mac", names: false, hint: "For example 00:15:5d:01:02:03" },
       { key: "address", label: "IP address it always gets", hint: "For example 192.168.50.20" }],
   },
   vlans: {
@@ -281,8 +284,8 @@ const KINDS = {
   vpn_devices: {
     title: "VPN device", fields: [NAME, { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there" }],
   },
-  addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
-  address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
+  addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", type: "device", names: false, hint: "10.1.0.5, 10.1.0.0/24, 10.1.0.5-10.1.0.20, or a hardware (MAC) address" }] },
+  address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "devices", groups: false, hint: "Tick devices in the list, or type an address, a network or a range" }] },
   services: {
     title: "service", fields: [NAME,
       { key: "protocol", label: "Protocol", type: "select", options: () => [["tcp", "TCP"], ["udp", "UDP"], ["icmp", "ICMP (ping)"]] },
@@ -316,6 +319,8 @@ function control(spec, value) {
       ? options.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || []).includes(name) }), name))
       : h("span", { className: "hint" }, "Nothing to choose yet. Add some on the Objects page")), spec.hint && h("span", { className: "hint" }, spec.hint));
   }
+  if (spec.type === "device") return h("label", { className: "field" }, spec.label, deviceBox(spec.key, value ?? "", spec.by, spec.names === false ? { groups: false, names: false } : { names: false }), spec.hint && h("span", { className: "hint" }, spec.hint));
+  if (spec.type === "devices") return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), devicePicker(spec.key, value || [], { macs: spec.macs !== false, groups: spec.groups !== false, label: spec.label }), spec.hint && h("span", { className: "hint" }, spec.hint));
   if (spec.type === "select") return field(spec.label, h("select", { name: spec.key }, spec.options().map(([key, text]) => h("option", { value: key, selected: key === value }, text))));
   return field(spec.label, input(spec.key, { value: Array.isArray(value) ? value.join(", ") : value ?? spec.initial ?? "" }), spec.hint);
 }
@@ -324,6 +329,7 @@ function read(spec, data) {
   if (spec.type === "schedule") return data.get("schedule") ? { days: data.getAll("schedule-days"), from: data.get("schedule-from"), to: data.get("schedule-to") } : undefined;
   if (spec.type === "bool") return data.has(spec.key);
   if (spec.type === "multi") return data.getAll(spec.key);
+  if (spec.type === "devices") return pickedDevices(data, spec.key);
   const text = data.get(spec.key).trim();
   if (spec.optional && !text) return undefined;
   if (spec.type === "ports") return ports(text);
@@ -365,7 +371,7 @@ function remove(kind, index) {
 function table(kind, columns, empty, ordered = false) {
   const items = draft[kind];
   if (!items.length) return h("p", { className: "soft" }, empty);
-  const move = (index, by) => { items.splice(index + by, 0, items.splice(index, 1)[0]); save(); };
+  const move = (index, by) => { draft[kind].splice(index + by, 0, draft[kind].splice(index, 1)[0]); save(); };
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, columns.map(([title]) => h("th", {}, title)), h("th", {}))),
     h("tbody", {}, items.map((item, index) => h("tr", { className: item.enabled === false ? "off" : "", "data-at": `${kind}:${item.name}` },
@@ -491,7 +497,7 @@ const LISTS = {
   threats: ["Dangerous sites", "Malware, phishing and scams"], adult: ["Adult sites"], gambling: ["Gambling"], social: ["Social networks", "Facebook, Instagram, TikTok and others stop working"],
 };
 const BLOCKABLE = ["YouTube", "Netflix", "Disney+", "Prime Video", "Twitch", "Spotify", "Facebook", "Instagram", "WhatsApp", "TikTok", "Snapchat", "X", "Reddit", "Discord", "Telegram", "Steam", "Xbox", "PlayStation", "ChatGPT"];
-const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], ...config.dns_filter });
+const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], allow_for: [], ...config.dns_filter });
 const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
 const toggled = (list, item, on) => on ? [...list, item] : list.filter((other) => other !== item);
 
@@ -507,6 +513,10 @@ function listField(key, label, hint) {
   const problem = h("p", { className: "error", role: "alert" });
   return h("div", {}, field(label, input(key, { value: dnsFilter()[key].join(", "), onchange: async (e) => {
     const changes = { [key]: e.target.value.split(/[\s,]+/).filter(Boolean) };
+    if (key === "block") {  // blocking a site now ends its exception for every device
+      const typed = changes.block.filter((name) => !dnsFilter().block.includes(name));
+      changes.allow = dnsFilter().allow.filter((name) => !typed.includes(name));
+    }
     try {
       await call("/api/preview", { config: { ...draft, dns_filter: { ...dnsFilter(), ...changes } } });
       setFilter(changes);
@@ -646,11 +656,11 @@ const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device
 
 // Why something was blocked, and the page and place where that is set. "why" comes from the firewall log or from the DNS filter.
 function reasonOf(why, device) {
-  const [kind, name] = why.split(/:(.*)/), isolated = draft.isolated_devices.find((d) => d.address === device);
+  const [kind, name] = why.split(/:(.*)/), isolated = draft.isolated_devices.find((d) => covers(d.address, device));
   if (kind === "rule") return [`Rule ${name}`, draft.rules.some((r) => r.name === name) && "Rules", `rules:${name}`];
   if (kind === "app") return [`Blocked app ${name}`, "Ad blocking", `app:${name}`];
   if (kind === "list") return [`List “${LISTS[name] ? LISTS[name][0] : "Ways around the filter"}”`, "Ad blocking", LISTS[name] ? `list:${name}` : "What to block"];
-  const [page, at] = { own: ["Ad blocking", "Exceptions"], default: ["Rules"], country: ["Countries", "Blocked countries"], dns: ["Ad blocking", "What to block"], decoy: ["Alerts", "Decoy addresses"],
+  const [page, at] = { own: ["Ad blocking", "Always blocked"], default: ["Rules"], country: ["Countries", "Blocked countries"], dns: ["Ad blocking", "What to block"], decoy: ["Alerts", "Decoy addresses"],
     guest: ["Templates", "Guest: internet only"], isolated: ["Templates", isolated ? `isolated_devices:${isolated.name}` : "Isolate a device"] }[kind] || [];
   return [kind === "own" ? "Always blocked site" : REASONS[`*${kind}`] || why, page, at];
 }
@@ -667,7 +677,7 @@ const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action =
 
 function trafficTable(entries, empty, full = false) {
   if (!entries.length) return h("p", { className: "soft" }, empty);
-  const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT", "VPN"].includes(zoneOf(t.in)) && !draft.isolated_devices.some((d) => d.address === t.source);
+  const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT", "VPN"].includes(zoneOf(t.in)) && !blockedDevice(t.source);
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, [...TRAFFIC_COLUMNS, ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
     h("tbody", {}, entries.map((t) => h("tr", {}, trafficLine(t).map((text, column) => h("td", {}, column === 1 ? h("span", { className: t.action }, text) : column === 5 ? reasonLink(ruleOf(t), t.source) : text)),
@@ -768,8 +778,8 @@ const PAGES = {
     h("div", { className: "head" }, h("h1", {}, "Rules"), button("Add rule", () => edit("rules"), "main")),
     h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides, so a new rule that blocks goes on top. Traffic that matches no rule is blocked."),
       table("rules", [
-        ["Name", (r) => r.name], ["Direction", (r) => `${r.src_zone} to ${r.dst_zone}`], ["Source", (r) => words(r.source, "Any")],
-        ["Destination", (r) => words(r.destination, "Any")], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
+        ["Name", (r) => r.name], ["Direction", (r) => `${r.src_zone} to ${r.dst_zone}`], ["Source", (r) => shownDevices(r.source)],
+        ["Destination", (r) => shownDevices(r.destination)], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
         ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
       ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
   ],
@@ -783,9 +793,10 @@ const PAGES = {
   ],
   Objects: () => [
     h("h1", {}, "Objects"),
-    part("Addresses", "Give devices and networks a name, then use the name in rules.", button("Add address", () => edit("addresses"), "main"),
+    part("Groups", "Put devices together, for example kids or cameras. You can use a group in rules, to isolate its devices, to allow a site for them, and to leave them out of ad blocking.", button("Add group", () => edit("address_groups"), "main"),
+      table("address_groups", [["Name", (g) => g.name], ["Members", (g) => shownDevices(g.members, "None")]], "No groups yet.")),
+    part("Addresses", "Give a device or a network a name, then use the name in rules and groups.", button("Add address", () => edit("addresses")),
       table("addresses", [["Name", (a) => a.name], ["Address", (a) => a.value]], "No addresses yet.")),
-    part("Groups", null, button("Add group", () => edit("address_groups")), table("address_groups", [["Name", (g) => g.name], ["Members", (g) => words(g.members, "None")]], "No groups yet.")),
     part("Services", null, button("Add service", () => edit("services")), table("services", [["Name", (s) => s.name], ["Protocol", (s) => s.protocol.toUpperCase()], ["Ports", (s) => words(s.ports, "None")]], "No services yet. Add one such as web, TCP 80 and 443.")),
   ],
   "DHCP and DNS": () => {
@@ -832,13 +843,14 @@ const PAGES = {
       part("Block apps", "The app and its website stop working for the devices in the networks above. An app that is open can go on for a few minutes.", null,
         h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check", "data-at": `app:${name}` }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => setFilter({ apps: toggled(now.apps, name, e.target.checked) }) }), name))),
         !now.networks.length && now.apps.length > 0 && h("p", { className: "notice" }, "Turn on a network above, otherwise nothing is blocked.")),
-      part("Exceptions", null, null,
-        listField("allow", "Always allowed sites", "If a site or app breaks, allow it here, with everything under it. For example news.google.com"),
-        listField("block", "Always blocked sites", "For example tiktok.com"),
-        listField("skip", "Devices without the filter", "Their IP addresses, for example 192.168.60.194. Give them a fixed address on the page DHCP and DNS")),
+      part("Allowed sites", "Exceptions from the lists and apps above, for every device or only for some. After you apply, a device can need a few minutes and a new browser window to notice.", button("Allow a site", () => allowSite()), exceptionTable(),
+        changingAddresses(now.allow_for.flatMap((e) => e.devices))),
+      part("Always blocked", null, null,
+        listField("block", "Always blocked sites", "For example tiktok.com")),
+      part("Devices without the filter", "Nothing on this page counts for these devices and groups.", null, devicePicker("skip", now.skip, { label: "Devices without the filter", use: (skip) => setFilter({ skip }) }), changingAddresses(now.skip)),
       on && blocked && part("Last blocked", "If something stopped working on a device, look here for what it needed.", null, simpleTable(["Time", "Device", "Name", ""], blocked.recent.slice(0, 15).map((b) => [
         new Date(b.time * 1000).toLocaleTimeString(), deviceName(b.device), b.name,
-        now.allow.includes(b.name) ? "Allowed" : button("Allow", () => setFilter({ allow: [...now.allow, b.name], block: now.block.filter((n) => n !== b.name) }), "plain", { ariaLabel: `Allow ${b.name}` })]), "Nothing was blocked yet.")),
+        allowCell(b.name, b.device, "")]), "Nothing was blocked yet.")),
       on && blocked && blocked.names.length > 0 && part("Most blocked today", null, null, simpleTable(["Name", "Times"], blocked.names)),
       part("YouTube ads", "YouTube, Facebook and Instagram send their ads from the same servers as the videos and posts, so no firewall can block them by name. A blocker inside the browser can. This file installs uBlock Origin Lite, a free ad blocker, in Chrome and Edge on a Windows PC.", null,
         h("p", {}, "Open the downloaded file on the PC, agree to the change, and restart the browser. The browser then shows “Managed by your organization”, because the blocker came from a file. The second file removes it again. It does not work in the YouTube app on phones and TVs."),
@@ -879,7 +891,7 @@ const PAGES = {
     h("h1", {}, "Templates"),
     part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
       button("Isolate a device", () => edit("isolated_devices"), "main"),
-      table("isolated_devices", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No device is isolated.")),
+      table("isolated_devices", [["Name", (d) => d.name], ["Device or group", (d) => shownDevice(d.address)]], "No device is isolated.")),
     part("Friction Mode", "Makes the connection of a device drop again and again, at irregular moments, so that videos and games are no fun. Use it only for devices that you are responsible for. Traffic inside its own network does not pass the firewall and is not affected.",
       button("Add device", () => edit("friction")),
       table("friction", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Works, then stops", (d) => `about ${d.works} s, then ${d.stops} s`], ["When", (d) => shownSchedule(d.schedule)]], "No device is in Friction Mode.")),
@@ -959,9 +971,10 @@ const SECTIONS = {
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection",
 };
-const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
+const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
-const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
+const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : item;
+const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
 function labelOf(section, key) {
   const spec = KINDS[section] && KINDS[section].fields.find((f) => f.key === key);
@@ -1012,7 +1025,7 @@ const MOST_ROWS = 300;
 function searchBar(name, path, shown, titles, line, ...more) {
   const problem = h("p", { className: "error", role: "alert" });
   return [h("div", { className: "filters reading" },
-    field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter[name], placeholder: "Address, name, port…", oninput: (e) => { filter[name] = e.target.value; render(); } })), more,
+    field("Search", name === "Log" ? deviceSearch(name, "Address, name, port…") : input("search", { type: "search", ariaLabel: "Search", value: filter[name], placeholder: "User, event, version…", oninput: (e) => { filter[name] = e.target.value; render(); } })), more,
     h("div", { className: "tools" },
       everything[name] ? button("Back to the latest", () => { everything[name] = null; refresh(); }) : button("Include older entries", async (e) => {
         e.target.disabled = true;
@@ -1184,18 +1197,55 @@ function mark(move = false) {
   if (move) found.scrollIntoView({ block: "center" });
 }
 
-function go(name) { page = name; lookAt = null; everything = { Log: null, History: null }; refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name, back = false) {
+  page = name;
+  lookAt = null;
+  everything = { Log: null, History: null };
+  // So that the back button of the browser works, and a reload stays on the page.
+  if (!back) history.pushState({ page, oneDevice, activityDevice }, "", `/#page=${encodeURIComponent(page)}`);
+  refresh().catch(() => {});
+  render();
+  scrollTo(0, 0);
+}
+
+addEventListener("popstate", (e) => {
+  if (!e.state || !e.state.page || !(session && session.user && live && draft)) return;
+  ({ oneDevice, activityDevice } = e.state);
+  go(e.state.page, true);
+});
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const toTop = h("button", { type: "button", className: "top", ariaLabel: "Back to top", hidden: true, onclick: () => scrollTo({ top: 0, behavior: calm.matches ? "auto" : "smooth" }) }, "Back to top");
+document.body.append(toTop);
+addEventListener("scroll", () => { toTop.hidden = scrollY < 600; }, { passive: true });
+
+function toast(text) {
+  const box = h("div", { className: "toast", role: "status" }, text);
+  document.body.append(box);
+  setTimeout(() => box.remove(), 4000);
+}
+
+let shownView = [];  // what the page shows: its name, the device, and the draft behind the buttons
 
 function render() {
   const typing = document.activeElement, focused = typing && typing.getAttribute("aria-label"), caret = typing && typing.type === "search" ? typing.selectionStart : null;
   if (!pages().includes(page)) page = "Dashboard";
   const main = h("main", {}, bar(), ...PAGES[page]().filter(Boolean));
-  app.replaceChildren(h("div", { className: "frame" },
+  const frame = h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
       button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain")),
     h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name))),
-    canChange() ? main : readOnly(main)));
+    canChange() ? main : readOnly(main));
+  app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));
+  const old = app.firstElementChild, view = [page, oneDevice, activityDevice, draft];
+  if (old && old.className === "frame" && view.every((part, n) => part === shownView[n])) patch(old, frame);
+  else {
+    app.replaceChildren(frame);
+    if (view.slice(0, 3).some((part, n) => part !== shownView[n]) && !calm.matches) main.animate([{ opacity: 0, translate: "0 6px" }, {}], { duration: 160, easing: "ease-out" });
+  }
+  shownView = view;
   mark();
+  if (typing && typing.isConnected && document.activeElement === typing) return;
   const again = focused && [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused);
   if (again) again.focus();
   if (again && caret !== null) again.setSelectionRange(caret, caret);
@@ -1214,8 +1264,9 @@ async function refresh(background = false) {
     refused = kept ? await call("/api/blocked", { hours: TIMES[refusedRange][1] }, background).catch(() => refused) : null;
     if (active().block_page && active().block_page.https) certificate = await call("/api/block-certificate", undefined, background).catch(() => certificate);
   }
+  if (canChange()) network = await call("/api/devices", undefined, background).catch(() => network);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
-  if (page === "DHCP and DNS" || page === "Ad blocking") leases = await call("/api/leases", undefined, background).catch(() => leases);
+  if (["DHCP and DNS", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
@@ -1223,6 +1274,7 @@ async function refresh(background = false) {
   if (pendingSeen && !live.pending) {
     const mine = stored.get("confirm");
     if (mine && mine.keeps && live.confirmed !== mine.version) dialog("The change did not work", (close) => [h("p", {}, "The firewall could not start with it, so the old settings are back. The History page says why."), h("div", { className: "actions" }, button("Close", close, "main"))]);
+    else if (mine && live.confirmed === mine.version) toast(`Done. Version ${mine.version} is in use.`);
     stored.set("confirm", null);
     renew = true;
   }
@@ -1238,7 +1290,7 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name]), audit, traffic, leases, users, versions, vpn, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });
@@ -1260,6 +1312,7 @@ async function start() {
   const turn = ++starts, [kind, code] = location.hash.slice(1).split("=");
   live = draft = dash = activity = activityDevice = blocked = refused = null;
   if (kind === "confirm" && code) { session = null; return showConfirm(code); }
+  if (kind === "page") page = Object.keys(PAGES).find((name) => encodeURIComponent(name) === code) || page;
   if (kind === "setup" && code) { session = null; return showSetup(code); }
   try {
     const found = await call("/api/session");
@@ -1290,5 +1343,5 @@ setInterval(async () => {
   asking = false;
   if (session && session.user && live && draft && offline !== before) render();
 }, 3000);
-addEventListener("hashchange", start);
+addEventListener("hashchange", () => { if (!location.hash.startsWith("#page=")) start(); });
 start();

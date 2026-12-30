@@ -35,6 +35,7 @@ _STATIC = Path(__file__).parent / "static"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
@@ -309,6 +310,9 @@ class _Handler(BaseHTTPRequestHandler):
     def compare(self, data):
         self._json(200, self._ask("compare", old=data.get("old"), new=data.get("new")))
 
+    def devices(self, _):
+        self._json(200, self._ask("devices"))
+
     def leases(self, _):
         self._json(200, self._ask("leases"))
 
@@ -452,6 +456,7 @@ _ROUTES = {
     ("POST", "/api/logout"): (_Handler.logout, "Auditor"),
     ("GET", "/api/overview"): (_Handler.overview, "Auditor"),
     ("GET", "/api/audit"): (_Handler.audit, "Auditor"),
+    ("GET", "/api/devices"): (_Handler.devices, "Auditor"),
     ("GET", "/api/leases"): (_Handler.leases, "Auditor"),
     **{("GET", f"/api/dashboard/{name}"): (_Handler.dashboard, "Auditor") for name in RANGES},
     ("POST", "/api/speedtest"): (_Handler.speed_test, "Operator"),

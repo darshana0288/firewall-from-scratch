@@ -141,6 +141,12 @@ Port 853 and the well-known public DNS servers on port 443 are refused for these
 countries into one nftables set, and looks every 10 seconds if there is a newer list. Until the first download is done, nothing is blocked by country.
 A failed download keeps the previous list.
 
+## Allowed sites for some devices
+
+Devices with allowed sites of their own get a dnsmasq of their own, on port 5310 and up, with the same names except those. nftables sends their lookups
+there, by IP address or by hardware address, before the rule for everyone else. Devices with the same sites share one. If one device matches both by its
+IP address and by its hardware address, it gets the sites of both. Ten are allowed, because each holds all names in memory (about 28 MB for 300,000).
+
 ## Decoys
 
 A decoy is one more address on the firewall's own port. The rules answer its pings, log every other packet to it and drop it, before

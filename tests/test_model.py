@@ -264,7 +264,7 @@ class ModelTest(unittest.TestCase):
 
     def test_templates_are_checked(self):
         self.rejects(lab(isolated_devices=[{"name": "tv", "address": "fd00::1"}]), "IPv6 is not supported yet")
-        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "blocked-pc"}]), "not an IPv4 address|IPv4")
+        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "nobody"}]), "'nobody' does not exist")
         self.rejects(lab(guest_networks=[{"name": "g", "zone": "WAN", "address": "10.0.0.1"}]), "is not one of LAN, DMZ, MGMT")
 
     def test_unknown_reference_is_refused(self):

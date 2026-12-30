@@ -182,7 +182,7 @@ function firewallPart() {
 }
 
 const nameOf = (address) => {
-  const saved = [...draft.reservations, ...draft.vpn_devices].find((d) => d.address === address), found = knownDevices().find((d) => d.address === address);
+  const saved = [...draft.reservations, ...draft.vpn_devices].find((d) => d.address === address), found = [...knownDevices(), ...network].find((d) => d.address === address);
   return (saved && saved.name) || (found && (found.name || (found.maker && `${found.maker} device`))) || address;
 };
 const knownDevices = () => (page === "Activity" ? activity && activity.devices_known : page === "Blocked" ? refused && refused.devices_known : dash && dash.devices) || [];
@@ -241,9 +241,11 @@ const kindOf = (device) => (KINDS_OF_DEVICES.find(([, words]) => words.test(`${n
 const deviceLink = (d) => [button(nameOf(d.address), () => { oneDevice = d.address; go("Devices"); }, "plain reading"), nameOf(d.address) !== d.address && [h("br", {}), h("small", {}, d.address)]];
 const safeName = (address) => { const name = nameOf(address).replace(/[^A-Za-z0-9-]+/g, "-").slice(0, 28).replace(/^-+|-+$/g, ""); return /^[A-Za-z]/.test(name) ? name : `device-${address.replaceAll(".", "-")}`; };
 
-const blockedDevice = (address, config = draft) => config.isolated_devices.find((d) => d.address === address);
+const blockedDevice = (address, config = draft) => config.isolated_devices.find((d) => covers(d.address, address)) || config.isolated.some((ref) => covers(ref, address));
 function blockButton(address, kind = "plain danger") {
-  if (blockedDevice(address)) return button("Unblock", () => { draft.isolated_devices = draft.isolated_devices.filter((d) => d.address !== address); save(); }, kind.replace("danger", "").trim(), { ariaLabel: `Unblock ${nameOf(address)}` });
+  const wide = draft.isolated_devices.find((d) => !isOneDevice(d.address) && covers(d.address, address)) || draft.isolated.some((ref) => covers(ref, address));
+  if (wide) return button("Blocked as a group", () => goTo("Templates", "Isolate a device"), "plain", { ariaLabel: `${nameOf(address)}: open the blocked group` });
+  if (blockedDevice(address)) return button("Unblock", () => { draft.isolated_devices = draft.isolated_devices.filter((d) => !covers(d.address, address)); save(); }, kind.replace("danger", "").trim(), { ariaLabel: `Unblock ${nameOf(address)}` });
   const name = safeName(address), taken = draft.isolated_devices.some((d) => d.name.toLowerCase() === name.toLowerCase());
   return button("Block", () => { draft.isolated_devices.push({ name: taken ? `device-${address.replaceAll(".", "-")}` : name, address }); save(); }, kind, { ariaLabel: `Block ${nameOf(address)}` });
 }
@@ -265,7 +267,7 @@ function devicesPage() {
     h("h1", {}, "Devices"),
     h("section", {},
       h("div", { className: "filters reading" },
-        field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter.Devices, placeholder: "Name, address, maker…", oninput: (e) => { filter.Devices = e.target.value; render(); } })),
+        field("Search", deviceSearch("Devices", "Name, address, maker…")),
         field("Network", h("select", { ariaLabel: "Network", onchange: (e) => { filter.network = e.target.value; render(); } }, h("option", { value: "" }, "All networks"), networks.map((name) => h("option", { value: name, selected: name === filter.network }, networkName(name))))),
         field("Status", h("select", { ariaLabel: "Status", onchange: (e) => { filter.online = e.target.value; render(); } }, h("option", { value: "" }, "All"), h("option", { value: "online", selected: Boolean(filter.online) }, "Online")))),
       h("p", { className: "soft", role: "status" }, `${shown.length} of ${all.length} ${all.length === 1 ? "device" : "devices"}, ${all.filter((d) => d.online).length} online.`),
@@ -289,6 +291,7 @@ function oneDevicePage(d, figures, data, now) {
       canChange() && part("What you can do", "Nothing changes until you review and apply it.", null, h("div", { className: "deeds" },
         h("div", {}, blockButton(d.address, "danger"), h("p", { className: "soft" }, "Stops all its traffic through the firewall at once, also open connections. It still reaches devices in its own network.")),
         !fixed && d.mac && h("div", {}, button("Always give it this address", () => edit("reservations", null, { name: safeName(d.address), mac: d.mac, address: d.address })), h("p", { className: "soft" }, "Do this before you block it or make a rule for it, because its address can change otherwise.")),
+        h("div", {}, button("Add to a group", () => addToGroup(d.address)), h("p", { className: "soft" }, draft.address_groups.some((g) => covers(g.name, d.address)) ? `It is in ${draft.address_groups.filter((g) => covers(g.name, d.address)).map((g) => g.name).join(", ")}.` : "Then one rule or exception can count for several devices.")),
         !slow && h("div", {}, button("Friction Mode", () => edit("friction", null, { name: safeName(d.address), address: d.address })), h("p", { className: "soft" }, "Its connection stops for a few seconds, again and again.")),
         session.role === "Admin" && active().activity && h("div", {}, button("See its sites and apps", () => { activityDevice = d.address; activityRange = "day"; go("Activity"); }), h("p", { className: "soft" }, "Hour by hour, on the page Activity."))))),
   ];
@@ -399,7 +402,7 @@ function mostOf(rows, key) {
 function blockedPage() {
   const before = active().blocked, all = refused ? refused.rows : [], reasons = [...new Set(all.map((r) => reasonOf(r.why, r.device)[0]))].sort();
   if (filter.why && !reasons.includes(filter.why)) filter.why = "";
-  const shown = searched(all, "Blocked", blockedLine).filter((r) => !filter.why || reasonOf(r.why, r.device)[0] === filter.why), allowed = dnsFilter().allow;
+  const shown = searched(all, "Blocked", blockedLine).filter((r) => !filter.why || reasonOf(r.why, r.device)[0] === filter.why);
   const contact = draft.block_page ? draft.block_page.contact : "", problem = h("p", { className: "error", role: "alert" });
   const times = Object.entries(TIMES).filter(([, [, hours]]) => before && hours <= before.days * 24);
   return [
@@ -410,14 +413,14 @@ function blockedPage() {
         part("Devices", null, null, simpleTable(["Device", "Times"], mostOf(all, (r) => nameOf(r.device))))),
       part("What was blocked", "Choose a reason to open the setting behind it.", null,
         h("div", { className: "filters reading" },
-          field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter.Blocked, placeholder: "Site, device, reason…", oninput: (e) => { filter.Blocked = e.target.value; render(); } })),
+          field("Search", deviceSearch("Blocked", "Site, device, reason…")),
           field("Blocked by", h("select", { ariaLabel: "Blocked by", onchange: (e) => { filter.why = e.target.value; render(); } }, h("option", { value: "" }, "Everything"), reasons.map((text) => h("option", { value: text, selected: filter.why === text }, text)))),
           h("div", { className: "tools" }, button("Export", () => saveFile(new Blob([csv([BLOCKED_COLUMNS, ...shown.map(blockedLine)])], { type: "text/csv" }), `firewall-blocked-${new Date().toISOString().slice(0, 10)}.csv`), "", { disabled: !shown.length }))),
         h("p", { className: "soft", role: "status" }, `${shown.length === 1 ? "1 entry" : `${shown.length} entries`}${shown.length > MOST_ROWS ? `. The newest ${MOST_ROWS} are shown, the export has all` : ""}.`),
         simpleTable(["Time", "Device", "Site or address", "Service", "Blocked by", "Times", ""], shown.slice(0, MOST_ROWS).map((r) => {
           const [time, device, address, , service, , count] = blockedLine(r);
           return [time, device === address ? address : [device, h("br", {}), h("small", {}, address)], r.name && r.address ? [r.name, h("br", {}), h("small", {}, r.address)] : targetOf(r), service, reasonLink(r.why, r.device), count,
-            r.port === "DNS" && (allowed.includes(r.name) ? "Allowed" : button("Allow", () => setFilter({ allow: [...allowed, r.name], block: dnsFilter().block.filter((n) => n !== r.name) }), "plain", { ariaLabel: `Allow ${r.name}` }))];
+            r.port === "DNS" && allowCell(r.name, r.device, r.why)];
         }), all.length ? "Nothing matches this filter." : "Nothing was blocked in this period. New entries appear within about a minute.")),
     ]),
     part("Records", "Off until you turn it on. The firewall then notes what it blocked for the devices inside: when, which device, which site or address, and why. Only admins can see this.", null,

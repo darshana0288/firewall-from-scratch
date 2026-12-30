@@ -193,3 +193,35 @@ summary { cursor: pointer; }
 .totals dd { text-align: left; color: var(--ink); font-weight: 600; font-size: 1.07rem; }
 .deeds { display: grid; gap: 1rem; }
 .deeds p { margin-top: .35rem; }
+
+/* Lists to choose devices from */
+.field { display: grid; gap: .3rem; }
+.suggest { position: relative; }
+.suggest ul { position: absolute; z-index: 5; inset: calc(100% + 4px) 0 auto; min-width: min(20rem, 80vw); max-height: 17rem; overflow: auto; margin: 0; padding: .35rem; list-style: none; background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgb(33 35 39 / .14); }
+.suggest li { display: flex; align-items: center; gap: .65rem; padding: .4rem .6rem; border-radius: 4px; cursor: pointer; }
+.suggest li span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.suggest li small { color: var(--soft); }
+.suggest li:not(.kind):hover, .suggest .at { background: var(--act-bg); }
+.suggest .kind { padding: .5rem .6rem .2rem; color: var(--soft); font-size: .93rem; cursor: default; }
+.tick { flex: none; width: 1.1rem; height: 1.1rem; border: 1px solid #8b929a; border-radius: 3px; display: grid; place-content: center; }
+[aria-selected=true] > .tick { background: var(--act); border-color: var(--act); }
+[aria-selected=true] > .tick::after { content: ""; width: .3rem; height: .6rem; margin-top: -.15rem; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+dialog .suggest ul { position: static; margin-top: 4px; max-height: 14rem; box-shadow: none; }
+.picker { display: grid; gap: .5rem; max-width: 42rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chips:empty { display: none; }
+.chip { display: inline-flex; align-items: center; gap: .25rem; padding: .1rem .25rem .1rem .6rem; background: var(--act-bg); border-radius: 4px; overflow-wrap: anywhere; }
+.chip button { border: 0; background: none; padding: 0 .4rem; font-size: 1.15rem; line-height: 1.4; }
+.allowed { display: grid; justify-items: end; white-space: normal; }
+
+/* Movement that shows what changed */
+.top { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 3; box-shadow: 0 4px 14px rgb(33 35 39 / .14); }
+.toast { position: fixed; left: 50%; bottom: 1.5rem; z-index: 4; transform: translateX(-50%); max-width: calc(100vw - 2rem); padding: .65rem 1.1rem; color: #fff; background: var(--ink); border-radius: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  button, a.main, input, select, .suggest li, .tick { transition: background-color .12s, border-color .12s, color .12s, box-shadow .12s; }
+  .toast, .top:not([hidden]) { animation: fade .16s ease-out; }
+  dialog[open], .suggest ul:not([hidden]) { animation: show .14s ease-out; }
+  dialog[open]::backdrop { animation: fade .14s ease-out; }
+  @keyframes show { from { opacity: 0; translate: 0 6px; } }
+  @keyframes fade { from { opacity: 0; } }
+}
