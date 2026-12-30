@@ -9,10 +9,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, decoys: [], failover: null,
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null,
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, places = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -368,7 +368,7 @@ function table(kind, columns, empty, ordered = false) {
   const move = (index, by) => { items.splice(index + by, 0, items.splice(index, 1)[0]); save(); };
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, columns.map(([title]) => h("th", {}, title)), h("th", {}))),
-    h("tbody", {}, items.map((item, index) => h("tr", { className: item.enabled === false ? "off" : "" },
+    h("tbody", {}, items.map((item, index) => h("tr", { className: item.enabled === false ? "off" : "", "data-at": `${kind}:${item.name}` },
       columns.map(([, show]) => h("td", {}, show(item))),
       h("td", { className: "tools" },
         ordered && button("Up", () => move(index, -1), "plain", { disabled: index === 0, ariaLabel: `Move ${item.name} up` }),
@@ -622,7 +622,7 @@ function vpnData(device) {
   return found ? `${amount(found.sent)} down, ${amount(found.received)} up` : "";
 }
 
-const part = (title, note, add, ...content) => h("section", {}, h("div", { className: "head" }, h("h2", {}, title), add), note && h("p", { className: "soft" }, note), ...content);
+const part = (title, note, add, ...content) => h("section", { "data-at": title }, h("div", { className: "head" }, h("h2", {}, title), add), note && h("p", { className: "soft" }, note), ...content);
 
 /* ---------- pages ---------- */
 
@@ -642,10 +642,27 @@ function crossing(from, to) {
 }
 
 const countryCredit = () => h("p", { className: "soft" }, h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener" }, "IP Geolocation by DB-IP"), ", used under the license CC BY 4.0.");
-const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device", "*country": "Blocked country", "*decoy": "Decoy address" };
+const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device", "*country": "Blocked country", "*decoy": "Decoy address", "*guest": "Guest network", "*dns": "A way around the ad filter" };
+
+// Why something was blocked, and the page and place where that is set. "why" comes from the firewall log or from the DNS filter.
+function reasonOf(why, device) {
+  const [kind, name] = why.split(/:(.*)/), isolated = draft.isolated_devices.find((d) => d.address === device);
+  if (kind === "rule") return [`Rule ${name}`, draft.rules.some((r) => r.name === name) && "Rules", `rules:${name}`];
+  if (kind === "app") return [`Blocked app ${name}`, "Ad blocking", `app:${name}`];
+  if (kind === "list") return [`List “${LISTS[name] ? LISTS[name][0] : "Ways around the filter"}”`, "Ad blocking", LISTS[name] ? `list:${name}` : "What to block"];
+  const [page, at] = { own: ["Ad blocking", "Exceptions"], default: ["Rules"], country: ["Countries", "Blocked countries"], dns: ["Ad blocking", "What to block"], decoy: ["Alerts", "Decoy addresses"],
+    guest: ["Templates", "Guest: internet only"], isolated: ["Templates", isolated ? `isolated_devices:${isolated.name}` : "Isolate a device"] }[kind] || [];
+  return [kind === "own" ? "Always blocked site" : REASONS[`*${kind}`] || why, page, at];
+}
+
+function reasonLink(why, device) {
+  const [text, page, at] = reasonOf(why, device);
+  return page && pages().includes(page) ? button(text, () => goTo(page, at), "plain reading", { ariaLabel: `${text}: open where this is set` }) : text;
+}
+const ruleOf = (t) => t.rule.startsWith("*") ? t.rule.slice(1) : `rule:${t.rule}`;
 
 const place = (address, iface, country) => `${address}${country ? `, ${countryName(country)}` : ""}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
-const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action === "allow" ? "Allowed" : "Blocked", place(t.source, t.in, t.source_country), place(t.destination, t.out, t.destination_country),
+const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action === "allow" ? "Allowed" : "Blocked", place(t.source, t.in, t.source_country), t.page ? `${t.destination}${t.destination_country ? `, ${countryName(t.destination_country)}` : ""}` : place(t.destination, t.out, t.destination_country),
   t.protocol + (t.port ? ` ${t.port}` : ""), REASONS[t.rule] || `Rule ${t.rule}`];
 
 function trafficTable(entries, empty, full = false) {
@@ -653,7 +670,7 @@ function trafficTable(entries, empty, full = false) {
   const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT", "VPN"].includes(zoneOf(t.in)) && !draft.isolated_devices.some((d) => d.address === t.source);
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, [...TRAFFIC_COLUMNS, ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
-    h("tbody", {}, entries.map((t) => h("tr", {}, trafficLine(t).map((text, column) => h("td", {}, column === 1 ? h("span", { className: t.action }, text) : text)),
+    h("tbody", {}, entries.map((t) => h("tr", {}, trafficLine(t).map((text, column) => h("td", {}, column === 1 ? h("span", { className: t.action }, text) : column === 5 ? reasonLink(ruleOf(t), t.source) : text)),
       full && h("td", { className: "tools" }, canIsolate(t) && button("Isolate", () => edit("isolated_devices", null, { name: `device-${t.source.replaceAll(".", "-")}`, address: t.source }), "plain danger", { ariaLabel: `Isolate ${t.source}` })))))));
 }
 
@@ -690,14 +707,32 @@ const PAGES = {
   Devices: () => devicesPage(),
   Activity: () => activityPage(),
   Alerts: () => alertsPage(),
+  Blocked: () => blockedPage(),
   Network() {
     const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const wans = names.filter((name) => draft.interfaces[name] === "WAN");
+    const role = (name) => wans.length === 1 ? "Main" : !draft.failover ? "Not chosen" : draft.failover.backup === name ? "Backup" : "Main";
+    const useForInternet = (name) => { delete draft.network_services[name]; networkOff("dns_filter", name); networkOff("activity", name); setZone(name, "WAN"); };
+    const unplanned = wans.filter((name) => { const plan = planned(draft, name); return !plan || plan.mode === "static" && !plan.gateway; });
     const setZone = (name, value) => { if (draft.failover && draft.interfaces[name] === "WAN") draft.failover = null; if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
       h("h1", {}, "Network"),
+      part("Internet (WAN)", "The ports that lead to the internet. With two of them, the firewall uses the second one while the main one has no internet. It checks both every 5 seconds, and moves over after about 15 seconds without an answer.", null,
+        simpleTable(["Port", "Status", "Address", "Role", ""], wans.map((name) => {
+          const found = live.interfaces.find((i) => i.name === name);
+          return [name, found ? found.up ? "Connected" : "Down" : "Missing", showAddress(name), role(name), [button("Address", () => editAddress(name), "plain", { ariaLabel: `Set the internet address of ${name}` }),
+            wans.length > 1 && button("Stop using it", () => setZone(name, ""), "plain danger", { ariaLabel: `Stop using ${name} for the internet` })]];
+        }), "No port leads to the internet yet. Choose one below."),
+        h("div", { className: "filters" },
+          wans.length === 2 && field("Main internet port", h("select", { ariaLabel: "Main internet port", onchange: (e) => { draft.failover = e.target.value ? { backup: wans.find((name) => name !== e.target.value) } : null; save(); } },
+            h("option", { value: "" }, "Not chosen"), wans.map((name) => h("option", { value: name, selected: Boolean(draft.failover) && draft.failover.backup !== name }, name)))),
+          names.some((name) => draft.interfaces[name] !== "WAN") && field(wans.length ? "Add another internet port" : "Choose the internet port", h("select", { ariaLabel: "Add an internet port", onchange: (e) => e.target.value && useForInternet(e.target.value) },
+            h("option", { value: "" }, "Choose…"), names.filter((name) => draft.interfaces[name] !== "WAN").map((name) => h("option", { value: name }, `${name}, now ${draft.interfaces[name] || "not used"}`))))),
+        wans.length === 2 && unplanned.length > 0 && h("p", { className: "notice" }, `Before you choose the main port, set with “Address” how ${unplanned.join(" and ")} gets its address. “Automatic” fits most internet connections.`),
+        wans.length > 2 && h("p", { className: "notice" }, "A main port and a backup work with exactly two internet ports."),
+        h("p", { className: "soft" }, "A port that you turn into an internet port stops giving addresses to devices, and the rules for its old zone no longer count for it. If the change cuts you off, the old settings come back after 90 seconds.")),
       part("Who can reach what", null, null,
         h("p", { className: "soft" }, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
@@ -715,10 +750,6 @@ const PAGES = {
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
-      part("Second internet connection", "If you have two, the firewall can use the second one while the first has no internet. It checks both every 5 seconds, and moves over after about 15 seconds without an answer.", null,
-        wans.length === 2 ? field("Backup", h("select", { ariaLabel: "Backup", onchange: (e) => { draft.failover = e.target.value ? { backup: e.target.value } : null; save(); } },
-          h("option", { value: "" }, "None"), wans.map((name) => h("option", { value: name, selected: Boolean(draft.failover) && draft.failover.backup === name }, name))), "Both ports need an address that is set on this page, automatic or with a gateway")
-          : h("p", { className: "soft" }, "To use this, connect the second one to a free port and choose the zone WAN for it above.")),
       part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Give it a zone and an address above. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
         table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
@@ -794,12 +825,12 @@ const PAGES = {
             h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ads on ${name}`, checked: now.networks.includes(name), onchange: (e) => setFilter({ networks: toggled(now.networks, name, e.target.checked) }) }),
               now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet")),
           ])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."))),
-      part("What to block", null, null, h("div", { className: "options" }, Object.entries(LISTS).map(([name, [title, note]]) => h("label", { className: "check" },
+      part("What to block", null, null, h("div", { className: "options" }, Object.entries(LISTS).map(([name, [title, note]]) => h("label", { className: "check", "data-at": `list:${name}` },
         h("input", { type: "checkbox", checked: now.lists.includes(name), onchange: (e) => setFilter({ lists: toggled(now.lists, name, e.target.checked) }) }),
         h("span", {}, title, h("br", {}), h("small", { className: "soft" }, [note, listState(name)].filter(Boolean).join(". ")))))),
       h("p", { className: "soft" }, "The lists come from the ", h("a", { href: "https://github.com/hagezi/dns-blocklists", target: "_blank", rel: "noopener" }, "HaGeZi project"), " and update themselves every day.")),
       part("Block apps", "The app and its website stop working for the devices in the networks above. An app that is open can go on for a few minutes.", null,
-        h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => setFilter({ apps: toggled(now.apps, name, e.target.checked) }) }), name))),
+        h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check", "data-at": `app:${name}` }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => setFilter({ apps: toggled(now.apps, name, e.target.checked) }) }), name))),
         !now.networks.length && now.apps.length > 0 && h("p", { className: "notice" }, "Turn on a network above, otherwise nothing is blocked.")),
       part("Exceptions", null, null,
         listField("allow", "Always allowed sites", "If a site or app breaks, allow it here, with everything under it. For example news.google.com"),
@@ -907,7 +938,7 @@ const PAGES = {
     part("What the roles may do", null, null, Object.entries(ROLES).map(([role, text]) => h("p", {}, h("strong", {}, role), ` ${text}.`))),
   ],
 };
-const pages = () => Object.keys(PAGES).filter((name) => ["Users", "Activity"].includes(name) ? session.role === "Admin" : name === "Backup" ? canChange() : true);
+const pages = () => Object.keys(PAGES).filter((name) => ["Users", "Activity", "Blocked"].includes(name) ? session.role === "Admin" : name === "Backup" ? canChange() : true);
 
 // For an auditor, every control that is not marked for reading goes away or is switched off. The firewall itself also refuses their changes.
 function readOnly(main) {
@@ -926,9 +957,9 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", decoys: "Decoy", failover: "Backup connection",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection",
 };
-const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
+const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
@@ -1049,7 +1080,7 @@ function userState(u) {
 
 // The change may have cut this page off, so show the countdown before asking the firewall anything else.
 async function waiting(result, config, move = null) {
-  stored.set("confirm", { version: result.version, token: result.token, move });
+  stored.set("confirm", { version: result.version, token: result.token, move, keeps: result.keeps });
   stored.set("draft", null);
   if (config) draft = clone(config);
   renew = true;
@@ -1057,6 +1088,12 @@ async function waiting(result, config, move = null) {
   deadline = Date.now() + result.seconds * 1000;
   render();
   await refresh(true).catch(render);
+}
+
+// The firewall decides this by itself; here it is only for the text.
+function harmless() {
+  const [now, before] = [clone(draft), active()].map((config) => { for (const key of ["dns_filter", "activity", "blocked", "block_page"]) delete config[key]; return config; });
+  return Boolean(live.confirmed) && same(now, before);
 }
 
 async function review() {
@@ -1069,7 +1106,7 @@ async function review() {
     move && h("p", { className: "notice" }, move.address
       ? `This page moves to ${newPage(move.address)}. After you apply, use the link that appears to open it there and keep the change. Your browser shows its certificate warning again, because the address is new to it.`
       : `This changes the address of ${move.port}, which this page uses. If the page does not come back, the old address returns after 90 seconds.`),
-    h("p", {}, "The new rules start at once. You then have 90 seconds to confirm that you can still reach the firewall. Otherwise the old rules come back."),
+    h("p", {}, harmless() ? "This change starts at once and stays. It cannot lock you out, so there is no 90-second question." : "The new rules start at once. You then have 90 seconds to confirm that you can still reach the firewall. Otherwise the old rules come back."),
     h("h3", {}, "What changes"), changeList(preview.changes),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "end", checked: takesAccessAway() }), "End existing connections. Others may see a brief interruption"),
     h("details", {}, h("summary", {}, "Show the generated nftables rules"), h("pre", {}, preview.rules)),
@@ -1087,6 +1124,7 @@ function bar() {
       event.target.disabled = true;
       try { await work(); stored.set("confirm", null); draft = null; await refresh(); } catch (error) { problem.textContent = error.message; event.target.disabled = false; }
     };
+    if (mine && mine.version === live.pending && mine.keeps) return h("div", { className: "bar", role: "status" }, h("p", {}, "Applying your change. It cannot lock you out, so it stays without a question."));
     const move = mine && mine.version === live.pending && mine.move && mine.move.address;
     return h("div", { className: "bar waiting", role: "status" },
       h("span", { className: "clock", id: "clock" }, clockText()),
@@ -1114,7 +1152,7 @@ function clockText() {
 /* ---------- frame ---------- */
 
 const ICONS = {
-  Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Devices: "M4 5h12v9H4zM2 17h12M17 9h5v11h-5z", Alerts: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
+  Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Devices: "M4 5h12v9H4zM2 17h12M17 9h5v11h-5z", Blocked: "M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6zM9.5 9.5l5 5M14.5 9.5l-5 5", Alerts: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
   Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01",
   "Ad blocking": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M5.7 5.7l12.6 12.6",
   Countries: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
@@ -1132,7 +1170,21 @@ function icon(name) {
   return svg;
 }
 
-function go(name) { page = name; everything = { Log: null, History: null }; refresh().catch(() => {}); render(); scrollTo(0, 0); }
+// Opens a page at the setting that is meant, and marks it.
+function goTo(name, at) {
+  go(name);
+  lookAt = at || null;
+  mark(true);
+}
+
+function mark(move = false) {
+  const found = lookAt && [...app.querySelectorAll("[data-at]")].find((node) => node.dataset.at === lookAt);
+  if (!found) return;
+  found.classList.add("found");
+  if (move) found.scrollIntoView({ block: "center" });
+}
+
+function go(name) { page = name; lookAt = null; everything = { Log: null, History: null }; refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const typing = document.activeElement, focused = typing && typing.getAttribute("aria-label"), caret = typing && typing.type === "search" ? typing.selectionStart : null;
@@ -1143,6 +1195,7 @@ function render() {
       button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain")),
     h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name))),
     canChange() ? main : readOnly(main)));
+  mark();
   const again = focused && [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused);
   if (again) again.focus();
   if (again && caret !== null) again.setSelectionRange(caret, caret);
@@ -1155,13 +1208,24 @@ async function refresh(background = false) {
   if (["Dashboard", "Alerts"].includes(page)) [events, leases] = await Promise.all([call("/api/events", undefined, background).catch(() => events), call("/api/leases", undefined, background).catch(() => leases)]);
   if (["Log", "Dashboard", "Alerts"].includes(page)) traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "Ad blocking" || page === "Dashboard" && dnsFilter(active()).networks.length) blocked = await call("/api/filter", undefined, background).catch(() => blocked);
+  if (page === "Blocked" && session.role === "Admin") {
+    const kept = active().blocked;
+    if (kept && TIMES[refusedRange][1] > kept.days * 24) refusedRange = "day";
+    refused = kept ? await call("/api/blocked", { hours: TIMES[refusedRange][1] }, background).catch(() => refused) : null;
+    if (active().block_page && active().block_page.https) certificate = await call("/api/block-certificate", undefined, background).catch(() => certificate);
+  }
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (page === "DHCP and DNS" || page === "Ad blocking") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
-  if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
+  if (pendingSeen && !live.pending) {
+    const mine = stored.get("confirm");
+    if (mine && mine.keeps && live.confirmed !== mine.version) dialog("The change did not work", (close) => [h("p", {}, "The firewall could not start with it, so the old settings are back. The History page says why."), h("div", { className: "actions" }, button("Close", close, "main"))]);
+    stored.set("confirm", null);
+    renew = true;
+  }
   if (renew) { draft = null; renew = false; }
   pendingSeen = live.pending;
   if (!draft) draft = { ...clone(EMPTY), ...(canChange() && stored.get("draft") || active()) };
@@ -1174,7 +1238,7 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });
@@ -1194,7 +1258,7 @@ async function showLive() {
 let starts = 0;
 async function start() {
   const turn = ++starts, [kind, code] = location.hash.slice(1).split("=");
-  live = draft = dash = activity = activityDevice = blocked = null;
+  live = draft = dash = activity = activityDevice = blocked = refused = null;
   if (kind === "confirm" && code) { session = null; return showConfirm(code); }
   if (kind === "setup" && code) { session = null; return showSetup(code); }
   try {

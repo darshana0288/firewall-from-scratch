@@ -43,6 +43,24 @@ keep() { # apply a configuration and confirm it over a new connection
     done
     cat applied.log confirm.log; return 1
 }
+shows() {
+    for _ in $(seq 40); do
+        ip netns exec pc curl -sS --max-time 5 "$@" > page.log 2>&1
+        grep -q "contact Sam" page.log && return
+        sleep 2
+    done
+    cat page.log; return 1
+}
+recorded() {
+    for _ in $(seq 50); do
+        runuser -u fwcore -- env PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c '
+from fwcore.monitor import Reader
+rows = Reader().blocked(1); print(rows)
+assert {("casino.net", "own"), ("1.1.1.1", "default")} <= {(r["name"] or r["address"], r["why"]) for r in rows if r["device"] == "192.168.78.10"}' > records.log 2>&1 && return
+        sleep 2
+    done
+    cat records.log; journalctl -u fwcore-monitor --no-pager | tail -5; return 1
+}
 next() { echo "$1" > stage; sync; reboot; exit; }
 wan=$(ip -4 route show default | awk '{ print $5; exit }')
 lan=$(ip -br link | awk -v wan="$wan" '$1 != "lo" && $1 != wan && $1 != "vpn0" { print $1; exit }')
@@ -67,6 +85,22 @@ case $stage in
  "dns_servers": ["1.1.1.1"], "routes": [{"name": "branch", "destination": "10.20.0.0/16", "gateway": "192.168.77.2"}], "vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.7"},
  "dns_filter": {"networks": ["$lan"]}}
 EOF
+    # A device behind the firewall, for the page and the records of blocked sites.
+    ip netns add pc; ip link add dev0 type veth peer name eth0 netns pc
+    ip -n pc addr add 192.168.78.10/24 dev eth0; ip -n pc link set eth0 up; ip -n pc route add default via 192.168.78.1
+    install -d /etc/netns/pc; echo nameserver 192.168.78.1 > /etc/netns/pc/resolv.conf
+    cat > blocked.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
+ "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
+ "dns_filter": {"networks": ["dev0"], "block": ["casino.net"]}, "block_page": {"contact": "Sam", "https": true}, "blocked": {"days": 7}}
+EOF
+    check "applies the page for blocked sites" keep blocked.json
+    check "a blocked name shows the page" shows http://casino.net/
+    check "a visit that no rule allows shows the page" shows http://1.1.1.1/
+    check "https shows it with the certificate" shows https://casino.net/ --cacert /var/lib/fwcore-page/ca.pem
+    check "only its service can read the key" is "$(stat -c '%U %a' /var/lib/fwcore-page/ca.key)" "fwcore-page 600"
+    check "the records say what was blocked and why" recorded
+    ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering

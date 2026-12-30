@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, countries, diff, filter, monitor, services
+from . import addresses, blocked, countries, diff, filter, monitor, page, services
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on
 from .model import Config, loads
@@ -35,11 +35,17 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config), **countries.render(config)}
+    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
     return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+
+
+def _harmless(before: dict, after: dict) -> bool:
+    """Whether a change cannot take away anyone's way to the firewall."""
+    changed = {change["section"] for change in diff.compare(before, after)}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,7 @@ class _Pending:
     applied_at: float
     deadline: float
     move_at: float | None = None  # when to change addresses, DHCP or DNS, if this version does
+    keep_for: dict | None = None  # who made a change that needs no confirm
 
 
 class Engine:
@@ -194,7 +201,8 @@ class Engine:
 
     # --- requests ---
 
-    def apply(self, text: str, seconds: int = DEFAULT_SECONDS, end_connections: bool = False, who: dict = CONSOLE) -> dict:
+    def apply(self, text: str, seconds: int = DEFAULT_SECONDS, end_connections: bool = False, who: dict = CONSOLE, keep_harmless: bool = False) -> dict:
+        """keep_harmless: do not wait for a confirm when the change cannot lock anyone out."""
         if isinstance(seconds, bool) or not isinstance(seconds, int) or not MIN_SECONDS <= seconds <= MAX_SECONDS:
             raise ApplyError(f"the time limit must be {MIN_SECONDS} to {MAX_SECONDS} seconds")
         config = loads(text)
@@ -223,10 +231,16 @@ class Engine:
                 self._roll_back("the new rules did not load")
                 raise
             applied = self._clock()
-            self._pending = _Pending(version, secrets.token_urlsafe(24), applied, applied + seconds, applied + MOVE_DELAY if moves else None)
-            log.info("version %d applied; waiting %d seconds for a confirm", version, seconds)
-            self._note("apply", who, f"version {version}, {seconds} seconds to confirm")
-            return {"version": version, "token": self._pending.token, "seconds": seconds, "warnings": found, "addresses": addresses.fixed(config)}
+            token = secrets.token_urlsafe(24)
+            self._pending = _Pending(version, token, applied, applied + seconds, applied + MOVE_DELAY if moves else None)
+            keeps = keep_harmless is True and state.confirmed is not None and _harmless(json.loads(self._store.read(state.confirmed)), json.loads(text))
+            log.info("version %d applied; %s", version, "it needs no confirm" if keeps else f"waiting {seconds} seconds for a confirm")
+            self._note("apply", who, f"version {version}, " + ("no confirm needed" if keeps else f"{seconds} seconds to confirm"))
+            if keeps:
+                self._pending = replace(self._pending, keep_for=who)
+                if not moves:
+                    self._keep(who)
+            return {"version": version, "keeps": keeps, "token": token, "seconds": seconds, "warnings": found, "addresses": addresses.fixed(config)}
 
     def confirm(self, token: str, opened_at: float, who: dict = CONSOLE) -> dict:
         """Keep the pending version. opened_at is when the client's connection was accepted."""
@@ -243,12 +257,7 @@ class Engine:
                 raise ApplyError("the connection time is missing")
             if not pending.applied_at < opened_at <= self._clock():
                 raise ApplyError("confirm over a new connection: this one was open before the change")
-            state = self._store.state()
-            self._store.set_state(State(confirmed=pending.version, previous=state.confirmed))
-            self._pending = None
-            log.info("version %d confirmed", pending.version)
-            self._note("confirm", who, f"version {pending.version}")
-            return {"version": pending.version}
+            return self._keep(who)
 
     def cancel(self, who: dict = CONSOLE) -> dict:
         with self._mutex, self._store.lock():
@@ -356,6 +365,14 @@ class Engine:
 
     # --- internal; callers hold the locks ---
 
+    def _keep(self, who: dict) -> dict:
+        version = self._pending.version
+        self._store.set_state(State(confirmed=version, previous=self._store.state().confirmed))
+        self._pending = None
+        log.info("version %d confirmed", version)
+        self._note("confirm", who, f"version {version}")
+        return {"version": version}
+
     def _still_pending(self) -> bool:
         if self._pending and self._store.state().pending != self._pending.version:
             self._pending = None  # the recovery command already undid it
@@ -398,6 +415,8 @@ class Engine:
                 self._roll_back(f"the new network settings did not work: {error}")
                 return
             self._pending = replace(self._pending, applied_at=self._clock(), move_at=None)
+            if self._pending.keep_for:
+                self._keep(self._pending.keep_for)
 
     def _save_settings(self, use: bool = False) -> None:
         """Set the addresses, DHCP and DNS of the confirmed version. A problem here must not stop the rules from loading."""

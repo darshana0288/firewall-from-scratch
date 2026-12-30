@@ -24,7 +24,7 @@ _ARGUMENTS = {
     "status": (),
     "overview": (),
     "confirm": ("token", "opened_at", "who"),
-    "apply": ("text", "seconds", "end_connections", "who"),
+    "apply": ("text", "seconds", "end_connections", "who", "keep_harmless"),
     "cancel": ("who",),
     "restore": ("version", "seconds", "who"),
     "versions": (),

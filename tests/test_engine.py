@@ -1,7 +1,9 @@
 import json
+import json
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
@@ -115,6 +117,32 @@ class EngineTest(unittest.TestCase):
         self.now += 1000
         self.assertIsNone(self.engine.tick())
         self.assertTrue(self.kernel.running(1001) and self.kernel.forwarding)
+
+    def test_a_harmless_change_stays_without_a_confirm(self):
+        self.keep(A)
+        more = json.dumps({**json.loads(A), "blocked": {"days": 7}})
+        result = self.engine.apply(more, keep_harmless=True)
+        self.assertTrue(result["keeps"])
+        for self.now in (self.now + 5, self.now + 500):  # the first look also writes its file
+            self.engine.tick()
+        self.assertEqual((self.engine.status()["confirmed"], self.engine.status()["pending"]), (2, None))
+        self.assertFalse(self.engine.apply(more)["keeps"])  # from the command line, it always waits
+
+    def test_a_change_to_the_rules_always_waits(self):
+        self.keep(A)
+        for text in (B, json.dumps({**json.loads(B), "blocked": {"days": 7}})):
+            self.assertFalse(self.engine.apply(text, keep_harmless=True)["keeps"])
+            self.now += 1000
+            self.engine.tick()
+            self.assertEqual(self.engine.status()["confirmed"], 1)
+
+    def test_a_harmless_change_that_does_not_work_goes_back(self):
+        self.keep(A)
+        self.engine.apply(json.dumps({**json.loads(A), "blocked": {"days": 7}}), keep_harmless=True)
+        with mock.patch.object(self.kernel, "use_settings", side_effect=[KernelError("no"), None]):
+            self.now += 5
+            self.engine.tick()
+        self.assertEqual((self.engine.status()["confirmed"], self.engine.status()["pending"]), (1, None))
 
     def test_no_confirm_brings_the_old_version_back(self):
         self.keep(A)

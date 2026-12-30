@@ -22,6 +22,9 @@ ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
 MAX_LEASES = 1000  # dnsmasq does not hand out more
 FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
+PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
+PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
+PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
 WATCH_PORT = 5301  # the same without block lists, for networks whose activity is recorded
 LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
@@ -164,6 +167,21 @@ class DnsFilter:
 
 
 @dataclass(frozen=True)
+class BlockPage:
+    """The page that a browser shows instead of a blocked site."""
+
+    contact: str
+    https: bool = False
+
+
+@dataclass(frozen=True)
+class Blocked:
+    """Records of what was blocked."""
+
+    days: int
+
+
+@dataclass(frozen=True)
 class Countries:
     """Countries whose addresses are blocked."""
 
@@ -212,6 +230,8 @@ class Config:
     isolated: tuple[Range, ...]
     friction: tuple[Friction, ...]
     countries: Countries | None
+    block_page: BlockPage | None
+    blocked: Blocked | None
     decoys: tuple[Decoy, ...]
     failover: tuple[str, str] | None  # the WAN port that is used, and the one for when it fails
     guests: tuple[Guest, ...]
@@ -224,6 +244,11 @@ class Config:
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
     dns_filter: DnsFilter | None  # None also when no network uses it
     activity: Activity | None
+
+    @property
+    def watched(self) -> tuple[str, ...]:
+        """The networks whose name lookups the monitor needs."""
+        return tuple(sorted(self.network_services)) if self.blocked else self.activity.networks if self.activity else ()
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -627,6 +652,27 @@ def _friction(items) -> tuple[Friction, ...]:
     return tuple(found)
 
 
+def _block_page(item) -> BlockPage | None:
+    if item is None:
+        return None
+    item = _fields(item, "block page", (), {"contact": "", "https": False})
+    contact = item["contact"]
+    if not isinstance(item["https"], bool):
+        raise ConfigError("block page: https must be true or false")
+    if not isinstance(contact, str) or len(contact) > 200 or not contact.isprintable():
+        raise ConfigError("block page: whom to contact can have 200 characters on one line")
+    return BlockPage(contact.strip(), item["https"])
+
+
+def _blocked(item) -> Blocked | None:
+    if item is None:
+        return None
+    days = _fields(item, "records of what was blocked", (), {"days": 7})["days"]
+    if isinstance(days, bool) or days not in (1, 7, 30):
+        raise ConfigError("records of what was blocked can be kept for 1, 7 or 30 days")
+    return Blocked(days)
+
+
 def _countries(item) -> Countries | None:
     if item is None:
         return None
@@ -704,6 +750,8 @@ SECTIONS = {
     "isolated_devices": [],
     "friction": [],
     "countries": None,
+    "block_page": None,
+    "blocked": None,
     "decoys": [],
     "failover": None,
     "guest_networks": [],
@@ -873,6 +921,8 @@ def parse(data) -> Config:
         isolated=merge(isolated),
         friction=_friction(top["friction"]),
         countries=_countries(top["countries"]),
+        block_page=_block_page(top["block_page"]),
+        blocked=_blocked(top["blocked"]),
         decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
         failover=failover,
         guests=tuple(guests),

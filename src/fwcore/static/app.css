@@ -172,6 +172,9 @@ summary { cursor: pointer; }
 .changes ins { text-decoration: none; }
 .changes del { color: var(--soft); }
 
+.found { outline: 2px solid var(--act); outline-offset: 2px; border-radius: 4px; }
+.preview { max-width: 34rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: .5rem; }
+.preview p { margin: 0; }
 @media (max-width: 82rem) { .columns { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 55rem) {
   .frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }

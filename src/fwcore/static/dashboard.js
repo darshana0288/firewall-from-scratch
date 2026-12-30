@@ -172,7 +172,7 @@ async function speedTest() {
 function firewallPart() {
   const { machine, series, speedtest } = dash, address = live.interfaces.filter((i) => active().interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
   return part(machine.name, null, h("span", { className: dash.live && dash.live.ports.length ? "allow" : "deny" }, dash.live && dash.live.ports.length ? "Online" : "No internet connection"),
-    h("dl", {}, [["Internet address", words(address, "None")], ...(active().failover && dash.live && dash.live.through ? [["Internet through", dash.live.through + (dash.live.through === active().failover.backup ? ", the backup" : "")]] : []), ["Running for", lasting(machine.uptime)], ["Version", machine.version], ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"],
+    h("dl", {}, [["Internet port", dash.live && (dash.live.through || dash.live.ports[0]) ? (dash.live.through || dash.live.ports[0]) + (active().failover && dash.live.through === active().failover.backup ? ", the backup" : "") : words(Object.keys(active().interfaces).filter((name) => active().interfaces[name] === "WAN"), "None")], ["Internet address", words(address, "None")], ["Running for", lasting(machine.uptime)], ["Version", machine.version], ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"],
       ["Data this month", amount(series.month[0] + series.month[1])]].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])),
     h("h3", {}, "Right now"), h("div", { id: "now" }, liveNow()),
     h("h3", {}, "Speed test"),
@@ -185,7 +185,7 @@ const nameOf = (address) => {
   const saved = [...draft.reservations, ...draft.vpn_devices].find((d) => d.address === address), found = knownDevices().find((d) => d.address === address);
   return (saved && saved.name) || (found && (found.name || (found.maker && `${found.maker} device`))) || address;
 };
-const knownDevices = () => (page === "Activity" ? activity && activity.devices_known : dash && dash.devices) || [];
+const knownDevices = () => (page === "Activity" ? activity && activity.devices_known : page === "Blocked" ? refused && refused.devices_known : dash && dash.devices) || [];
 const inside = () => dash.devices.filter((d) => active().interfaces[d.interface] !== "WAN" && (d.interface || d.name));
 const siteName = (site) => site || "Not known";
 
@@ -381,5 +381,65 @@ function activityPage() {
           now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet"))])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."),
       now.networks.length > 0 && field("Delete records after", h("select", { ariaLabel: "Delete records after", onchange: (e) => setWatched({ days: Number(e.target.value) }) }, [[1, "1 day"], [7, "7 days"], [30, "30 days"]].map(([days, text]) => h("option", { value: days, selected: now.days === days }, text)))),
       h("p", { className: "soft" }, "The firewall sees the name of a site, not the pages, searches or messages, because those are encrypted. Apps are recognized by the sites they use, so they are a good guess. Traffic of a device with its own VPN appears under “Not known”.")),
+  ].flat();
+}
+
+/* ---------- blocked ---------- */
+
+let refusedRange = "day", certificate = null;
+const targetOf = (r) => r.name || r.address, BLOCKED_COLUMNS = ["Time", "Device", "Address of the device", "Site or address", "Service", "Blocked by", "Times"];
+const blockedLine = (r) => [new Date(r.last * 1000).toLocaleString(), nameOf(r.device), r.device, r.name && r.address ? `${r.name} (${r.address})` : targetOf(r), r.port === "DNS" ? "Name lookup" : r.port, reasonOf(r.why, r.device)[0], r.times];
+
+function mostOf(rows, key) {
+  const sums = new Map();
+  for (const row of rows) sums.set(key(row), (sums.get(key(row)) || 0) + row.times);
+  return [...sums].sort((a, b) => b[1] - a[1]).slice(0, 8);
+}
+
+function blockedPage() {
+  const before = active().blocked, all = refused ? refused.rows : [], reasons = [...new Set(all.map((r) => reasonOf(r.why, r.device)[0]))].sort();
+  if (filter.why && !reasons.includes(filter.why)) filter.why = "";
+  const shown = searched(all, "Blocked", blockedLine).filter((r) => !filter.why || reasonOf(r.why, r.device)[0] === filter.why), allowed = dnsFilter().allow;
+  const contact = draft.block_page ? draft.block_page.contact : "", problem = h("p", { className: "error", role: "alert" });
+  const times = Object.entries(TIMES).filter(([, [, hours]]) => before && hours <= before.days * 24);
+  return [
+    h("div", { className: "head" }, h("h1", {}, "Blocked"), before && choice("Period", times.map(([key, [text]]) => [key, text]), refusedRange, (key) => { refusedRange = key; refresh().catch(() => {}); })),
+    before && (!refused ? h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading")) : [
+      all.length > 0 && h("div", { className: "columns even" },
+        part("Most blocked sites", null, null, simpleTable(["Site or address", "Times"], mostOf(all, targetOf))),
+        part("Devices", null, null, simpleTable(["Device", "Times"], mostOf(all, (r) => nameOf(r.device))))),
+      part("What was blocked", "Choose a reason to open the setting behind it.", null,
+        h("div", { className: "filters reading" },
+          field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter.Blocked, placeholder: "Site, device, reason…", oninput: (e) => { filter.Blocked = e.target.value; render(); } })),
+          field("Blocked by", h("select", { ariaLabel: "Blocked by", onchange: (e) => { filter.why = e.target.value; render(); } }, h("option", { value: "" }, "Everything"), reasons.map((text) => h("option", { value: text, selected: filter.why === text }, text)))),
+          h("div", { className: "tools" }, button("Export", () => saveFile(new Blob([csv([BLOCKED_COLUMNS, ...shown.map(blockedLine)])], { type: "text/csv" }), `firewall-blocked-${new Date().toISOString().slice(0, 10)}.csv`), "", { disabled: !shown.length }))),
+        h("p", { className: "soft", role: "status" }, `${shown.length === 1 ? "1 entry" : `${shown.length} entries`}${shown.length > MOST_ROWS ? `. The newest ${MOST_ROWS} are shown, the export has all` : ""}.`),
+        simpleTable(["Time", "Device", "Site or address", "Service", "Blocked by", "Times", ""], shown.slice(0, MOST_ROWS).map((r) => {
+          const [time, device, address, , service, , count] = blockedLine(r);
+          return [time, device === address ? address : [device, h("br", {}), h("small", {}, address)], r.name && r.address ? [r.name, h("br", {}), h("small", {}, r.address)] : targetOf(r), service, reasonLink(r.why, r.device), count,
+            r.port === "DNS" && (allowed.includes(r.name) ? "Allowed" : button("Allow", () => setFilter({ allow: [...allowed, r.name], block: dnsFilter().block.filter((n) => n !== r.name) }), "plain", { ariaLabel: `Allow ${r.name}` }))];
+        }), all.length ? "Nothing matches this filter." : "Nothing was blocked in this period. New entries appear within about a minute.")),
+    ]),
+    part("Records", "Off until you turn it on. The firewall then notes what it blocked for the devices inside: when, which device, which site or address, and why. Only admins can see this.", null,
+      h("p", { className: "notice" }, "Tell the people who use these networks. In many places you must."),
+      h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.blocked), onchange: (e) => { draft.blocked = e.target.checked ? { days: 7 } : null; save(); } }), "Keep records of what was blocked", !same(draft.blocked, before) && h("small", { className: "soft" }, "not applied yet")),
+      draft.blocked && field("Delete records after", h("select", { ariaLabel: "Delete blocked records after", onchange: (e) => { draft.blocked = { days: Number(e.target.value) }; save(); } }, [[1, "1 day"], [7, "7 days"], [30, "30 days"]].map(([days, text]) => h("option", { value: days, selected: draft.blocked.days === days }, text)))),
+      h("p", { className: "soft" }, "For an https site, the firewall sees the name, not the full address of the page. Without a known name, you see the IP address. Tries within 10 seconds count once, and during a flood some are left out.")),
+    part("Page for blocked sites", "Shows a page with your message in the browser, instead of “can’t reach this page”.", null,
+      h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.block_page), onchange: (e) => { draft.block_page = e.target.checked ? { contact: "", https: false } : null; save(); } }), "Show a page for blocked sites", !same(draft.block_page, active().block_page) && h("small", { className: "soft" }, "not applied yet")),
+      draft.block_page && [
+        field("Whom to contact", input("contact", { value: contact, maxLength: 200, placeholder: "the person who runs this network", onchange: async (e) => {
+          const next = { ...draft.block_page, contact: e.target.value.trim() };
+          try { await call("/api/preview", { config: { ...draft, block_page: next } }); draft.block_page = next; save(); } catch (error) { problem.textContent = error.message; }
+        } }), "A name, phone number or email address. Everyone on your networks can read it"), problem,
+        h("div", { className: "preview", role: "img", ariaLabel: "Preview of the page" }, h("strong", {}, "This site is blocked"), h("p", {}, h("strong", {}, "tiktok.com"), " is blocked by the firewall of this network."), h("p", {}, `If you think this is a mistake, contact ${contact || "the person who runs this network"}.`), h("small", {}, "Your device: 192.168.60.194")),
+        h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.block_page.https), onchange: (e) => { draft.block_page = { ...draft.block_page, https: e.target.checked }; save(); } }), "Show it for https sites too, with a certificate"),
+        draft.block_page.https && h("p", { className: "notice" }, "This needs a certificate from this firewall on every device. Install it only on your own devices, not on those of guests. Whoever steals its key from this firewall could imitate any site for those devices. A device without the certificate shows a security warning instead of the page. The firewall uses it only for blocked sites and does not read other https traffic."),
+        draft.block_page.https && (certificate && certificate.certificate && active().block_page && active().block_page.https ? [
+          h("div", {}, button("Download the certificate", () => saveFile(new Blob([certificate.certificate], { type: "application/x-x509-ca-cert" }), "firewall-block-page.crt"))),
+          h("p", {}, "On Windows, open the file on the device. Choose Install Certificate, Current User, “Place all certificates in the following store”, Browse, and “Trusted Root Certification Authorities”. Then restart the browser. To undo it, delete “Firewall, page for blocked sites” there again: open certmgr.msc from the Start menu."),
+          h("p", { className: "soft" }, "Fingerprint (SHA-256): ", h("code", {}, certificate.fingerprint))] : h("p", { className: "soft" }, "Apply this first. The certificate then appears here.")),
+      ],
+      h("p", { className: "soft" }, "It works for http addresses, and for https sites where the browser tries http by itself after https fails. Sites that insist on https, such as YouTube and Facebook, and most apps still show their own error. Ads just stay away, without a page.")),
   ].flat();
 }

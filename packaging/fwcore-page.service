@@ -1,0 +1,30 @@
+[Unit]
+Description=Firewall: page for blocked sites
+After=network.target
+ConditionPathExists=/etc/fwcore/page.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl page
+User=fwcore-page
+# Others may read its certificate there, but not the key.
+StateDirectory=fwcore-page
+StateDirectoryMode=0755
+UMask=0022
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=128M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

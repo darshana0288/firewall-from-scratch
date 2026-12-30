@@ -14,11 +14,13 @@ from . import countries
 from .countries import COUNTRIES_FILE
 from . import addresses
 from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
+from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
 from .model import VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
+from .page import PAGE_FILE
 from .services import DNS_FILE, LEASES
 from .store import write_file
 
@@ -28,7 +30,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None}
+UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
@@ -368,6 +370,7 @@ def _read_line(entry: dict) -> dict | None:
         "rule": rule,
         "in": values.get("IN", ""),
         "out": values.get("OUT", ""),
+        "page": "PAGE" in values,  # answered with the page for blocked sites
         "source": values.get("SRC", ""),
         "destination": values.get("DST", ""),
         "protocol": values.get("PROTO", ""),

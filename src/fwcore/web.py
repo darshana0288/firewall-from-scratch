@@ -15,7 +15,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, speedtest
+from . import __version__, countries, page, speedtest
 from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
 from .diff import compare
@@ -341,6 +341,15 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Refused(400, "Bad request")
         self._json(200, {**self.server.reader.activity(hours, device), "devices_known": self._ask("devices")})
 
+    def blocked(self, data):
+        hours = data.get("hours")
+        if hours not in (1, 24, 7 * 24, 30 * 24):
+            raise _Refused(400, "Bad request")
+        self._json(200, {"rows": self.server.reader.blocked(hours), "devices_known": self._ask("devices")})
+
+    def block_certificate(self, _):
+        self._json(200, page.certificate())
+
     def countries(self, _):
         self._json(200, countries.state())
 
@@ -415,6 +424,7 @@ class _Handler(BaseHTTPRequestHandler):
             text=json.dumps(data["config"], indent=2),
             seconds=data.get("seconds", DEFAULT_SECONDS),
             end_connections=data.get("end_connections") is True,
+            keep_harmless=True,
             who=self._who(),
         ))
 
@@ -446,6 +456,8 @@ _ROUTES = {
     **{("GET", f"/api/dashboard/{name}"): (_Handler.dashboard, "Auditor") for name in RANGES},
     ("POST", "/api/speedtest"): (_Handler.speed_test, "Operator"),
     ("POST", "/api/activity"): (_Handler.activity, "Admin"),
+    ("POST", "/api/blocked"): (_Handler.blocked, "Admin"),
+    ("GET", "/api/block-certificate"): (_Handler.block_certificate, "Operator"),
     ("GET", "/api/events"): (_Handler.events, "Auditor"),
     ("GET", "/api/countries"): (_Handler.countries, "Auditor"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),

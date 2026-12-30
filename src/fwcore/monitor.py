@@ -20,7 +20,9 @@ import time
 from pathlib import Path
 
 from . import countries
+from . import blocked
 from .apps import APP_OF
+from .blocked import Blocked
 from .model import Config
 from .store import write_file
 
@@ -233,6 +235,8 @@ class Activity:
     def learn(self, device: str, name: str, address: str) -> None:
         """The device asked for this name and got this address."""
         with self._mutex:
+            if not self.networks:
+                return
             for known, key in ((self._names, (device, address)), (self._any, address)):
                 known[key] = site_of(name.lower())
                 known.move_to_end(key)
@@ -306,7 +310,7 @@ class Database:
         old = os.umask(0o027)  # the web app reads it through its group
         try:
             self._db = sqlite3.connect(folder / "monitor.db")
-            self._db.executescript("pragma secure_delete=on;" + _SCHEMA)
+            self._db.executescript("pragma secure_delete=on;" + _SCHEMA + blocked.SCHEMA)
         finally:
             os.umask(old)
 
@@ -339,6 +343,10 @@ class Database:
         with self._db as db:
             db.executemany("insert into activity values (?, ?, ?, ?, ?) on conflict do update set down = down + excluded.down, up = up + excluded.up", rows)
             db.execute("delete from activity where hour < ?", (int(now) // 3600 * 3600 - days * 86400,))
+
+
+    def blocked(self, rows, now: float, days: int | None) -> None:
+        blocked.save(self._db, rows, now, days)
 
 
 RANGES = {"hour": ("minutes", 3600, 60), "day": ("minutes", 86400, 300), "week": ("tens", 7 * 86400, 3600), "month": ("tens", 30 * 86400, 4 * 3600)}
@@ -383,6 +391,10 @@ class Reader:
                          step, step, (now - seconds) // step * step)
         month = self._ask("select sum(down), sum(up) from days where day like ?", time.strftime("%Y-%m-", time.localtime(now)) + "%")
         return {"step": step, "from": (now - seconds) // step * step, "to": now, "rows": rows, "month": month[0] if month and month[0][0] is not None else [0, 0]}
+
+    def blocked(self, hours: int) -> list[dict]:
+        rows = self._ask("select t, last, device, name, address, port, why, times from blocked where last >= ? order by last desc limit 5000", self._clock() - hours * 3600)
+        return [dict(zip(("time", "last", "device", "name", "address", "port", "why", "times"), row, strict=True)) for row in rows]
 
     def activity(self, hours: int, device: str | None = None) -> dict:
         """Who used what: the devices, or the sites of one device by hour."""
@@ -510,17 +522,22 @@ def summary(results: list[dict]) -> tuple[float | None, int, int]:
     return (sum(times) / len(times) if times else None), len(values), len(values) - len(times)
 
 
-def _listen_names(activity: Activity, run: Path) -> None:
+def _listen_names(activity: Activity, records: Blocked, run: Path) -> None:
     path = run / "names.sock"
     path.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
         s.bind(str(path))
         while True:
             with contextlib.suppress(ValueError, TypeError, AttributeError):
-                activity.learn(*json.loads(s.recv(4096)))
+                device, name, address, *by = json.loads(s.recv(4096))
+                if by:
+                    records.name(device, name, by[0])
+                else:
+                    activity.learn(device, name, address)
+                    records.learn(device, name, address)
 
 
-def serve(settings: str, places: str | None = None, failover: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
+def serve(settings: str, places: str | None = None, failover: str | None = None, refused: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
     database, activity, pinger = Database(folder), Activity(), _Pinger()
     pinger.start()
     if places:
@@ -528,7 +545,10 @@ def serve(settings: str, places: str | None = None, failover: str | None = None,
     changed = collections.deque(maxlen=100)
     if failover:
         threading.Thread(target=watch_ways, args=(failover, run, changed), daemon=True).start()
-    threading.Thread(target=_listen_names, args=(activity, run), daemon=True).start()
+    records = Blocked()
+    if refused:
+        threading.Thread(target=blocked.follow, args=(records, refused), daemon=True).start()
+    threading.Thread(target=_listen_names, args=(activity, records, run), daemon=True).start()
     threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
     speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None
     last, last_time, next_count, gone = None, 0.0, 0.0, None
@@ -574,6 +594,7 @@ def serve(settings: str, places: str | None = None, failover: str | None = None,
                 while changed:
                     database.event(now, *changed.popleft())
                 database.activity(activity.take(), now, days)
+                database.blocked(records.take(), now, records.days)
                 minute, down, up = int(now) // 60 * 60, 0, 0
         except sqlite3.Error as error:
             log.warning("could not save the measurements: %s", error)

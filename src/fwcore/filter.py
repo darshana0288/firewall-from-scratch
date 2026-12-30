@@ -6,22 +6,25 @@ keeps the lists up to date. nftables sends the DNS lookups of the filtered netwo
 """
 import collections
 import contextlib
+import functools
 import ipaddress
 import json
 import logging
+import mmap
 import os
 import pwd
 import re
 import signal
 import socket
+import struct
 import subprocess
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-from .apps import APPS
-from .model import FILTER_PORT, WATCH_PORT, Config
+from .apps import APP_OF, APPS
+from .model import FILTER_PORT, PAGE_ADDRESS, VPN_INTERFACE, WATCH_PORT, Config
 from .store import write_file
 
 FILTER_FILE = "filter.json"
@@ -39,13 +42,15 @@ URLS = {
 }
 # Firefox and Apple devices ask for these names, and use the DNS of the network when they do not exist.
 CANARIES = ("use-application-dns.net", "mask.icloud.com", "mask-h2.icloud.com")
+PAGE_DNS = "127.0.0.1#5302"  # answers every name with the address of the page for blocked sites
+NO_PAGE = {"ads", "ads_strict", "bypass"}  # nobody visits these; an ad inside a page must just stay away
 MAX_LIST = 40 * 1024 * 1024
 MIN_NAMES = 100  # fewer means that it is not the list
 UPDATE_SECONDS, RETRY_SECONDS = 24 * 3600, 15 * 60
 SHOW_SECONDS = 3  # how often the numbers are written for the web page
 RECENT, MOST_NAMES = 200, 5000
 _DOMAIN = re.compile(r"(?=.{4,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]")
-_LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN)")
+_LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN|(reply|cached|cached-stale) (\S+) is " + re.escape(PAGE_ADDRESS) + r"$)")
 _ANSWER = re.compile(r"dnsmasq\[\d+\]: (\d+) ([0-9.]{7,15})/\d+ (?:query\[[^]]*\] (\S+) from |(?:reply|cached|cached-stale) \S+ is ([0-9.]{7,15})$)")
 MONITOR = "/run/fwcore-monitor/names.sock"
 log = logging.getLogger("fwcore")
@@ -53,15 +58,19 @@ log = logging.getLogger("fwcore")
 
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content} with what the service must do, or nothing when it is off."""
-    chosen, watch = config.dns_filter, config.activity
+    chosen, watch = config.dns_filter, config.watched
     if not chosen and not watch:
         return {}
     wanted = {}
     if chosen:
         apps = {name for app in chosen.apps for name in APPS[app].split()} - set(chosen.allow)
         wanted = {"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": sorted(apps | set(chosen.block))}
+        if config.block_page and VPN_INTERFACE not in chosen.networks:  # a VPN device sends that address elsewhere
+            wanted["page"] = True
+        if config.blocked:
+            wanted |= {"record": True, "apps": chosen.apps, "own": chosen.block}
     if watch:  # the monitor needs the names that these devices look up
-        wanted |= {"watch": watch.networks, "watch_addresses": [str(config.network_services[name].address.network) for name in watch.networks]}
+        wanted |= {"watch": watch, "watch_addresses": [str(config.network_services[name].address.network) for name in watch]}
     return {FILTER_FILE: json.dumps(wanted, indent=2) + "\n"}
 
 
@@ -80,11 +89,12 @@ def _under(name: str, domains: set[str]) -> bool:
     return False
 
 
-def servers(blocked: set[str], allow, block) -> str:
-    """The names as settings for dnsmasq. The longest match counts there, so an allowed name can be under a blocked one."""
+def servers(blocked: set[str], allow, block, page=frozenset()) -> str:
+    """The names as settings for dnsmasq. The longest match counts there, so an allowed name can be under a blocked one.
+    Names in page lead to the page for blocked sites; the others do not exist."""
     allowed = set(allow)
     names = {name for name in blocked if not _under(name, allowed)} | set(block)
-    lines = [f"server=/{name}/" for name in sorted(names | set(CANARIES))]
+    lines = [f"server=/{name}/{PAGE_DNS if name in page else ''}" for name in sorted(names | set(CANARIES))]
     return "\n".join([*lines, *(f"server=/{name}/#" for name in sorted(allowed - names))]) + "\n"
 
 
@@ -102,7 +112,8 @@ def fetch(url: str) -> str:
 class Counter:
     """What was asked and blocked today."""
 
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=time.time, tell=lambda client, name: None):
+        self._tell = tell
         self._clock, self._mutex, self.day = clock, threading.Lock(), None
         self.recent = collections.deque(maxlen=RECENT)
         self._new_day()
@@ -116,7 +127,8 @@ class Counter:
         match = _LINE.match(text)
         if not match:
             return
-        client, asked, _, _, name = match.groups()
+        client, asked, _, _, name, _, page = match.groups()
+        name = name or page
         with self._mutex:
             self._new_day()
             device = self.devices.setdefault(client, [0, 0]) if client in self.devices or len(self.devices) < MOST_NAMES else [0, 0]
@@ -129,6 +141,7 @@ class Counter:
             name = name.lower()
             if not _DOMAIN.fullmatch(name):
                 return
+            self._tell(client, name)
             self.names[name] += 1
             if len(self.names) > MOST_NAMES:
                 self.names = collections.Counter(dict(self.names.most_common(MOST_NAMES // 2)))
@@ -149,11 +162,11 @@ class Names:
     def __init__(self, networks, tell=None):
         self._networks = [ipaddress.IPv4Network(network) for network in networks]
         self._asked, self._socket = {}, None if tell else socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self._tell = tell or self._send
+        self._tell = tell or self.send
         if self._socket:
             self._socket.setblocking(False)
 
-    def _send(self, *found) -> None:
+    def send(self, *found) -> None:
         with contextlib.suppress(OSError):  # the monitor is not there; it is not needed to look up names
             self._socket.sendto(json.dumps(found).encode(), MONITOR)
 
@@ -167,7 +180,7 @@ class Names:
                 self._asked.clear()
             if any(ipaddress.IPv4Address(client) in network for network in self._networks):
                 self._asked[number] = asked
-        elif number in self._asked and _DOMAIN.fullmatch(self._asked[number].lower()):
+        elif address != PAGE_ADDRESS and number in self._asked and _DOMAIN.fullmatch(self._asked[number].lower()):
             # The answer can go through other names; the one that was asked for says most.
             self._tell(client, self._asked[number].lower(), address)
 
@@ -211,15 +224,63 @@ class Lists:
                 self.problems[name] = str(error)[:200]
         return new
 
-    def names(self) -> set[str]:
+    def names(self, without=()) -> set[str]:
         found = set()
-        for name in self.wanted:
+        for name in set(self.wanted) - set(without):
             if self._file(name).exists():
                 found |= read_list(self._file(name).read_text(encoding="utf-8"))
         return found
 
+    def which(self, name: str) -> str | None:
+        """The first list that blocks this name."""
+        for each in self.wanted:
+            with contextlib.suppress(OSError, ValueError), open(self._file(each), "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                part = name.encode()
+                while part:
+                    if data.find(b"\n" + part + b"\n") >= 0 or data[:len(part) + 1] == part + b"\n":
+                        return each
+                    part = part.partition(b".")[2]
+        return None
+
     def show(self) -> dict:
         return {name: {"updated": int(self._file(name).stat().st_mtime) if self._file(name).exists() else None, "problem": self.problems.get(name)} for name in self.wanted}
+
+
+def why(name: str, wanted: dict, lists: Lists) -> str | None:
+    """What blocked this name, for the records: own, app:NAME or list:NAME."""
+    if _under(name, set(wanted["own"])):
+        return "own"
+    part = name
+    while part:
+        if APP_OF.get(part) in wanted["apps"]:
+            return f"app:{APP_OF[part]}"
+        part = part.partition(".")[2]
+    found = lists.which(name)
+    return f"list:{found}" if found else None
+
+
+def page_answer(question: bytes) -> bytes | None:
+    """The DNS answer that leads to the page: its address for an A lookup, and nothing for the others."""
+    at = 12
+    if len(question) < 17 or struct.unpack_from("!H", question, 4)[0] != 1 or question[2] & 0xF8:
+        return None
+    while at < len(question) and question[at]:
+        at += question[at] + 1
+    end = at + 5
+    if end > len(question):
+        return None
+    found = struct.unpack_from("!HH", question, at + 1) == (1, 1)
+    answer = struct.pack("!HHHIH", 0xC00C, 1, 1, 10, 4) + socket.inet_aton(PAGE_ADDRESS) if found else b""
+    return question[:2] + bytes([0x84 | question[2] & 1, 0x80]) + struct.pack("!HHHH", 1, int(found), 0, 0) + question[12:end] + answer
+
+
+def _answer_for_page(s: socket.socket) -> None:
+    while True:
+        with contextlib.suppress(OSError):
+            question, client = s.recvfrom(2048)
+            answer = page_answer(question)
+            if answer:
+                s.sendto(answer, client)
 
 
 def _command(networks, port: int, *more: str) -> list[str]:
@@ -238,18 +299,33 @@ def _tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
-    lists, counter = Lists(Path(state), wanted["lists"]), Counter()
-    names, page = Path(run) / "names.conf", Path(run) / "status.json"
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
+    lists, names_of = Lists(Path(state), wanted["lists"]), Names([])
+    reason = functools.lru_cache(4096)(lambda name: why(name, wanted, lists))
+
+    def tell(client: str, name: str) -> None:
+        by = reason(name)
+        if by:
+            names_of.send(client, name, None, by)
+
+    counter = Counter(tell=tell) if wanted["record"] else Counter()
+    names, status = Path(run) / "names.conf", Path(run) / "status.json"
     size = 0
 
     def write_names() -> None:
         nonlocal size
-        text = servers(lists.names(), wanted["allow"], wanted["block"])
+        reason.cache_clear()
+        page_names = lists.names(NO_PAGE) | set(wanted["block"]) if wanted["page"] else set()
+        text = servers(lists.names(), wanted["allow"], wanted["block"], page_names)
         size = text.count("\n")
         write_file(names, text, 0o640)
 
     commands = []
+    if wanted["page"]:
+        host, _, port = PAGE_DNS.partition("#")
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind((host, int(port)))
+        threading.Thread(target=_answer_for_page, args=(s,), daemon=True).start()
     if wanted["networks"]:
         write_names()
         commands.append(_command(wanted["networks"], FILTER_PORT, f"--servers-file={names}"))
@@ -276,7 +352,7 @@ def serve(settings: str, state: str, run: str) -> int:
 
     def show() -> None:
         while True:
-            write_file(page, json.dumps({**counter.show(), "lists": lists.show(), "size": size}), 0o640)
+            write_file(status, json.dumps({**counter.show(), "lists": lists.show(), "size": size}), 0o640)
             time.sleep(SHOW_SECONDS)
 
     def read(dnsmasq, use) -> None:

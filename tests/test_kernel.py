@@ -27,7 +27,7 @@ class TrafficLogTest(unittest.TestCase):
 
     def test_reads_a_blocked_packet(self):
         self.assertEqual(self.read(TCP), [{
-            "time": 1800000000, "action": "deny", "rule": "*default", "in": "eth1", "out": "",
+            "time": 1800000000, "action": "deny", "rule": "*default", "in": "eth1", "out": "", "page": False,
             "source": "10.10.10.27", "destination": "10.10.10.50", "protocol": "TCP", "port": 8899}])
 
     def test_the_packet_inside_an_icmp_error_does_not_replace_the_outer_one(self):

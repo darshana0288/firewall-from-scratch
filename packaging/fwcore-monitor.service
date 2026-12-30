@@ -6,6 +6,8 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/sbin/fwctl monitor
 User=fwcore-filter
+# To read what nftables logs.
+SupplementaryGroups=systemd-journal
 Restart=always
 RestartSec=5
 RuntimeDirectory=fwcore-monitor

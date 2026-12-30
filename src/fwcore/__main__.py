@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel, monitor
+from . import __version__, filter, helper, kernel, monitor, page
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -44,6 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
     add("web", "run the web interface").add_argument("--port", type=int, default=443)
     add("filter", "run the DNS filter")
+    add("page", "show the page for blocked sites")
     add("monitor", "run the measurements for the dashboard")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
     add("unlock", "clear a login lockout")
@@ -105,8 +106,10 @@ def run(args) -> None:
         web.make_server(args.web_state, args.port, args.socket).serve_forever()
     elif args.command == "filter":
         sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
+    elif args.command == "page":
+        page.serve("/etc/fwcore/page.json")
     elif args.command == "monitor":
-        monitor.serve("/etc/fwcore/activity.json", "/etc/fwcore/countries.json", "/etc/fwcore/failover.json")
+        monitor.serve("/etc/fwcore/activity.json", "/etc/fwcore/countries.json", "/etc/fwcore/failover.json", "/etc/fwcore/blocked.json")
     elif args.command in ("setup-code", "unlock"):
         from .auth import Auth
 
@@ -131,7 +134,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "monitor") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "monitor") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

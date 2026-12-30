@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import filter, kernel, monitor
+from fwcore import filter, kernel, monitor, page
 from fwcore.compiler import compile_config
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, render
@@ -246,6 +246,54 @@ class ActivityTest(ServiceTest):
         self.assertEqual([row[0] for row in rows], ["reddit.com"])
         self.assertGreater(rows[0][1], 1000)
         self.assertEqual([d[0] for d in reader.activity(24)["devices"]], [LAN])
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class BlockPageTest(ActivityTest):
+    """A browser on a device gets the page instead of what is blocked."""
+
+    ON = {"dns_filter": {"networks": ["lan0"], "lists": ["ads", "adult"], "block": ["casino.example.org"]}, "block_page": {"contact": "Sam", "https": True}}
+    OUT = {"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}
+    test_a_site_appears_under_the_device_that_opened_it = None
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        (cls.folder / "ca").mkdir()
+        settings = cls.folder / page.PAGE_FILE
+        settings.write_text(page.render(parse(lab(**SERVICES, **cls.ON)))[page.PAGE_FILE])
+        cls.run_python(f"from fwcore import page; from pathlib import Path; page.serve({str(settings)!r}, Path({str(cls.folder / 'ca')!r}))", "ca/ca.pem")
+        end = time.monotonic() + 8
+        while ":5380 " not in run(*inside("fw", "ss", "-Hlnt")).stdout:
+            assert time.monotonic() < end, "the page did not start"
+            time.sleep(0.05)
+
+    def visit(self, url, address, source=LAN, more=()):
+        host = url.split("/")[2]
+        port = 443 if url.startswith("https") else 80
+        return subprocess.run(inside("lan", "curl", "-sS", "-m", "3", "--noproxy", "*", "--interface", source, "--resolve", f"{host}:{port}:{address}", *more, url), text=True, capture_output=True)
+
+    def test_a_blocked_name_leads_to_the_page(self):
+        self.load()
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "www.casino.example.org", LAN), "192.0.2.1")
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "ads.example.com", LAN), "error 3")
+        self.assertIn("<strong>www.casino.example.org</strong> is blocked", self.visit("http://www.casino.example.org/x", "192.0.2.1").stdout)
+        self.assertIn(f"Your device: {LAN}", self.visit("https://www.casino.example.org/", "192.0.2.1", more=("--cacert", str(self.folder / "ca" / "ca.pem"))).stdout)
+        self.assertIn("certificate", self.visit("https://www.casino.example.org/", "192.0.2.1").stderr)
+        self.assertBlocked("lan", "192.0.2.1", 8080, reason="OSError", source=LAN)
+
+    def test_a_rule_leads_to_the_page(self):
+        self.load(rules=[{**self.OUT, "name": "no", "action": "deny", "destination": ["shop"]}, self.OUT], addresses=[{"name": "shop", "value": WAN}])
+        self.assertIn("is blocked", self.visit("http://shop.example.org/", WAN).stdout)
+        self.assertOpen("lan", self.SITE, 80, source=LAN)
+        self.assertOpen("lan", self.SITE, 443, source=LAN)
+
+    def test_nobody_else_gets_in(self):
+        self.load(rules=[self.OUT], isolated_devices=[{"name": "bad", "address": SECOND_PC}])
+        self.assertBlocked("lan", "10.1.0.1", 5380, source=LAN)
+        self.assertBlocked("wan", "198.51.100.1", 5380)
+        self.assertNotIn("is blocked", self.visit("http://casino.example.org/", "192.0.2.1", SECOND_PC).stdout)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,8 @@ Changes collect in a draft until you choose **Review and apply**. The page then 
 After you apply, you have 90 seconds to press **Keep the new rules**. If you do nothing, or the page no longer loads, the previous
 rules come back by themselves. So the way to undo a mistake is to wait.
 
+Changes to ad blocking, blocked apps, Activity and the Blocked page cannot lock you out, so they stay at once, without the question.
+
 ## 4. Let your devices on the internet
 
 Two things are needed, because one allows the traffic and the other shares the address:
@@ -62,7 +64,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 ## More networks
 
 - **VLANs** (Network): several separate networks on one cable. Your switch or access point must use the same numbers.
-- **Second internet connection** (Network): give a second port the zone WAN and an address, then choose which of the two is the backup.
+- **Second internet connection** (Network, **Internet (WAN)**): the list shows the ports that lead to the internet. Under **Add another internet port**, choose a port to turn it into a WAN, and set its address. With two, choose the **Main internet port**. The other one is then the backup.
   The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
 - **Static routes** (Network): only if another router inside leads to more networks.
@@ -125,6 +127,21 @@ Tell the people who use the network; in many places you must. Records are delete
 - "Not known" is traffic to a server whose name the device did not ask the firewall for, for example through a VPN of its own.
 - The firewall counts traffic with the internet, not between your own networks.
 
+## What was blocked, and a page that says so
+
+On **Blocked**, an admin can turn on records of what the firewall blocked for the devices inside: when, which device, which site or
+address, and why. The reason is a link to the rule, list or country behind it. Search, choose a period, or export the list. The records
+are off until you turn them on, and are deleted after 1, 7 or 30 days. Tell the people who use your networks. For https, the firewall
+sees the name of a site, not the full address of the page. If it does not know the name, it shows the IP address.
+
+**Show a page for blocked sites** answers the browser with "This site is blocked" and the contact that you enter, instead of "can't reach
+this page". It works for http, and for https sites where the browser tries http by itself. Sites that insist on https, such as YouTube
+and Facebook, still show an error. So do most apps. Blocked ads just stay away.
+
+**Show it for https sites too** needs a certificate from this firewall on every device. Install it only on your own devices. Whoever
+steals its key from the firewall could imitate any site for them. A device without it shows a security warning instead of the page.
+To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo systemctl restart fwcore-page`, and install it again.
+
 ## VPN
 
 1. On **VPN**, choose **Set up the VPN**. The internet address is the one that phones and laptops use to find your firewall. If it changes often, use a name from a dynamic DNS service.
@@ -169,7 +186,7 @@ You cannot change your own role or delete yourself, so one admin always remains.
 | A site abroad does not open | Look in the **Log** for a blocked country, and take that country off the page **Countries**. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
-What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-monitor -u fwcore-boot`.
+What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-monitor -u fwcore-boot`.
 What is in use: `sudo fwctl show`, or `sudo fwctl show devices`, `dns_filter`, `dashboard` or `activity`.
 
 ## What it does not do

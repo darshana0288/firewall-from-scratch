@@ -35,6 +35,9 @@ flowchart LR
 4. A confirm counts only with the one-time token and over a connection opened after the change.
 5. Without a confirm, or if the helper or the machine stops, the last confirmed version comes back.
 
+A change to only the DNS filter, activity, records or the page for blocked sites cannot take away the way to the firewall, so the engine
+confirms it itself. If its services do not start, it still goes back. `fwctl apply` always waits for a confirm.
+
 ## Addresses of the network ports
 
 A port can keep its settings from Ubuntu, or get a fixed or automatic address from the web page. The firewall writes
@@ -142,6 +145,23 @@ A failed download keeps the previous list.
 
 A decoy is one more address on the firewall's own port. The rules answer its pings, log every other packet to it and drop it, before
 anything else could allow it.
+
+## Page for blocked sites
+
+`fwcore-page` answers blocked visits with a small page. It is a service and a user of its own, without rights, because every device inside
+can talk to it. A blocked app, site or list for people (not ads) gets the DNS answer 192.0.2.1, an address that belongs to nobody. A few
+lines in `fwcore-filter` give that answer, because dnsmasq can only forward a list of names. nftables sends port 80 for that address to the
+service. Port 443 is refused at once, so that a browser tries http. Visits to other addresses go through the chain `blocked_80`, which
+repeats the order of the forward chain and sends to the page only what that chain would block. A device that comes in over the VPN may not
+send 192.0.2.1 through it, so with the filter on for the VPN, names do not exist as before.
+
+With https turned on, the service makes an authority once, in `/var/lib/fwcore-page`, and a certificate for each blocked name that a device
+asks for. Only `fwcore-page` can read the key.
+
+## Records of what was blocked
+
+`fwcore-monitor` keeps them. The DNS filter tells it each blocked name with the reason, and it follows the lines that nftables writes to the
+kernel log. An address gets the name that the same device looked up before. Tries within 10 minutes are one row.
 
 ## Second internet connection
 
