@@ -64,6 +64,30 @@ class FailoverTest(unittest.TestCase):
         self.assertIsNone(engine.follow_internet())
         self.assertIsNone(kernel.through)
 
+    def test_chosen_traffic_uses_the_other_port(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        kernel = FakeKernel()
+        kernel.ports["wan1"] = []
+        engine = Engine(Store(folder.name), kernel, lambda: 100.0)
+        choice = {"name": "tv", "port": "wan1", "source": ["10.1.0.5", "02:00:00:00:00:07"]}
+        engine.apply(json.dumps(two(wan_choices=[choice])), 600)
+        for match in ("ip saddr { 10.1.0.5 }", "ether saddr { 02:00:00:00:00:07 }"):
+            self.assertIn(f'ct state new ct mark 0 {match} counter ct mark set 2 comment "internet choice tv"', kernel.script)
+        ended = kernel.ended
+        for works, working in ((None, {"wan1"}), ({"wan0": True, "wan1": True}, {"wan1"}), ({"wan0": True, "wan1": False}, set()), (None, set()), ({"wan0": True, "wan1": True}, {"wan1"})):
+            kernel.works = works
+            engine.follow_internet()
+            self.assertEqual(kernel.chosen, ({"wan1": 2}, working))
+        self.assertEqual(kernel.ended - ended, 2)
+        engine.cancel()
+        engine.follow_internet()
+        self.assertEqual(kernel.chosen, ({}, set()))
+        for data, message in ((two(wan_choices=[{**choice, "port": "lan0"}]), "lan0"), (two(failover=None, wan_choices=[choice]), "two internet ports|only one port"),
+                              (two(wan_choices=[{**choice, "destination": ["02:00:00:00:00:07"]}]), "hardware")):
+            with self.assertRaisesRegex(ConfigError, message):
+                parse(data)
+
 
 if __name__ == "__main__":
     unittest.main()

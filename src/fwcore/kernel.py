@@ -122,6 +122,37 @@ def use_backup(port: str | None) -> bool:
     return True
 
 
+STEER_FIRST = 880  # the priority of our routing rules; the one for a mark comes after it, and its table is this number too
+
+
+def use_choices(ports: dict[str, int], working: set[str]) -> None:
+    """Send marked traffic through its port: {port: mark}. Without a way out there, it goes the normal way."""
+    wanted = {STEER_FIRST, *(STEER_FIRST + mark for mark in ports.values())} if ports else set()
+    now = {rule["priority"] for rule in json.loads(_tell("the way to the internet", "ip", "-j", "-4", "rule") or "[]") if STEER_FIRST <= rule["priority"] < STEER_FIRST + 10}
+    for number in sorted(now - wanted):
+        _tell("the way to the internet", "ip", "-4", "rule", "del", "priority", str(number))
+    if wanted - now:
+        # Our own networks and static routes go first; only the default route is another one.
+        if STEER_FIRST not in now:
+            _tell("the way to the internet", "ip", "-4", "rule", "add", "priority", str(STEER_FIRST), "lookup", "main", "suppress_prefixlength", "0")
+        for mark in sorted(set(ports.values())):
+            if STEER_FIRST + mark not in now:
+                _tell("the way to the internet", "ip", "-4", "rule", "add", "priority", str(STEER_FIRST + mark), "fwmark", f"{mark}/0xff", "lookup", str(STEER_FIRST + mark))
+    for port, mark in ports.items():
+        table = ["table", str(STEER_FIRST + mark)]
+        routes = json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "dev", port) or "[]") if port in working else []
+        router = next((route["gateway"] for route in routes if "gateway" in route), None)
+        if router:
+            _tell("the way to the internet", "ip", "route", "replace", "default", "via", router, "dev", port, "proto", "88", *table)
+            # Answers come in on a port that is not the main one.
+            strict = Path(f"/proc/sys/net/ipv4/conf/{port}/rp_filter")
+            with contextlib.suppress(OSError):
+                if strict.read_text(encoding="ascii").strip() == "1":
+                    strict.write_text("2", encoding="ascii")
+        else:
+            subprocess.run(["ip", "route", "flush", *table], capture_output=True, timeout=RELOAD_SECONDS)  # noqa: S607  (an error means that it is empty)
+
+
 def country_list() -> int | None:
     """When the list of countries was updated."""
     return countries.state()["updated"]

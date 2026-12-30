@@ -67,6 +67,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Second internet connection** (Network, **Internet (WAN)**): the list shows the ports that lead to the internet. Under **Add another internet port**, choose a port to turn it into a WAN, and set its address. With two, choose the **Main internet port**. The other one is then the backup.
   The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
+- **Traffic for a chosen internet port** (Network, with two internet ports): send some devices, services or addresses through the port you choose, for example the TV or a backup to the cloud through the second line. If that line has no internet, this traffic uses the other one until it is back. Open connections break at such a move.
 - **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device or one group off at once, also its open connections. It can still reach devices on its own network.

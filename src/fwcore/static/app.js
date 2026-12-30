@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null,
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [],
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -184,12 +184,16 @@ const ports = (text) => text.split(",").map(numberOr).filter((p) => p !== "");
 // Where a name is used, so it is not deleted from under a rule.
 function usedBy(kind, name) {
   const places = [];
-  if (kind === "services") draft.rules.forEach((r) => (r.services || []).includes(name) && places.push(`rule ${r.name}`));
+  if (kind === "services") {
+    draft.rules.forEach((r) => (r.services || []).includes(name) && places.push(`rule ${r.name}`));
+    draft.wan_choices.forEach((c) => (c.services || []).includes(name) && places.push(`internet choice ${c.name}`));
+  }
   if (kind === "addresses" || kind === "address_groups") {
     draft.rules.forEach((r) => [...(r.source || []), ...(r.destination || [])].includes(name) && places.push(`rule ${r.name}`));
     draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
     if (draft.isolated.includes(name) || draft.isolated_devices.some((d) => d.address === name)) places.push("isolated devices");
     dnsFilter().allow_for.forEach((e) => e.devices.includes(name) && places.push(`allowed site ${e.site}`));
+    draft.wan_choices.forEach((c) => [...(c.source || []), ...(c.destination || [])].includes(name) && places.push(`internet choice ${c.name}`));
     draft.friction.forEach((d) => slowDevices(d).includes(name) && places.push(`Friction Mode ${d.name}`));
     if (dnsFilter().skip.includes(name)) places.push("devices without the ad filter");
   }
@@ -212,7 +216,7 @@ function moveVlan(from, to = null) {
 function rename(kind, from, to) {
   if (kind === "vlans") return;
   const swap = (list) => (list || []).map((name) => name === from ? to : name);
-  for (const rule of draft.rules) {
+  for (const rule of [...draft.rules, ...draft.wan_choices]) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
     if (kind !== "services" && rule.source) rule.source = swap(rule.source);
     if (kind !== "services" && rule.destination) rule.destination = swap(rule.destination);
@@ -249,6 +253,13 @@ const KINDS = {
       { key: "to_address", label: "Send to address", type: "device", names: false, hint: "For example 10.2.0.10" },
       { key: "to_port", label: "Port on that device", type: "number", optional: true, hint: "Leave empty to use the same port" },
       { key: "log", label: "Write matches to the log", type: "bool" }],
+  },
+  wan_choices: {
+    title: "traffic for an internet port", fields: [{ ...NAME, hint: "Of your choice, for example tv or backups. Letters, digits, - and _" },
+      { key: "source", label: "Devices", type: "devices", hint: "Devices and groups. Empty means all of them" },
+      { key: "services", label: "Only these services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means all" },
+      { key: "destination", label: "Only to these addresses", type: "devices", macs: false, hint: "On the internet. Empty means everywhere" },
+      { key: "port", label: "Send it through", type: "select", options: () => Object.keys(draft.interfaces).filter((p) => draft.interfaces[p] === "WAN").sort().map((p) => [p, `${p}, ${draft.failover && draft.failover.backup === p ? "backup" : "main"}`]) }],
   },
   outbound_nat: {
     title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT", "VPN"]),
@@ -769,6 +780,10 @@ const PAGES = {
         wans.length === 2 && unplanned.length > 0 && h("p", { className: "notice" }, `Before you choose the main port, set with “Address” how ${unplanned.join(" and ")} gets its address. “Automatic” fits most internet connections.`),
         wans.length > 2 && h("p", { className: "notice" }, "A main port and a backup work with exactly two internet ports."),
         h("p", { className: "soft" }, "A port that you turn into an internet port stops giving addresses to devices, and the rules for its old zone no longer count for it. If the change cuts you off, the old settings come back after 90 seconds.")),
+      (wans.length === 2 || draft.wan_choices.length > 0) && part("Traffic for a chosen internet port", "Everything uses the main port, except what you send through the other one here, for example the TV or a backup to the cloud. If that port has no internet, this traffic uses the other one until it is back. The first match from the top counts.",
+        draft.failover && button("Add", () => edit("wan_choices", null, { port: draft.failover.backup }), "", { ariaLabel: "Add traffic for an internet port" }),
+        table("wan_choices", [["Name", (c) => c.name], ["Devices", (c) => shownDevices(c.source, "All")], ["Services", (c) => words(c.services, "All")], ["To", (c) => shownDevices(c.destination, "Everywhere")], ["Goes through", (c) => c.port]],
+          draft.failover ? "Nothing yet." : "Choose the main internet port above first.", true)),
       part("Who can reach what", null, null,
         h("p", { className: "soft" }, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
@@ -996,7 +1011,7 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
 };
 const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
@@ -1011,7 +1026,7 @@ function labelOf(section, key) {
 function changeList(changes) {
   if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");
   return h("ul", { className: "changes" }, changes.map((c) => h("li", { className: c.what },
-    h("strong", {}, c.what === "order" ? "Order of the rules" : `${SECTIONS[c.section] || c.section} ${c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]),
+    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]),
     c.what !== "removed" && c.fields.map(({ key, before, after }) => {
       const label = labelOf(c.section, key);
       return h("div", {}, label && `${label}: `, c.what !== "added" && [h("del", {}, shownValue(before, after)), " "], h("ins", {}, shownValue(after, before)));

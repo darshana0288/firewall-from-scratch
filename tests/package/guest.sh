@@ -59,6 +59,14 @@ answers() {  # what the device gets for a name: the page, or not the page. A tes
     done
     cat answer.log; return 1
 }
+slowed() {
+    for _ in $(seq 40); do
+        ip netns exec pc python3 -c 'import socket; print(socket.gethostbyname("www.reddit.com"))' > answer.log 2>&1
+        nft list set inet fwcore friction_sites > set.log; grep -q "192.168.78.10 . 151.101.1.1" set.log && return
+        sleep 1
+    done
+    cat answer.log set.log /run/fwcore-filter/sites.json; ls -l /run/fwcore-filter; journalctl -u fwcore-helper --no-pager | tail -5; return 1
+}
 recorded() {
     for _ in $(seq 50); do
         PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=fwcore --regid=fwcore --groups=fwcore-filter python3 -c '
@@ -116,6 +124,14 @@ EOF
     sed "s/$mac/02:00:00:00:00:99/" allowed.json > other.json
     check "applies it for another device" keep other.json
     check "the first device gets the page again" answers example.org page
+    # A DNS server that knows every name, because this machine may have no internet.
+    ip netns add far; ip link add far0 type veth peer name eth0 netns far; ip addr add 100.64.9.1/24 dev far0; ip link set far0 up
+    ip -n far addr add 100.64.9.2/24 dev eth0; ip -n far link set eth0 up; ip -n far link set lo up
+    ip netns exec far dnsmasq --conf-file=/dev/null --no-resolv --address=/#/151.101.1.1 --pid-file=/run/far.pid
+    sed 's/"1.1.1.1"/"100.64.9.2"/; s/"version": 1,/"version": 1, "friction": [{"name": "kids", "devices": ["kids"], "sites": ["reddit.com"], "works": 2, "stops": 60}],/' allowed.json > friction.json
+    check "applies Friction Mode for one site and a group" keep friction.json
+    check "it holds back this site for this device" slowed
+    kill "$(cat /run/far.pid)"; ip netns delete far
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running

@@ -122,6 +122,14 @@ for the chosen names. The list is in `/run`, so only in memory, and an address l
 addresses and not names, so another site at the same address is held back too, on that device. For this reason YouTube counts only as
 `googlevideo.com`, where the videos are; its pages come from servers that Google uses for everything.
 
+## Traffic through a chosen internet port
+
+nftables marks a new connection, before anything else, with the number of the port that was chosen for it, and later packets follow the first. A routing
+rule sends a mark to a table of its own (881 or 882), where the only route is the default one through that port. A rule before it looks at our own networks and
+static routes, so these stay reachable. `fwcore-helper` keeps the tables up to date every 5 seconds, from the same measurements that decide about the backup.
+Without internet on the port, its table is empty and the traffic goes the normal way. When any of this changes, the connection table is emptied. The port accepts
+answers although it is not the main one, because its `rp_filter` is set to 2 (loose) if it was 1.
+
 ## DNS filter
 
 `fwcore-filter.service` runs a second dnsmasq on port 5300, as a user of its own. nftables sends every DNS lookup of the filtered networks there,

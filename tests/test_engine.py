@@ -39,6 +39,9 @@ class FakeKernel:
         self.through = port
         return True
 
+    def use_choices(self, ports, working):
+        self.chosen = (ports, working)
+
     def country_list(self):
         return self.list_date
 

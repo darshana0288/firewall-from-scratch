@@ -166,6 +166,26 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
     return lines + page([], "deny *default")
 
 
+def wan_marks(config: Config) -> dict[str, int]:
+    """The mark for the traffic of each internet port that something was sent to by choice."""
+    return {port: number for number, port in enumerate(sorted(config.failover or ()), 1) if any(choice.port == port for choice in config.wan_choices)}
+
+
+def _choose_wan(config: Config) -> list[str]:
+    """Mark connections to the internet. The mark leads to a table with another default route, which fwcore-helper looks after."""
+    marks = wan_marks(config)
+    inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)]
+    if not marks or not inside:
+        return []
+    lines = []
+    for choice in config.wan_choices:
+        for service, source in itertools.product(choice.services or (None,), _match_source(choice.source, choice.source_macs)):
+            match = [f"iifname {_names(inside)} ct state new ct mark 0", *source, *_match_ip("daddr", choice.destination), *_match_service(service)]
+            lines.append(" ".join([*match, f'counter ct mark set {marks[choice.port]} comment "internet choice {choice.name}"']))
+    # Later packets of a connection follow the first one. What comes back finds its way by itself.
+    return [*lines, f"iifname {_names(inside)} ct direction original meta mark set ct mark"]
+
+
 def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
     return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
 
@@ -331,6 +351,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
+    steer = _choose_wan(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
         f"table inet {TABLE}",
@@ -340,6 +361,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         *_chain("input", "type filter hook input priority filter; policy drop;", inbound),
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
         *(line for port, (_, lines) in pages.items() for line in _chain(f"blocked_{port}", "", lines)),
+        *(_chain("internet_choice", "type filter hook prerouting priority mangle; policy accept;", steer) if steer else []),
         *_chain("prerouting", "type nat hook prerouting priority dstnat; policy accept;", dnat),
         *_chain("postrouting", "type nat hook postrouting priority srcnat; policy accept;", snat),
         "}",

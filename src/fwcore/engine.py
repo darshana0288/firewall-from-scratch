@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 
 from . import addresses, blocked, countries, diff, filter, monitor, page, services
 from . import kernel as real_kernel
-from .compiler import compile_config, rules_on
+from .compiler import compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
 from .schedule import is_on
 from .store import State, Store
@@ -64,6 +64,7 @@ class Engine:
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
+        self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
         self._macs: tuple[dict[str, str], float] = ({}, 0)  # the hardware address of each device, and until when to believe that
@@ -162,8 +163,10 @@ class Engine:
             if not ports:
                 if self._through is not None and self._kernel.use_backup(None):
                     self._through = None
+                self._choose_ports(None, {})
                 return None
             works = self._kernel.internet_works()
+            self._choose_ports(self._timed[1], works)
             if works is None:
                 return 5  # nobody measures, so everything stays as it is
             first, backup = ports
@@ -178,6 +181,21 @@ class Engine:
                 log.info("internet: %s", text)
                 self._note("internet", {"user": "firewall", "source": "local"}, text)
             return 5
+
+    def _choose_ports(self, config: Config | None, works: dict[str, bool] | None) -> None:
+        """Keep the ways for traffic that goes through a chosen port. A port without internet is left out."""
+        marks = wan_marks(config) if config else {}
+        if not marks and self._chosen == ((), set()):
+            return
+        before = self._chosen
+        if works is None:  # nobody measures: as before, or all of them at the start
+            working = before[1] & set(marks) if before and before[0] == config.wan_choices else set(marks)
+        else:
+            working = {port for port in marks if works.get(port)}
+        self._kernel.use_choices(marks, working)  # each time, because networkd takes away what it does not know
+        self._chosen = (config.wan_choices if config else (), working)
+        if before is not None and before != self._chosen:
+            self._kernel.end_connections()  # an open one would leave with the address of the other port
 
     def follow_friction(self) -> float | None:
         """Friction Mode: cut its devices off and let them back at irregular times. Return the seconds until the next step."""

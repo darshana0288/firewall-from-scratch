@@ -240,6 +240,18 @@ class Friction:
 
 
 @dataclass(frozen=True)
+class WanChoice:
+    """Traffic that goes to the internet through a chosen port."""
+
+    name: str
+    port: str
+    source: tuple[Range, ...]
+    source_macs: tuple[str, ...]  # a device matches by either one
+    destination: tuple[Range, ...]
+    services: tuple[Service, ...]
+
+
+@dataclass(frozen=True)
 class Activity:
     """Networks where the firewall records which sites the devices use."""
 
@@ -263,6 +275,7 @@ class Config:
     blocked: Blocked | None
     decoys: tuple[Decoy, ...]
     failover: tuple[str, str] | None  # the WAN port that is used, and the one for when it fails
+    wan_choices: tuple[WanChoice, ...]  # the first match counts
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -463,6 +476,20 @@ def _failover(item, zones: dict[str, str]) -> tuple[str, str] | None:
     if len(ports) != 2 or backup not in ports:
         raise ConfigError(f"{where}: this needs exactly two ports in the zone WAN, and one of them is the backup")
     return next(name for name in ports if name != backup), backup
+
+
+def _wan_choices(items, failover: tuple[str, str] | None, known: dict, services: dict) -> tuple[WanChoice, ...]:
+    found = []
+    for name, item, label in _named(items, "internet choice"):
+        item = _fields(item, label, ("name", "port"), {"source": [], "destination": [], "services": []})
+        if not failover:
+            raise ConfigError(f"{label}: this needs two internet ports; choose the main one on the page Network first")
+        source, source_macs = _devices(item["source"], known, f"{label}: devices")
+        destination, macs = _devices(item["destination"], known, f"{label}: destination")
+        if macs:
+            raise ConfigError(f"{label}: a hardware (MAC) address only works for the devices, not for the destination")
+        found.append(WanChoice(name, _choice(item["port"], f"{label}: port", failover), source, source_macs, destination, _resolve(item["services"], services, f"{label}: services")))
+    return tuple(found)
 
 
 def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
@@ -836,6 +863,7 @@ SECTIONS = {
     "blocked": None,
     "decoys": [],
     "failover": None,
+    "wan_choices": [],
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -1015,6 +1043,7 @@ def parse(data) -> Config:
         blocked=_blocked(top["blocked"]),
         decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
         failover=failover,
+        wan_choices=_wan_choices(top["wan_choices"], failover, addresses, services),
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

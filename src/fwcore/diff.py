@@ -36,6 +36,6 @@ def compare(old: dict | None, new: dict) -> list[dict]:
                 found.append({"section": section, "name": name, "what": what, "fields": fields})
         # The first rule that matches decides, so their order counts.
         both = [[name for name in items if name in before and name in after] for items in (before, after)]
-        if section == "rules" and both[0] != both[1]:
+        if section in ("rules", "wan_choices") and both[0] != both[1]:
             found.append({"section": section, "name": "", "what": "order", "fields": [{"key": "order", "before": both[0], "after": both[1]}]})
     return found

@@ -34,15 +34,21 @@ def through():
 
 @needs_root
 class RealFailoverTest(unittest.TestCase):
-    def test_moves_to_the_backup_and_back(self):
+    def elsewhere(self) -> bool:
+        """Run this test in a network of its own. True if that was done, False inside of it."""
         if os.environ.get("FW_FAILOVER_LAB") != "1":
-            done = subprocess.run(["unshare", "--net", "--mount", sys.executable, "-m", "unittest", "tests.netns.test_failover"], env={**os.environ, "FW_FAILOVER_LAB": "1"}, text=True, capture_output=True, timeout=100)
+            done = subprocess.run(["unshare", "--net", "--mount", sys.executable, "-m", "unittest", self.id()], env={**os.environ, "FW_FAILOVER_LAB": "1"}, text=True, capture_output=True, timeout=100)
             self.assertEqual(done.returncode, 0, done.stderr)
-            return
+            return True
         run("mount", "-t", "tmpfs", "lab", "/run")  # the names of our networks stay in here
         for n in (0, 1):
             run("ip", "netns", "add", f"far{n}")
         run("sh", "-ec", SETUP)
+        return False
+
+    def test_moves_to_the_backup_and_back(self):
+        if self.elsewhere():
+            return
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             (folder / "failover.json").write_text(json.dumps({"ports": ["wan0", "wan1"]}))
@@ -73,6 +79,40 @@ class RealFailoverTest(unittest.TestCase):
                 wait("wan0")
                 self.assertEqual(changed, [("way_gone", "wan0"), ("way_back", "wan0")])
                 self.assertEqual(run("ip", "route", "show", "default", "proto", "88").stdout, "")
+
+    def test_chosen_traffic_goes_through_the_other_port(self):
+        if self.elsewhere():
+            return
+        run("ip", "netns", "add", "pc")
+        run("sh", "-ec", "ip link add lan0 type veth peer name eth0 netns pc; ip addr add 10.1.0.1/24 dev lan0; ip link set lan0 up; ip -n pc link set lo up;"
+            "ip -n pc addr add 10.1.0.5/24 dev eth0; ip -n pc addr add 10.1.0.6/24 dev eth0; ip -n pc link set eth0 up; ip -n pc route add default via 10.1.0.1;"
+            "echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv4/conf/wan1/rp_filter")
+        serve = "import socket, sys\ns = socket.create_server(('', 80))\nwhile True:\n c, a = s.accept(); c.sendall(f'{sys.argv[1]} {a[0]}'.encode()); c.close()"
+        for n in (0, 1):
+            process = subprocess.Popen(["ip", "netns", "exec", f"far{n}", sys.executable, "-c", serve, f"far{n}"])
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        ask = "import socket, sys\ntry: print(socket.create_connection(('1.1.1.1', 80), 2, (sys.argv[1], 0)).recv(99).decode())\nexcept OSError as e: print(e)"
+
+        def use(device):
+            return run("ip", "netns", "exec", "pc", sys.executable, "-c", ask, device).stdout.strip()
+
+        real, works = mock.Mock(wraps=kernel, spec=kernel), {"wan0": True, "wan1": True}
+        for skipped in ("save_settings", "use_settings"):
+            setattr(real, skipped, mock.Mock())
+        real.setting_files.side_effect, real.warnings.side_effect, real.manages_addresses.side_effect, real.internet_works.side_effect = dict, lambda ports: [], lambda: True, lambda: works
+        rules = {"rules": [{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}], "outbound_nat": [{"name": "nat", "src_zone": "LAN"}]}
+        with tempfile.TemporaryDirectory() as name:
+            engine = Engine(Store(Path(name)), real)
+            engine.apply(json.dumps(two(**rules, wan_choices=[{"name": "tv", "port": "wan1", "source": ["10.1.0.5"], "services": ["web"]}])), 600)
+            time.sleep(0.5)
+            for wan1, tv in ((True, "far1 10.91.0.1"), (False, "far0 10.90.0.1"), (True, "far1 10.91.0.1")):
+                works["wan1"] = wan1
+                engine.follow_internet()
+                self.assertEqual((use("10.1.0.5"), use("10.1.0.6")), (tv, "far0 10.90.0.1"))
+            engine.cancel()
+            engine.follow_internet()
+            self.assertNotIn("88", run("ip", "rule").stdout)
 
 
 if __name__ == "__main__":

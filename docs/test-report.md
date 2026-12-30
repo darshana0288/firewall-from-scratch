@@ -137,6 +137,22 @@ The new pages were checked in a browser with sample data, on wide and phone scre
   address, groups, allowing and blocking again, search suggestions, the back button, reloading, and "Back to top".
 - The lab VM and the build environment built the same package file from the same source.
 
+2026-12-30, 1.2.0~rc3, with Friction Mode for groups and for chosen apps and sites:
+
+- Unit and web tests: 185 of 185 passed.
+- Network tests on the lab VM: 64 of 64 passed, and the VM's own network was unchanged.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed.
+- During a stop, an open connection to the chosen app ends, while another connection of the same device, and the same app on another device, go on.
+- The new form was checked in a browser with sample data, wide and phone. Not tried yet with the real YouTube or TikTok.
+
+2026-12-30, 1.2.0~rc4, with traffic for a chosen internet port:
+
+- Unit and web tests: @UNIT@
+- Network tests on the lab VM: @VM@
+- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: Friction Mode for one site, through the installed services and their real rights.
+- With two simulated internet connections, a chosen device used the second one, moved to the first when the second had no internet, and moved back.
+  Another device stayed on the first one all the time. Not tried with a second real provider: the lab VM has one internet connection.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
