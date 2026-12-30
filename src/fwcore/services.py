@@ -4,6 +4,8 @@ from .model import SECURE_DNS_PORT, Config
 DNS_FILE = "dnsmasq.conf"
 LEASES = "/var/lib/fwcore-dns/leases"
 LEASE_TIME = "12h"
+SCRIPT = "/usr/share/fwcore/lease-seen"
+VENDORS = "/var/lib/fwcore-dns/vendors"
 
 
 def render(config: Config) -> dict[str, str]:
@@ -36,6 +38,9 @@ def render(config: Config) -> dict[str, str]:
         lines += [
             "dhcp-authoritative",
             f"dhcp-leasefile={LEASES}",
+            # Notes what kind of system a device says it has, such as MSFT 5.0.
+            f"dhcp-script={SCRIPT}",
+            "script-on-renewal",
             # Browsers ask for "wpad" to find a proxy, so no device may take that name.
             "dhcp-name-match=set:no-name,wpad",
             "dhcp-ignore-names=tag:no-name",

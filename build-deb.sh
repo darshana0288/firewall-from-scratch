@@ -13,6 +13,7 @@ install -d "$root/DEBIAN" "$root/usr/share/fwcore/fwcore/static" "$root/usr/shar
 install -m 644 src/fwcore/*.py "$root/usr/share/fwcore/fwcore/"
 install -m 644 src/fwcore/static/* "$root/usr/share/fwcore/fwcore/static/"
 install -D -m 755 packaging/fwctl "$root/usr/sbin/fwctl"
+install -m 755 packaging/lease-seen "$root/usr/share/fwcore/lease-seen"
 install -D -m 644 -t "$root/usr/lib/systemd/system" packaging/*.service
 install -D -m 644 packaging/sysusers.conf "$root/usr/lib/sysusers.d/fwcore.conf"
 install -m 755 packaging/postinst packaging/prerm packaging/postrm "$root/DEBIAN/"

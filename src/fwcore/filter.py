@@ -40,18 +40,22 @@ URLS = {
     "social": _SOURCE + "social-onlydomains.txt",
     # Always used: servers for encrypted DNS, which would go around the filter.
     "bypass": _SOURCE + "doh-onlydomains.txt",
+    # For templates without VPNs: the servers of VPN services, and those above.
+    "vpn": _SOURCE + "doh-vpn-proxy-bypass-onlydomains.txt",
 }
+# Without these, devices think that they have no internet, also when their allowed sites work.
+CHECKS = ("msftconnecttest.com", "msftncsi.com", "captive.apple.com", "connectivitycheck.gstatic.com", "connectivitycheck.android.com", "clients3.google.com", "connectivity-check.ubuntu.com", "detectportal.firefox.com")
 # Firefox and Apple devices ask for these names, and use the DNS of the network when they do not exist.
 CANARIES = ("use-application-dns.net", "mask.icloud.com", "mask-h2.icloud.com")
 PAGE_DNS = "127.0.0.1#5302"  # answers every name with the address of the page for blocked sites
-NO_PAGE = {"ads", "ads_strict", "bypass"}  # nobody visits these; an ad inside a page must just stay away
+NO_PAGE = {"ads", "ads_strict", "bypass", "vpn"}  # nobody visits these; an ad inside a page must just stay away
 MAX_LIST = 40 * 1024 * 1024
 MIN_NAMES = 100  # fewer means that it is not the list
 UPDATE_SECONDS, RETRY_SECONDS = 24 * 3600, 15 * 60
 SHOW_SECONDS = 3  # how often the numbers are written for the web page
 RECENT, MOST_NAMES = 200, 5000
 _DOMAIN = re.compile(r"(?=.{4,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]")
-_LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN|(reply|cached|cached-stale) (\S+) is " + re.escape(PAGE_ADDRESS) + r"$)")
+_LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN|(reply|cached|cached-stale|config) (\S+) is " + re.escape(PAGE_ADDRESS) + r"$)")
 _ANSWER = re.compile(r"dnsmasq\[\d+\]: (\d+) ([0-9.]{7,15})/\d+ (?:query\[[^]]*\] (\S+) from |(?:reply|cached|cached-stale) \S+ is ([0-9.]{7,15})$)")
 MONITOR = "/run/fwcore-monitor/names.sock"
 log = logging.getLogger("fwcore")
@@ -61,7 +65,7 @@ def render(config: Config) -> dict[str, str]:
     """Return {file name: content} with what the service must do, or nothing when it is off."""
     chosen, watch = config.dns_filter, config.watched
     names = sorted({name for entry in config.interrupted for name in entry.sites})
-    if not chosen and not watch and not names:
+    if not chosen and not watch and not names and not config.filtering:
         return {}
     wanted = {}
     if chosen:
@@ -74,6 +78,17 @@ def render(config: Config) -> dict[str, str]:
         wanted |= {"apps": chosen.apps, "own": chosen.block}
         if chosen.safe:
             wanted["safe"] = chosen.safe
+        if config.blocked:
+            wanted["record"] = True
+    if config.filtering:
+        wanted["templates"] = [{
+            "port": port, "name": each.name, "only": each.only, "lists": [*each.lists, *(["vpn"] if each.vpn != "allow" else [])], "safe": each.safe,
+            "allow": sorted({*each.allow, *(name for app in each.apps for name in APPS[app].split())}) if each.only else each.allow,
+            "block": sorted({*each.block, *(name for app in each.apps for name in APPS[app].split())}) if not each.only else each.block,
+        } for port, each in config.filtering]
+        wanted |= {"template_networks": sorted(config.network_services)}
+        if config.block_page:
+            wanted["template_page"] = True
         if config.blocked:
             wanted["record"] = True
     if watch:  # the monitor needs the names that these devices look up
@@ -136,7 +151,7 @@ class Counter:
         if today != self.day:
             self.day, self.asked, self.blocked, self.names, self.devices = today, 0, 0, collections.Counter(), {}
 
-    def line(self, text: str) -> None:
+    def line(self, text: str, tell=None) -> None:
         match = _LINE.match(text)
         if not match:
             return
@@ -154,7 +169,7 @@ class Counter:
             name = name.lower()
             if not _DOMAIN.fullmatch(name):
                 return
-            self._tell(client, name)
+            (tell or self._tell)(client, name)
             self.names[name] += 1
             if len(self.names) > MOST_NAMES:
                 self.names = collections.Counter(dict(self.names.most_common(MOST_NAMES // 2)))
@@ -250,7 +265,7 @@ class Lists:
 
     def __init__(self, folder: Path, wanted, fetch=fetch, clock=time.time):
         self._folder, self._fetch, self._clock = folder, fetch, clock
-        self.wanted = [name for name in (*wanted, "bypass") if name in URLS]
+        self.wanted = [name for name in dict.fromkeys((*wanted, "bypass")) if name in URLS]
         self._tried, self.problems = {}, {}
 
     def _file(self, name: str) -> Path:
@@ -284,16 +299,17 @@ class Lists:
                 self.problems[name] = str(error)[:200]
         return new
 
-    def names(self, without=()) -> set[str]:
+    def names(self, wanted) -> set[str]:
+        """The names on these lists."""
         found = set()
-        for name in set(self.wanted) - set(without):
+        for name in wanted:
             if self._file(name).exists():
                 found |= read_list(self._file(name).read_text(encoding="utf-8"))
         return found
 
-    def which(self, name: str) -> str | None:
+    def which(self, name: str, wanted=None) -> str | None:
         """The first list that blocks this name."""
-        for each in self.wanted:
+        for each in self.wanted if wanted is None else wanted:
             with contextlib.suppress(OSError, ValueError), open(self._file(each), "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 part = name.encode()
                 while part:
@@ -315,8 +331,26 @@ def why(name: str, wanted: dict, lists: Lists) -> str | None:
         if APP_OF.get(part) in wanted["apps"]:
             return f"app:{APP_OF[part]}"
         part = part.partition(".")[2]
-    found = lists.which(name)
+    found = lists.which(name, [*wanted["lists"], "bypass"])
     return f"list:{found}" if found else None
+
+
+def template_why(template: dict, lists: Lists, name: str) -> str | None:
+    """The same for a network template."""
+    found = None if template["only"] or _under(name, set(template["block"])) else lists.which(name, [*template["lists"], "bypass"])
+    return f"list:{found}" if found and found != "vpn" else f"template:{template['name']}"
+
+
+def template_servers(template: dict, blocked: set[str], page=frozenset()) -> str:
+    """The names of a network template as settings for dnsmasq."""
+    if not template["only"]:
+        return servers(blocked | set(template["block"]), template["allow"], template["block"], page, safesearch.names(template["safe"]))
+    names, strict = {*template["allow"], *CHECKS}, set(safesearch.names(template["safe"]))
+    wide = {name for name in names if not _under(name.partition(".")[2], names)}
+    lines = [f"server=/{name}/127.0.0.1" for name in sorted(wide - strict)] + [f"server=/{name}/127.0.0.1#{safesearch.PORT}" for name in sorted(strict) if _under(name, wide)]
+    # A blocked name under an allowed one. The lists count here too, but not for a name that was allowed by hand.
+    inside = {name for name in blocked if name not in names and _under(name, wide)} | {name for name in template["block"] if _under(name, wide)}
+    return "\n".join([*lines, *(f"server=/{name}/" for name in sorted((inside | set(CANARIES)) - names - strict))]) + "\n"
 
 
 def page_answer(question: bytes) -> bytes | None:
@@ -343,9 +377,9 @@ def _answer_for_page(s: socket.socket) -> None:
                 s.sendto(answer, client)
 
 
-def _command(networks, port: int, *more: str) -> list[str]:
+def _command(networks, port: int, *more: str, server: str = "--server=127.0.0.1") -> list[str]:
     return ["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--pid-file=", f"--port={port}", "--bind-dynamic", "--except-interface=lo",
-            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", "--server=127.0.0.1", "--cache-size=5000", *more,
+            *(f"--interface={name}" for name in networks), "--no-hosts", "--no-resolv", server, "--cache-size=5000", *more,
             f"--user={pwd.getpwuid(os.getuid()).pw_name}",  # started without root, there is nothing to switch
             "--log-queries=extra", "--log-facility=-"]
 
@@ -359,27 +393,37 @@ def tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], "listen": [], "sites": [], "safe": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
-    lists, names_of = Lists(Path(state), wanted["lists"]), Names([])
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], "templates": [], "template_networks": [], "template_page": False, "listen": [], "sites": [], "safe": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
+    templates, general = wanted["templates"], [*wanted["lists"], "bypass"]
+    lists, names_of = Lists(Path(state), [*wanted["lists"], *(name for each in templates for name in each["lists"])]), Names([])
     reason = functools.lru_cache(4096)(lambda name: why(name, wanted, lists))
+    reasons = {each["port"]: functools.lru_cache(4096)(functools.partial(template_why, each, lists)) for each in templates}
 
-    def tell(client: str, name: str) -> None:
-        by = reason(name)
+    def tell(client: str, name: str, reason=reason) -> None:
+        by = reason(name) if wanted["record"] else None
         if by:
             names_of.send(client, name, None, by)
 
-    counter = Counter(tell=tell) if wanted["record"] else Counter()
+    counter = Counter(tell=tell)
     status = Path(run) / "status.json"
     # One dnsmasq for each: its port, its names, and what it allows.
     filters = [(FILTER_PORT, Path(run) / "names.conf", wanted["allow"])] if wanted["networks"] else []
     filters += [(each["port"], Path(run) / f"names-{each['port']}.conf", [*wanted["allow"], *each["allow"]]) for each in wanted["exceptions"]]
     size, allowed, strict = 0, {}, safesearch.names(wanted["safe"])
+    of_template = [(each["port"], Path(run) / f"names-{each['port']}.conf", each) for each in templates]
 
     def write_names() -> None:
         nonlocal size, allowed
-        reason.cache_clear()
-        page_names = lists.names(NO_PAGE) | set(wanted["block"]) if wanted["page"] else set()
-        blocked = lists.names() | set(wanted["block"]) - set(wanted["own"])
+        for each in (reason, *reasons.values()):
+            each.cache_clear()
+        for _, file, each in of_template:
+            used = [*each["lists"], "bypass"]
+            page_names = lists.names(set(used) - NO_PAGE) | set(each["block"]) if wanted["template_page"] else set()
+            write_file(file, template_servers(each, lists.names(used), page_names), 0o640)
+        if not filters:
+            return
+        page_names = lists.names(set(general) - NO_PAGE) | set(wanted["block"]) if wanted["page"] else set()
+        blocked = lists.names(general) | set(wanted["block"]) - set(wanted["own"])
         for port, file, allow in filters:
             text = servers(blocked, allow, wanted["own"], page_names, strict)
             if port == FILTER_PORT:
@@ -389,15 +433,19 @@ def serve(settings: str, state: str, run: str) -> int:
         allowed = {name: reason(name) for _, _, allow in filters for name in allow}
 
     commands = []
-    if strict:
-        safesearch.Safe(wanted["safe"]).serve()
-    if wanted["page"]:
+    safe = list(dict.fromkeys([*wanted["safe"], *(name for each in templates for name in each["safe"])]))
+    if safe:
+        safesearch.Safe(safe).serve()
+    if wanted["page"] or wanted["template_page"]:
         host, _, port = PAGE_DNS.partition("#")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind((host, int(port)))
         threading.Thread(target=_answer_for_page, args=(s,), daemon=True).start()
-    if wanted["networks"]:
+    filtering = bool(filters or of_template)
+    if filtering:
         write_names()
+        # In the template that allows only some sites, no other name has a server to ask.
+        commands += [_command(wanted["template_networks"], port, f"--servers-file={file}", **({"server": "--address=/#/" + PAGE_ADDRESS * wanted["template_page"]} if each["only"] else {})) for port, file, each in of_template]
         commands += [_command(wanted["networks"], port, f"--servers-file={file}") for port, file, _ in filters]
     if wanted["watch"] or wanted["listen"]:
         commands.append(_command(wanted["listen"] or wanted["watch"], WATCH_PORT))
@@ -416,7 +464,7 @@ def serve(settings: str, state: str, run: str) -> int:
             try:
                 if lists.update():
                     write_names()
-                    for dnsmasq in running[:len(filters)]:
+                    for dnsmasq in running[:len(of_template) + len(filters)]:
                         dnsmasq.send_signal(signal.SIGHUP)  # reads the names again, without a gap
             except Exception:
                 log.exception("updating the lists failed")
@@ -448,7 +496,7 @@ def serve(settings: str, state: str, run: str) -> int:
 
     readers = []
     for number, dnsmasq in enumerate(running):
-        use = [counter.line] if number < len(filters) else []
+        use = [functools.partial(counter.line, tell=functools.partial(tell, reason=reasons[of_template[number][0]]))] if number < len(of_template) else [counter.line] if number < len(of_template) + len(filters) else []
         if wanted["watch"]:
             use.append(Names(wanted["watch_addresses"]).line)
         if wanted["sites"]:
@@ -458,7 +506,7 @@ def serve(settings: str, state: str, run: str) -> int:
     for _ in running:
         started.acquire()
     if all(dnsmasq.poll() is None for dnsmasq in running):
-        for work in (update, show) if wanted["networks"] else ():
+        for work in (update, show) if filtering else ():
             threading.Thread(target=work, daemon=True).start()
         threading.Thread(target=save, daemon=True).start()
         tell_systemd("READY=1")

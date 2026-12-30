@@ -237,6 +237,48 @@ class FilterTest(ServiceTest):
 
 @needs_root
 @unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class TemplateTest(FilterTest):
+    """Two devices with two network templates, next to the filter for everyone."""
+
+    TEMPLATES = [{"name": "kids", "devices": [SECOND_PC], "block": ["news.example.com"], "safe": ["search"], "vpn": "block"},
+                 {"name": "school", "devices": [LAN], "access": "only", "allow": ["example.com"], "block": ["chat.example.com"]}]
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.process.terminate()
+        cls.process.wait()
+        (cls.folder / "state" / "vpn.txt").write_text("vpn.example.org\n")
+        cls.config = {"dns_filter": {**cls.FILTER, "skip": []}, "network_templates": cls.TEMPLATES}
+        cls.settings.write_text(filter.render(parse(lab(**SERVICES, **cls.config)))[filter.FILTER_FILE])
+        cls.serve(cls.settings, cls.folder, ":5321 ")
+
+    def load(self, **more):
+        super().load(**{**self.config, **more})
+
+    def test_names(self):
+        self.load()
+        for device, name, answer in ((SECOND_PC, "www.example.com", "203.0.113.6"), (SECOND_PC, "news.example.com", "error 3"), (SECOND_PC, "vpn.example.org", "error 3"),
+                                     (SECOND_PC, "www.bing.com", "203.0.113.8"), (SECOND_PC, "ads.example.com", "203.0.113.6"),
+                                     (LAN, "news.example.com", "203.0.113.6"), (LAN, "chat.example.com", "error 3"), (LAN, "example.org", "error 3"), (LAN, "www.bing.com", "error 3")):
+            self.assertEqual(self.ask("lan", "dns", "10.1.0.1", name, device), answer, (name, device))
+            self.assertEqual(self.ask("lan", "dns", "9.9.9.9", name, device), answer, (name, device))
+
+    def test_vpn_is_blocked_only_there(self):
+        self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])
+        handshake = "import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], 0)); s.sendto(b'\\1\\0\\0\\0' + bytes(144), ('" + WAN + "', 9999)); s.settimeout(2)\n"
+        handshake += "try: print(len(s.recv(999)) > 0)\nexcept OSError: print(False)"
+        for device, works in ((LAN, "True"), (SECOND_PC, "False")):
+            self.assertEqual(run(*inside("lan", sys.executable, "-c", handshake, device)).stdout.strip(), works, device)
+        self.assertOpen("lan", WAN, 9999, kind="udp", source=SECOND_PC)  # other traffic on that port works
+
+    # What the class before tests is not about templates.
+    test_blocked_names_do_not_exist = test_safe_search = test_a_site_allowed_for_one_device = test_encrypted_dns_is_refused = None
+    test_devices_get_addresses_and_names = test_no_device_can_become_the_proxy = test_dns_answers_only_where_it_is_on = test_a_vlan_is_a_network_of_its_own = test_guests_may_use_it_and_isolated_devices_may_not = None
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
 class ActivityTest(ServiceTest):
     """Names from the DNS filter and bytes from the kernel come together."""
 

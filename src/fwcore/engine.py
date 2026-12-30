@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services
+from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services, terminal
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
@@ -45,7 +45,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info"}
 
 
 @dataclass(frozen=True)
@@ -366,13 +366,33 @@ class Engine:
         """The devices in our networks, with the maker of their network card."""
         return self._kernel.devices()
 
+    def terminal(self, text: str, admin: bool, who: dict) -> str:
+        """One command of the terminal on the web page. Only those in terminal.py exist."""
+        try:
+            name = terminal.words_of(text)[0]
+            command = terminal.COMMANDS[name]
+            if command.admin and admin is not True:
+                raise ApplyError("this command needs an admin")
+            if command.admin and name != "rules" and self._store.state().pending is not None:
+                raise ApplyError("a change is still waiting for a confirm; try again after it")
+            self._note("terminal", who, text)
+            return terminal.run(text)
+        except terminal.TerminalError as error:
+            raise ApplyError(str(error)) from None
+
     def dns_filter(self) -> dict | None:
         """What the DNS filter blocked today, and the state of its lists. None when it does not run."""
         return self._kernel.filter_status()
 
     def vpn(self) -> dict:
         """The public key of the VPN, and when each device was last there."""
-        return {"public_key": self._kernel.vpn_public_key(), "devices": self._kernel.vpn_devices()}
+        return {"public_key": self._kernel.vpn_public_key(), "devices": self._kernel.vpn_devices(), "services": self._kernel.vpn_services()}
+
+    def vpn_key(self, private: str, preshared: str, who: dict) -> dict:
+        """Keep the key of a VPN service. It works only once a version names it."""
+        public = self._kernel.save_vpn_key(private, preshared)
+        self._note("vpn service key", who, "a key for a VPN service was saved")
+        return {"key": public}
 
     def audit_read(self, limit: int = 200) -> list:
         return self._audit.read(limit) if self._audit else []
@@ -380,7 +400,7 @@ class Engine:
     def audit_add(self, event: str, who: dict, detail: str = "") -> None:
         """Let the web app record logins. It cannot fake or remove rule changes."""
         if event not in ("login", "login failed", "locked", "logout", "admin set up", "backup", "backup opened",
-                         "login created", "login link made", "role changed", "user deleted"):
+                         "terminal unlocked", "login created", "login link made", "role changed", "user deleted"):
             raise ApplyError("unknown event")
         self._note(event, who, detail)
 

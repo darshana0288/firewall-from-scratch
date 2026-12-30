@@ -144,7 +144,7 @@ class ListsTest(unittest.TestCase):
     def test_fetches_once_a_day(self):
         self.assertTrue(self.lists.update())
         self.assertEqual(self.asked, [filter.URLS["ads"], filter.URLS["bypass"]])
-        self.assertEqual(len(self.lists.names()), 200)
+        self.assertEqual(len(self.lists.names(self.lists.wanted)), 200)
         self.assertFalse(self.lists.update())
         self.now += filter.UPDATE_SECONDS + 1
         self.assertTrue(self.lists.update())
@@ -157,7 +157,7 @@ class ListsTest(unittest.TestCase):
             self.now += filter.UPDATE_SECONDS + 1
             with self.assertLogs("fwcore"):
                 self.lists.update()
-            self.assertEqual(len(self.lists.names()), 200)
+            self.assertEqual(len(self.lists.names(self.lists.wanted)), 200)
             self.assertTrue(self.lists.show()["ads"]["problem"])
             count = len(self.asked)
             self.assertFalse(self.lists.update())

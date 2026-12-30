@@ -223,6 +223,17 @@ class LimitTest(NetLab):
         self.assertTrue(5 < both < 11, both)
         self.assertGreater(self.speeds(("u", LAN), seconds=1)[0], 50)
 
+    def test_a_network_and_a_template(self):
+        rules = [{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}]
+        # The whole network has 10, each device by itself, and SECOND_PC has 4 from its template.
+        self.load(lab(rules=rules, limits=[{"name": "lan", "networks": ["lan0"], "down": 10, "up": 10}], network_templates=[{"name": "slow", "devices": [SECOND_PC], "down": 4, "up": 4}]))
+        for way in "du":
+            for speed, limit in zip(self.speeds((way, LAN), (way, SECOND_PC)), (10, 4)):
+                self.assertTrue(limit * 0.5 < speed < limit * 1.1, (way, limit, speed))
+        self.load(lab(rules=rules, limits=[{"name": "lan", "networks": ["lan0"], "down": 10, "together": True}]))
+        both = sum(self.speeds(("d", LAN), ("d", SECOND_PC)))
+        self.assertTrue(5 < both < 11, both)
+
     def test_others_and_other_times_are_not_limited(self):
         self.limit(devices=[SECOND_PC], down=5, up=5)
         self.assertGreater(self.speeds(("d", LAN), seconds=1)[0], 50)

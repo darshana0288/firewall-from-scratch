@@ -8,10 +8,15 @@ file that matches a port. Removing ours brings back the settings from Ubuntu.
 A VLAN is an extra interface on a port. It has a file that creates it, and the
 file of its port must name it. The VPN is an extra interface too.
 """
+import base64
+
+from .compiler import SERVICE_MARK as SERVICE_FIRST_MARK
+from .compiler import service_marks
 from .model import VPN_INTERFACE, Config
 
 PREFIX, SUFFIX, DEVICE = "05-fwcore-", ".network", ".netdev"
 VPN_KEY = "/etc/fwcore/vpn.key"  # the private key stays out of versions and backups
+SERVICE_FIRST, SERVICE_TABLE = 870, 1000  # the priority of the routing rules, and the tables with the way to each service
 _NOTE = "# Written by the firewall. Change it on the web page; edits here are lost."
 VPN_FILE = f"{PREFIX}{VPN_INTERFACE}{DEVICE}"
 
@@ -55,7 +60,25 @@ def render(config: Config) -> dict[str, str]:
         files[VPN_FILE] = "\n".join(lines) + "\n"
         files[f"{PREFIX}{VPN_INTERFACE}{SUFFIX}"] = (
             f"{_NOTE}\n[Match]\nName={VPN_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.vpn.address}\n")
+    marks = service_marks(config)
+    for service in config.vpn_services:
+        name, mark = service.interface, marks[service.interface]
+        key = key_file(service.key)
+        lines = [_NOTE, "[NetDev]", f"Name={name}", "Kind=wireguard", "", "[WireGuard]", f"PrivateKeyFile={key}", "", "[WireGuardPeer]", f"PublicKey={service.public_key}",
+                 *([f"PresharedKeyFile={key}.psk"] if service.preshared else []), "AllowedIPs=0.0.0.0/0", f"Endpoint={service.server}:{service.port}", "PersistentKeepalive=25"]
+        files[f"{PREFIX}{name}{DEVICE}"] = "\n".join(lines) + "\n"
+        # Answers from the whole internet come in here, though the main way there is another port. Our own networks go first.
+        files[f"{PREFIX}{name}{SUFFIX}"] = "\n".join([
+            _NOTE, "[Match]", f"Name={name}", "", "[Link]", "RequiredForOnline=no", "", "[Network]", "LinkLocalAddressing=no", "DHCP=no", "IPv4ReversePathFilter=loose", f"Address={service.address.ip}/32", "",
+            "[Route]", "Destination=0.0.0.0/0", "Scope=link", f"Table={SERVICE_TABLE + mark}", "",
+            "[RoutingPolicyRule]", f"Priority={SERVICE_FIRST + 2 * (mark - SERVICE_FIRST_MARK)}", f"FirewallMark={mark}/0xff", "Table=main", "SuppressPrefixLength=0", "",
+            "[RoutingPolicyRule]", f"Priority={SERVICE_FIRST + 2 * (mark - SERVICE_FIRST_MARK) + 1}", f"FirewallMark={mark}/0xff", f"Table={SERVICE_TABLE + mark}"]) + "\n"
     return files
+
+
+def key_file(public_key: str) -> str:
+    """Where the private key for this public one is. It stays out of versions and backups too."""
+    return f"/etc/fwcore/vpn-{base64.b64decode(public_key).hex()}.key"
 
 
 def created(files) -> set[str]:

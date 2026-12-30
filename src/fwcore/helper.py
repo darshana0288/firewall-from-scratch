@@ -32,6 +32,8 @@ _ARGUMENTS = {
     "traffic": ("limit", "older"),
     "leases": (),
     "vpn": (),
+    "vpn_key": ("private", "preshared", "who"),
+    "terminal": ("text", "admin", "who"),
     "dns_filter": (),
     "devices": (),
     "audit_read": ("limit",),

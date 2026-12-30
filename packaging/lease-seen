@@ -1,0 +1,10 @@
+#!/bin/sh
+# dnsmasq runs this when a device gets an address or renews it: ACTION MAC ADDRESS NAME.
+# It notes the "vendor class" of the device, one line for each MAC, so that the web page can show the right picture.
+case "$1" in add|old) ;; *) exit 0 ;; esac
+[ -n "$DNSMASQ_VENDOR_CLASS" ] || exit 0
+file=${VENDORS:-/var/lib/fwcore-dns/vendors}
+{
+    grep -v "^$2 " "$file" 2>/dev/null | tail -n 2000
+    printf '%s %.100s\n' "$2" "$(printf '%s' "$DNSMASQ_VENDOR_CLASS" | tr -cd '[:print:]')"
+} > "$file.new" && mv "$file.new" "$file"

@@ -191,7 +191,7 @@ class BlockedTest(unittest.TestCase):
             lists = Lists(Path(folder), ["ads", "adult"])
             for name, text in (("ads", "ads.net\ntrack.org\n"), ("adult", "adult.net\n")):
                 lists._file(name).write_text(text)
-            wanted = {"own": ["casino.net"], "apps": ["TikTok"]}
+            wanted = {"own": ["casino.net"], "apps": ["TikTok"], "lists": ["ads", "adult"]}
             for name, reason in (("www.casino.net", "own"), ("v16.tiktokcdn.com", "app:TikTok"), ("x.track.org", "list:ads"), ("adult.net", "list:adult"), ("rack.org", None), ("xads.net", None)):
                 self.assertEqual(why(name, wanted, lists), reason, name)
 

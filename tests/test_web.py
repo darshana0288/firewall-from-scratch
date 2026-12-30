@@ -57,7 +57,7 @@ class WebTest(unittest.TestCase):
         return connection
 
     def request(self, method, path, data=None, connection=None, **headers):
-        connection = connection or self.connect()
+        own, connection = connection is None, connection or self.connect()
         base = {"Origin": f"https://127.0.0.1:{self.port}", "Content-Type": "application/json"} if method == "POST" else {}
         if self.cookie:
             base["Cookie"] = self.cookie
@@ -67,6 +67,8 @@ class WebTest(unittest.TestCase):
         connection.request(method, path, json.dumps(data) if data is not None else None, merged)
         self.reply = connection.getresponse()
         body = self.reply.read()
+        if own:
+            connection.close()
         return self.reply.status, json.loads(body) if "json" in self.reply.headers["Content-Type"] else body.decode()
 
     def post(self, path, data=None, **options):
@@ -194,6 +196,42 @@ class WebTest(unittest.TestCase):
         with mock.patch.object(web.speedtest, "run", side_effect=OSError("no answer")):
             self.assertEqual(self.post("/api/speedtest", {}), (409, {"error": "no answer"}))
 
+    @unittest.skipUnless(shutil.which("wg"), "needs wireguard-tools")
+    def test_key_of_a_vpn_service_goes_only_to_the_helper(self):
+        self.sign_in()
+        private = subprocess.run(["wg", "genkey"], capture_output=True, text=True, check=True).stdout.strip()
+        public = subprocess.run(["wg", "pubkey"], input=private, capture_output=True, text=True, check=True).stdout.strip()
+        file = f"[Interface]\nPrivateKey = {private}\nAddress = 10.2.0.2/32, 2a07:b944::2/128\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = {public}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.9:51820\n"
+        self.config["vpn_services"] = []
+        status, answer = self.post("/api/vpn/service", {"config": self.config, "name": "proton", "file": file})
+        self.assertEqual((status, answer.get("service")), (200, {"name": "proton", "server": "203.0.113.9", "port": 51820, "public_key": public, "address": "10.2.0.2/32", "key": public, "preshared": False}))
+        self.assertEqual(self.kernel.saved, (private, ""))
+        self.assertNotIn(private, json.dumps(answer))
+        self.assertEqual(self.post("/api/vpn/service", {"config": self.config, "name": "proton", "file": "hello"})[0], 409)
+
+    def test_terminal(self):
+        self.sign_in()
+        run = lambda text, **more: self.post("/api/terminal", {"text": text, **more})  # noqa: E731
+        self.assertIn("ping google.com", run("help")[1]["text"])
+        for text in ("bash", "sudo su", "ping 1.1.1.1; reboot", "log $(id)", "cat /etc/shadow", "", "log -f", "ping -f"):
+            self.assertEqual(run(text)[0], 409, text)
+        with mock.patch("fwcore.terminal._tool", return_value="table inet fwcore") as tool:
+            self.assertEqual(run("rules", yes=True), (200, {"needs": "admin"}))
+            tool.assert_not_called()
+            self.assertEqual(self.post("/api/terminal/unlock", {"password": "wrong", "otp": self.otp()})[0], 403)
+            self.assertEqual(run("rules", yes=True), (200, {"needs": "admin"}))
+            self.assertEqual(self.post("/api/terminal/unlock", {"password": PASSWORD, "otp": self.otp()}), (200, {"seconds": 300}))
+            self.assertEqual(run("rules")[1]["needs"], "yes")
+            tool.assert_not_called()
+            self.assertEqual(run("rules", yes=True), (200, {"text": "table inet fwcore"}))
+            self.assertEqual(self.post("/api/terminal/unlock", {"lock": True})[1], {"seconds": 0})
+            self.assertEqual(run("rules", yes=True), (200, {"needs": "admin"}))
+        self.assertIn("terminal unlocked", self.events())
+        with self.assertRaisesRegex(Exception, "admin"):  # the helper checks it too
+            helper.ask("terminal", self.server.helper, text="rules", admin=False, who={"user": "x"})
+        self.cookie, self.csrf = self.as_user("olga", "Operator")
+        self.assertIn("role Admin", run("reboot", yes=True)[1]["error"])
+
     def test_each_role_can_do_only_its_part(self):
         self.sign_in()
         admin = self.cookie, self.csrf
@@ -201,7 +239,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(len(reads), 16)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (9, 6))
+        self.assertEqual((len(changes), len(managing)), (11, 7))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)

@@ -6,6 +6,7 @@ or parsed into a typed value here, so the compiler never emits raw user text.
 import base64
 import binascii
 import functools
+import hashlib
 import ipaddress
 import json
 import re
@@ -18,6 +19,7 @@ from .safesearch import SAFE
 
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
+SERVICE_PREFIX = "vpnout-"  # for the VPN services that we use
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
@@ -28,11 +30,17 @@ PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
 EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
+MOST_VPN_SERVICES = 5
 MOST_EXCEPTIONS = 10  # different sets of allowed sites; each one is a filter with all the names in memory
+TEMPLATE_PORT = 5320  # and the ones after it: the filter for each network template
+MOST_TEMPLATES = 10  # with rules about names; each one is a filter with all the names in memory
 WATCH_PORT = 5301  # the same without block lists, for networks whose activity is recorded
 SECURE_DNS_PORT = 5304  # where dnsmasq asks when lookups go to the internet encrypted
 # The providers for that: the name in their certificate, and their addresses.
 SECURE_DNS = {"cloudflare": ("cloudflare-dns.com", "1.1.1.1", "1.0.0.1"), "quad9": ("dns.quad9.net", "9.9.9.9", "149.112.112.112"), "google": ("dns.google", "8.8.8.8", "8.8.4.4")}
+# What a device can be. The web page has a picture for each.
+DEVICE_KINDS = ("windows-pc", "windows-laptop", "mac", "macbook", "linux-pc", "laptop", "computer", "iphone", "ipad", "android", "phone", "tablet", "watch", "tv", "console", "speaker", "camera", "printer", "smart-home",
+                "server", "storage", "router", "switch", "access-point", "virtual-machine", "other")
 LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
@@ -246,7 +254,7 @@ class Friction:
 
 @dataclass(frozen=True)
 class Limit:
-    """Devices that get only a part of the speed of the internet connection."""
+    """Devices or networks that get only a part of the speed of the internet connection."""
 
     name: str
     addresses: tuple[Range, ...]
@@ -255,6 +263,55 @@ class Limit:
     up: float | None
     together: bool  # they share it; otherwise each device gets this speed
     schedule: Schedule | None
+    networks: tuple[str, ...] = ()  # everything behind these ports too
+
+
+@dataclass(frozen=True)
+class VpnService:
+    """A WireGuard server of somebody else, which carries traffic to the internet."""
+
+    name: str
+    server: str
+    port: int
+    public_key: str
+    address: ipaddress.IPv4Interface  # of this firewall there
+    key: str  # our public key; the private one is in a file, out of versions and backups
+    preshared: bool
+
+    @property
+    def interface(self) -> str:
+        return f"{SERVICE_PREFIX}{hashlib.sha256(self.name.encode()).hexdigest()[:8]}"
+
+
+@dataclass(frozen=True)
+class Template:
+    """What a network, or some devices, may do on the internet. The most exact choice of a device counts: itself, then its group or range, then its network."""
+
+    name: str
+    networks: tuple[str, ...]
+    singles: tuple[tuple[Range, ...], tuple[str, ...]]  # (addresses, hardware addresses) that were chosen one by one
+    groups: tuple[tuple[Range, ...], tuple[str, ...]]
+    only: bool  # nothing but these apps and sites works; otherwise these apps are blocked
+    apps: tuple[str, ...]
+    allow: tuple[str, ...]
+    block: tuple[str, ...]
+    lists: tuple[str, ...]
+    safe: tuple[str, ...]
+    vpn: str  # which VPNs its devices may use themselves: allow, block or only
+    vpn_servers: tuple[Range, ...]
+    service: VpnService | None  # carries all its traffic to the internet
+    down: float | None
+    up: float | None
+    together: bool
+
+    @property
+    def filters(self) -> bool:
+        """Whether it has a DNS filter of its own, instead of the settings for ad blocking."""
+        return bool(self.only or self.apps or self.block or self.lists or self.safe or self.vpn != "allow")
+
+    @property
+    def used(self) -> bool:
+        return bool(self.networks or any(self.singles) or any(self.groups))
 
 
 @dataclass(frozen=True)
@@ -295,6 +352,8 @@ class Config:
     failover: tuple[str, str] | None  # the WAN port that is used, and the one for when it fails
     wan_choices: tuple[WanChoice, ...]  # the first match counts
     limits: tuple[Limit, ...]
+    templates: tuple[Template, ...]  # only those that something uses
+    vpn_services: tuple[VpnService, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -311,6 +370,11 @@ class Config:
     def watched(self) -> tuple[str, ...]:
         """The networks whose name lookups the monitor needs."""
         return tuple(sorted(self.network_services)) if self.blocked else self.activity.networks if self.activity else ()
+
+    @property
+    def filtering(self) -> tuple[tuple[int, Template], ...]:
+        """(port, template) for the templates with a DNS filter of their own."""
+        return tuple((TEMPLATE_PORT + n, template) for n, template in enumerate(template for template in self.templates if template.filters))
 
     @property
     def interrupted(self) -> tuple[Friction, ...]:
@@ -749,23 +813,116 @@ def _friction(items, known: dict, services: dict[str, NetworkService]) -> tuple[
     return tuple(found)
 
 
-def _limits(items, known: dict) -> tuple[Limit, ...]:
+def _limits(items, known: dict, interfaces: dict[str, str]) -> tuple[Limit, ...]:
     found = []
     for name, item, label in _named(items, "speed limit"):
-        item = _fields(item, label, ("name", "devices"), {"down": None, "up": None, "together": False, "schedule": None})
-        for key in ("down", "up"):
-            speed = item[key]
-            if speed is not None and (isinstance(speed, bool) or not isinstance(speed, int | float) or not 0.1 <= speed <= 100_000):
-                raise ConfigError(f"{label}: a speed must be 0.1 to 100000 Mbit/s")
+        item = _fields(item, label, ("name",), {"devices": [], "networks": [], "down": None, "up": None, "together": False, "schedule": None})
+        _speeds(item, label)
         if item["down"] is None and item["up"] is None:
             raise ConfigError(f"{label}: enter a speed for downloads, for uploads, or for both")
-        if not isinstance(item["together"], bool):
-            raise ConfigError(f"{label}: together must be true or false")
         ranges, macs = _devices(_list(item["devices"], label), known, label)
-        if not ranges and not macs:
-            raise ConfigError(f"{label}: choose at least one device, or a group that is not empty")
-        found.append(Limit(name, ranges, macs, item["down"], item["up"], item["together"], _schedule(item["schedule"], f"{label}: schedule")))
+        networks = _inside(item["networks"], interfaces, label)
+        if not ranges and not macs and not networks:
+            raise ConfigError(f"{label}: choose at least one device, group or network")
+        found.append(Limit(name, ranges, macs, item["down"], item["up"], item["together"], _schedule(item["schedule"], f"{label}: schedule"), networks))
     return tuple(found)
+
+
+def _speeds(item: dict, label: str) -> None:
+    for key in ("down", "up"):
+        speed = item[key]
+        if speed is not None and (isinstance(speed, bool) or not isinstance(speed, int | float) or not 0.1 <= speed <= 100_000):
+            raise ConfigError(f"{label}: a speed must be 0.1 to 100000 Mbit/s")
+    if not isinstance(item["together"], bool):
+        raise ConfigError(f"{label}: together must be true or false")
+
+
+def _inside(items, interfaces: dict[str, str], label: str) -> tuple[str, ...]:
+    """Networks by the name of their port."""
+    for name in _list(items, f"{label}: networks"):
+        if not isinstance(name, str) or interfaces.get(name) in (None, "WAN"):
+            raise ConfigError(f"{label}: {name!r} is not one of your networks; give it a zone on the page Network first")
+    return tuple(sorted(set(items)))
+
+
+def _vpn_services(items) -> tuple[VpnService, ...]:
+    found: list[VpnService] = []
+    for name, item, label in _named(items, "VPN service"):
+        item = _fields(item, label, ("name", "server", "port", "public_key", "address", "key"), {"preshared": False})
+        if not isinstance(item["server"], str) or not _HOST_NAME.fullmatch(item["server"]):
+            raise ConfigError(f"{label}: {item['server']!r} is not the name or address of a server")
+        try:
+            address = ipaddress.IPv4Interface(item["address"] if isinstance(item["address"], str) else "")
+        except ValueError:
+            raise ConfigError(f"{label}: {item['address']!r} is not an IPv4 address, such as 10.2.0.2/32") from None
+        found.append(VpnService(name, item["server"], _port(item["port"], f"{label}: port"), _public_key(item["public_key"], label), address, _public_key(item["key"], label), _bool(item["preshared"], label)))
+        if any(address.ip == other.address.ip for other in found[:-1]):
+            raise ConfigError(f"{label}: another VPN service gave this firewall the same address, {address.ip}. Use one of them, or ask the service for a file with another address")
+    if len(found) > MOST_VPN_SERVICES:
+        raise ConfigError(f"VPN services: at most {MOST_VPN_SERVICES}")
+    return tuple(found)
+
+
+def _templates(items, known: dict, single: set, interfaces: dict[str, str], services: dict[str, NetworkService], vpns: tuple[VpnService, ...]) -> tuple[Template, ...]:
+    found: list[Template] = []
+    taken: dict[str, str] = {}
+    for name, item, label in _named(items, "network template"):
+        item = _fields(item, label, ("name",), {"networks": [], "devices": [], "access": "open", "apps": [], "allow": [], "block": [], "lists": [], "safe": [], "vpn": "allow", "vpn_servers": [], "service": None,
+                                               "down": None, "up": None, "together": False})
+        only = _choice(item["access"], f"{label}: access", ("open", "only")) == "only"
+        apps = tuple(dict.fromkeys(_choice(app, f"{label}: apps", APPS) for app in _list(item["apps"], label)))
+        allow, block = _domains(item["allow"], f"{label}: allowed sites"), _domains(item["block"], f"{label}: blocked sites")
+        if only and not apps and not allow:
+            raise ConfigError(f"{label}: choose at least one app or site that works, or allow everything else")
+        lists = tuple(dict.fromkeys(_choice(each, f"{label}: lists", LISTS) for each in _list(item["lists"], label)))
+        safe = tuple(dict.fromkeys(_choice(each, f"{label}: safe search", SAFE) for each in _list(item["safe"], label)))
+        vpn = _choice(item["vpn"], f"{label}: VPN", ("allow", "block", "only"))
+        servers = merge(_address(each, f"{label}: VPN servers") for each in _list(item["vpn_servers"], label))
+        if vpn == "only" and not servers:
+            raise ConfigError(f"{label}: enter the address of at least one VPN server, or block all of them")
+        service = next((each for each in vpns if each.name == item["service"]), None)
+        if item["service"] is not None and not service:
+            raise ConfigError(f"{label}: the VPN service {item['service']!r} does not exist")
+        _speeds(item, label)
+        networks, devices = _inside(item["networks"], interfaces, label), _list(item["devices"], label)
+        for each in (*networks, *(str(device).strip().lower() if device not in known else device for device in devices)):
+            if each in taken:
+                raise ConfigError(f"{label}: {each} has the template {taken[each]!r} already; take it out there first")
+            taken[each] = name
+        # A single device goes before the group or range that it is in.
+        one = [device for device in devices if device in single or device not in known and not set("-/") & set(str(device)) or _DASHED_MAC.fullmatch(str(device))]
+        singles, groups = _devices(one, known, label), _devices([device for device in devices if device not in one], known, label)
+        template = Template(name, networks, singles, groups, only, apps, allow, block, lists, safe, vpn, servers, service, item["down"], item["up"], item["together"])
+        if template.filters:
+            for network in networks:
+                if network not in services:
+                    raise ConfigError(f"{label}: {network} does not use DNS from this firewall, so it cannot tell apps and sites apart; turn that on first, on the page DHCP and DNS")
+            if any(singles + groups) and not services:
+                raise ConfigError(f"{label}: no network uses DNS from this firewall, so it cannot tell apps and sites apart; turn that on first, on the page DHCP and DNS")
+        found.append(template)
+    found = [template for template in found if template.used]
+    if sum(template.filters for template in found) > MOST_TEMPLATES:
+        raise ConfigError(f"network templates: at most {MOST_TEMPLATES} in use can have rules about apps, sites or VPNs")
+    return tuple(found)
+
+
+def _device_info(items, where="device") -> None:
+    """Names and pictures that the admin gave to devices. Only the web page uses them."""
+    names, devices = set(), set()
+    for item in _list(items, where):
+        item = _fields(item, where, ("name", "device"), {"kind": None})
+        name = item["name"]
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40 or not name.isprintable():
+            raise ConfigError(f"{where}: a name has 1 to 40 characters")
+        device = _device(item["device"], f"{where} {name!r}")
+        if name.lower() in names:
+            raise ConfigError(f"{where}: another device is called {name!r} already")
+        if device in devices:
+            raise ConfigError(f"{where}: {item['device']} has two names")
+        names.add(name.lower())
+        devices.add(device)
+        if item["kind"] is not None:
+            _choice(item["kind"], f"{where} {name!r}: kind", DEVICE_KINDS)
 
 
 def _block_page(item) -> BlockPage | None:
@@ -905,6 +1062,9 @@ SECTIONS = {
     "failover": None,
     "wan_choices": [],
     "limits": [],
+    "network_templates": [],
+    "vpn_services": [],
+    "device_info": [],
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -935,7 +1095,7 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE) or iface.startswith(SERVICE_PREFIX):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
 
@@ -957,6 +1117,7 @@ def parse(data) -> Config:
     for name, item, label in _named(top["addresses"], "addresses"):
         item = _fields(item, label, ("name", "value"), {})
         addresses[name] = (_device(item["value"], label),)
+    single = {name for name, (value,) in addresses.items() if isinstance(value, str) or value[0] == value[1]}
     groups = {}
     for name, item, label in _named(top["address_groups"], "address_groups"):
         item = _fields(item, label, ("name", "members"), {})
@@ -1070,6 +1231,12 @@ def parse(data) -> Config:
         interfaces[VPN_INTERFACE] = "VPN"
         network_services[VPN_INTERFACE] = NetworkService(vpn.address)  # its devices use our DNS
 
+    vpn_services = _vpn_services(top["vpn_services"])
+    templates = _templates(top["network_templates"], addresses, single, interfaces, network_services, vpn_services)
+    limits = _limits(top["limits"], addresses, interfaces)
+    _device_info(top["device_info"])
+    interfaces |= {service.interface: "WAN" for service in vpn_services}  # the same rules count for the internet behind it
+
     return Config(
         interfaces=interfaces,
         management_zones=tuple(management_zones),
@@ -1086,7 +1253,9 @@ def parse(data) -> Config:
         decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
         failover=failover,
         wan_choices=_wan_choices(top["wan_choices"], failover, addresses, services),
-        limits=_limits(top["limits"], addresses),
+        limits=limits,
+        templates=templates,
+        vpn_services=vpn_services,
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

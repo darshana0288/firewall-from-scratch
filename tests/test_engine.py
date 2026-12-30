@@ -13,6 +13,7 @@ from fwcore.model import ConfigError
 from fwcore.store import KEEP, State, Store
 from tests.test_model import lab
 
+KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 1002, 1003))
 
 
@@ -92,6 +93,13 @@ class FakeKernel:
 
     def vpn_devices(self):
         return []
+
+    def vpn_services(self):
+        return []
+
+    def save_vpn_key(self, private, preshared):
+        self.saved = private, preshared
+        return KEY
 
     def use_settings(self, changed, expected):
         self.used.append(expected)

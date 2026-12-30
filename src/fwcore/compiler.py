@@ -2,7 +2,7 @@
 import ipaddress
 import itertools
 
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, merge
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -171,14 +171,101 @@ def wan_marks(config: Config) -> dict[str, int]:
     return {port: number for number, port in enumerate(sorted(config.failover or ()), 1) if any(choice.port == port for choice in config.wan_choices)}
 
 
-def _choose_wan(config: Config) -> list[str]:
+SERVICE_MARK = 16  # and the ones after it, for traffic that goes through a VPN service; the lower ones are for internet ports
+
+
+def service_marks(config: Config) -> dict[str, int]:
+    """The mark for the traffic of each VPN service, by its interface. It is also the number of a table with the way there."""
+    return {service.interface: SERVICE_MARK + number for number, service in enumerate(config.vpn_services)}
+
+
+def _assigned(config: Config) -> list[tuple[int, Template, list[str]]]:
+    """(number, template, match for what a device sends), from the most exact choice to the widest. The first match counts."""
+    numbered = list(enumerate(config.templates))
+    found = [(number, template, match) for devices in ("singles", "groups") for number, template in numbered if any(getattr(template, devices)) for match in _match_source(*getattr(template, devices))]
+    return found + [(number, template, [f"iifname {_names(list(template.networks))}"]) for number, template in numbered if template.networks]
+
+
+# What the usual VPNs use. WireGuard can use any port, but its first packet always looks the same.
+_VPN_TRAFFIC = ("udp dport { 500, 1194, 1701, 4500, 51820 }", "tcp dport { 1194, 1701, 1723 }", "ip protocol { gre, esp, ah }", "udp length 156 @th,64,32 0x01000000")
+
+
+def _rate(speed: float) -> str:
+    # The kernel adds the amount of one second to the burst. The rest is for a slow limit, because a packet here can be 64 KB: the kernel joins small ones.
+    return f"limit rate over {round(speed * 125_000)} bytes/second burst 100000 bytes"
+
+
+def _memory(name: str, keep: str) -> list[str]:
+    return [f"\tset {name} {{", "\t\ttype ipv4_addr", "\t\tsize 4096", "\t\tflags dynamic,timeout", f"\t\ttimeout {keep}", "\t}"]
+
+
+def _speed(name: str, speed: float | None, device: str, together: bool, comment: str) -> tuple[list[str], list[str]]:
+    """(sets, rules) that drop what comes too fast. device is the field with its address."""
+    if not speed:
+        return [], []
+    rate = _rate(speed) if together else f"update @{name}_speed {{ {device} {_rate(speed)} }}"
+    return [] if together else _memory(f"{name}_speed", "5m"), [f'{rate} counter drop comment "{comment}"']
+
+
+def _templates(config: Config) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    """(sets and chains, rules for traffic, for lookups, for the choice of a VPN service, for its answers) of the network templates."""
+    wan, inside = config.zone_interfaces("WAN"), [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)]
+    if not config.templates or not wan or not inside:
+        return [], [], [], [], []
+    parts, who, names, through = [], [], [], []
+    out, back, ports = f"oifname {_names(wan)}", f"iifname {_names(wan)}", {template.name: port for port, template in config.filtering}
+    marks = service_marks(config)
+    for number, template in enumerate(config.templates):
+        name, comment, up = f"template_{number}", f"template {template.name}", []
+        if template.service:
+            # If the VPN is not there, its traffic must not go out in the open.
+            up.append(f'oifname != "{template.service.interface}" counter {_VERDICTS["reject"]} comment "only through the vpn, {comment}"')
+        if template.filters:
+            refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns, {comment}"'
+            note = f'{_LOG_LIMIT} log prefix "{TABLE} reject *dns: "' if config.blocked else None
+            for match in ("meta l4proto { tcp, udp } th dport 853", f"ip daddr {{ {', '.join(_PUBLIC_DNS)} }} meta l4proto {{ tcp, udp }} th dport 443"):
+                up += [f"{match} {end}" for end in (note, refuse) if end]
+        if template.vpn != "allow":
+            other = f"ip daddr != {{ {_elements(template.vpn_servers, _ip)} }} " if template.vpn == "only" else ""
+            for match in _VPN_TRAFFIC:
+                up += [f"{other}{match} {end}" for end in (f'{_LOG_LIMIT} log prefix "{TABLE} reject *vpn: "' if config.blocked else None, f'counter drop comment "vpn, {comment}"') if end]
+        sets, rate = _speed(f"{name}_up", template.up, "ip saddr", template.together, comment)
+        down_sets, down = _speed(f"{name}_down", template.down, "ip daddr", template.together, comment)
+        if template.down and (template.singles[1] or template.groups[1]):
+            down_sets += _memory(f"{name}_devices", "1h")
+        parts += [*sets, *down_sets, *_chain(name, "", [*(f"{out} {line}" for line in [*up, *rate]), *(f"{back} {line}" for line in down)])]
+    for number, template, match in _assigned(config):
+        first, kind = match[0] if match else "", " ".join(match)
+        port = ports.get(template.name)
+        names.append(f'{kind} meta l4proto {{ tcp, udp }} counter redirect to :{port} comment "dns filter, template {template.name}"' if port else f"{kind} return")
+        through.append(f'{kind} ct mark set {marks[template.service.interface]}' if template.service else f"{kind} return")
+        if first.startswith("ether") and template.down:
+            # What comes back does not show the hardware address, so remember which IP address it uses.
+            who += [f"{out} {kind} update @template_{number}_devices {{ ip saddr }}", f"{back} ip daddr @template_{number}_devices goto template_{number}"]
+        elif not first.startswith("ether"):
+            who.append(f"{back} {kind.replace('iifname', 'oifname', 1) if first.startswith('iifname') else kind.replace('saddr', 'daddr', 1)} goto template_{number}")
+        who.append(f"{out} {kind} goto template_{number}")
+    parts += _chain("templates", "", who)
+    lookups = []
+    if ports:
+        parts += _chain("template_names", "", names)
+        lookups = [f"iifname {_names(sorted(config.network_services))} meta l4proto {{ tcp, udp }} th dport 53 jump template_names"]
+    steer = []
+    if any(template.service for template in config.templates):
+        parts += _chain("template_vpn", "", through)
+        steer = [f"iifname {_names(inside)} ct state new ct mark 0 jump template_vpn"]
+    clamp = [f"{way} {_names(sorted(marks))} tcp flags syn tcp option maxseg size set rt mtu" for way in ("oifname", "iifname")] if steer else []
+    return parts, ["jump templates"], lookups, steer, clamp
+
+
+def _choose_wan(config: Config, first: list[str]) -> list[str]:
     """Mark connections to the internet. The mark leads to a table with another default route, which fwcore-helper looks after."""
     marks = wan_marks(config)
     inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)]
-    if not marks or not inside:
+    if not inside or not marks and not first:
         return []
-    lines = []
-    for choice in config.wan_choices:
+    lines = [*first]
+    for choice in config.wan_choices if marks else ():
         for service, source in itertools.product(choice.services or (None,), _match_source(choice.source, choice.source_macs)):
             match = [f"iifname {_names(inside)} ct state new ct mark 0", *source, *_match_ip("daddr", choice.destination), *_match_service(service)]
             lines.append(" ".join([*match, f'counter ct mark set {marks[choice.port]} comment "internet choice {choice.name}"']))
@@ -187,7 +274,7 @@ def _choose_wan(config: Config) -> list[str]:
 
 
 def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
-    return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
+    return [f"\tchain {name} {{", *([f"\t\t{hook}"] if hook else []), *(f"\t\t{line}" for line in lines), "\t}"]
 
 
 def rules_on(config: Config, now) -> tuple[str, ...]:
@@ -199,26 +286,24 @@ def rules_on(config: Config, now) -> tuple[str, ...]:
 def _limit(config: Config, now) -> tuple[list[str], list[str]]:
     """(sets and chains, rules) for the speed limits. What comes too fast is dropped, and the sender slows down."""
     parts, lines, wan = [], [], config.zone_interfaces("WAN")
-    memory = lambda name, keep: [f"\tset {name} {{", "\t\ttype ipv4_addr", "\t\tsize 4096", "\t\tflags dynamic,timeout", f"\t\ttimeout {keep}", "\t}"]  # noqa: E731
     for number, limit in enumerate(config.limits if wan else ()):
         if now is not None and limit.schedule and not is_on(limit.schedule, now):
             continue
         name, out, back, who = f"limit_{number}", f"oifname {_names(wan)}", f"iifname {_names(wan)}", []
-        up = [" ".join([out, *match]) for match in _match_source(limit.addresses, limit.macs)]
+        up = [" ".join([out, *match]) for match in _match_source(limit.addresses, limit.macs)] if limit.addresses or limit.macs else []
         down = [" ".join([back, *_match_ip("daddr", limit.addresses)])] if limit.addresses else []
         if limit.macs and limit.down:
             # What comes back does not show the hardware address, so remember which IP address it uses.
-            parts += memory(f"{name}_devices", "1h")
+            parts += _memory(f"{name}_devices", "1h")
             who.append(f"{out} ether saddr {{ {', '.join(limit.macs)} }} update @{name}_devices {{ ip saddr }}")
             down.append(f"{back} ip daddr @{name}_devices")
+        if limit.networks:
+            up.append(f"iifname {_names(list(limit.networks))} {out}")
+            down.append(f"{back} oifname {_names(list(limit.networks))}")
         for way, speed, matches, device in (("up", limit.up, up, "ip saddr"), ("down", limit.down, down, "ip daddr")):
             if speed:
-                # The kernel adds the amount of one second to the burst. The rest is for a slow limit, because a packet here can be 64 KB: the kernel joins small ones.
-                rate = f"limit rate over {round(speed * 125_000)} bytes/second burst 100000 bytes"
-                if not limit.together:
-                    parts += memory(f"{name}_{way}_speed", "5m")
-                    rate = f"update @{name}_{way}_speed {{ {device} {rate} }}"
-                parts += _chain(f"{name}_{way}", "", [f'{rate} counter drop comment "speed limit {limit.name}"'])
+                sets, rules = _speed(f"{name}_{way}", speed, device, limit.together, f"speed limit {limit.name}")
+                parts += [*sets, *_chain(f"{name}_{way}", "", rules)]
                 who += [f"{match} goto {name}_{way}" for match in matches]  # the first one that matches, so nothing counts twice
         parts += _chain(name, "", who)
         lines.append(f"jump {name}")
@@ -271,6 +356,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         source = f'iifname "{name}" ip saddr {service.address.network} ip daddr {service.address.ip}'
         inbound.append(f'{source} meta l4proto {{ tcp, udp }} th dport 53 counter accept comment "dns {name}"')
 
+    if config.filtering:
+        found = [port for port, _ in config.filtering]
+        inbound.append(f'iifname {_names(sorted(config.network_services))} ct status dnat meta l4proto {{ tcp, udp }} th dport {{ {", ".join(map(str, found))} }} counter accept comment "dns filter, templates"')
     if config.dns_filter:
         # Only what the rules below sent there.
         found = sorted({FILTER_PORT, *(port for port, *_ in config.dns_filter.exceptions)})
@@ -290,7 +378,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     held = ("ip saddr @friction", "ip daddr @friction", "ether saddr @friction_macs", "ip saddr . ip daddr @friction_sites", "ip daddr . ip saddr @friction_sites")
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
-    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *limited, *stateful]
+    template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
+    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
         forward.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} meta l4proto tcp counter reject with tcp reset comment "block page"')
@@ -333,6 +422,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     dnat, snat = [], []
     if config.decoys:
         dnat.append(f'{to_decoy} accept comment "decoy"')  # also when it is asked for a name
+    dnat += template_lookups
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
         for devices in _filtered(config):
@@ -356,6 +446,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
                     f"iifname {_names(wan)} fib daddr type local {item.protocol} dport {item.port} "
                     f'dnat ip to {_ip(item.to_address)}:{item.to_port} comment "forward {item.name}"'
                 )
+        if config.vpn_services:
+            snat.append(f'oifname {_names(sorted(service_marks(config)))} masquerade comment "vpn services"')  # they know only the address they gave us
         for item in config.outbound_nat:
             inside = config.zone_interfaces(item.src_zone)
             if inside:
@@ -382,8 +474,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
-    isolated += limit_parts
-    steer = _choose_wan(config)
+    isolated += limit_parts + template_parts
+    steer = _choose_wan(config, template_vpn)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
         f"table inet {TABLE}",
@@ -394,6 +486,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
         *(line for port, (_, lines) in pages.items() for line in _chain(f"blocked_{port}", "", lines)),
         *(_chain("internet_choice", "type filter hook prerouting priority mangle; policy accept;", steer) if steer else []),
+        *(_chain("segment_size", "type filter hook forward priority mangle; policy accept;", clamp) if clamp else []),
         *_chain("prerouting", "type nat hook prerouting priority dstnat; policy accept;", dnat),
         *_chain("postrouting", "type nat hook postrouting priority srcnat; policy accept;", snat),
         "}",

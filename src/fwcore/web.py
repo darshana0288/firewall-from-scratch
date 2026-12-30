@@ -15,7 +15,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, page, speedtest
+from . import __version__, countries, page, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
 from .diff import compare
@@ -24,7 +24,7 @@ from .helper import SOCKET, ask
 from .model import ConfigError, parse
 from .monitor import RANGES, Reader
 from .store import write_file
-from .vpn import device_file
+from .vpn import device_file, read_service
 
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
@@ -380,6 +380,58 @@ class _Handler(BaseHTTPRequestHandler):
         qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None
         self._json(200, {"device": device, "file": text, "qr": qr})
 
+    def vpn_service(self, data):
+        """Add a VPN service to a draft from its file. The private key goes to the privileged service, and nowhere else."""
+        draft, made = data.get("config"), read_service(data.get("file"))
+        if not isinstance(draft, dict) or not isinstance(draft.get("vpn_services"), list):
+            raise _Refused(400, "Bad request")
+        private, preshared = made.pop("private"), made.pop("preshared")
+        service = {"name": data.get("name"), **made, "key": self._wg_public(private), "preshared": bool(preshared)}
+        parse({**draft, "vpn_services": [*draft["vpn_services"], service]})
+        self._ask("vpn_key", private=private, preshared=preshared, who=self._who())
+        self._json(200, {"service": service})
+
+    @staticmethod
+    def _wg_public(private: str) -> str:
+        return _wg("pubkey", private)
+
+    def terminal(self, data):
+        try:
+            text = data.get("text")
+            name = terminal.words_of(text)[0]
+            command = terminal.COMMANDS[name]
+            admin = self.role == "Admin" and time.monotonic() < self.session.get("admin_until", 0)
+            if command.admin and self.role != "Admin":
+                raise terminal.TerminalError(f"Your role is {self.role}. This command needs the role Admin.")
+            if command.admin and not admin:
+                return self._json(200, {"needs": "admin"})
+            if command.admin and data.get("yes") is not True:
+                return self._json(200, {"needs": "yes", "warning": command.warning})
+            if command.here:
+                if not self.server.terminals.acquire(blocking=False):
+                    raise terminal.TerminalError("Too many commands are running. Try again in a moment.")
+                try:
+                    return self._json(200, {"text": terminal.run(text)})
+                finally:
+                    self.server.terminals.release()
+            self._json(200, {"text": self._ask("terminal", text=text, admin=admin, who=self._who())})
+        except terminal.TerminalError as error:
+            self._json(409, {"error": str(error)})
+
+    def terminal_unlock(self, data):
+        """The same check as signing in, with the same lock after wrong tries."""
+        if data.get("lock") is True:
+            self.session["admin_until"] = 0
+            return self._json(200, {"seconds": 0})
+        try:
+            self.server.auth.login(self.session["user"], data.get("password"), data.get("otp"))
+        except AuthError as error:
+            self._record("locked" if isinstance(error, Locked) else "login failed")
+            raise
+        self.session["admin_until"] = time.monotonic() + terminal.ADMIN_SECONDS
+        self._record("terminal unlocked")
+        self._json(200, {"seconds": terminal.ADMIN_SECONDS})
+
     def traffic(self, _):
         self._json(200, self._with_countries(self._ask("traffic", limit=300)))
 
@@ -473,6 +525,9 @@ _ROUTES = {
     ("GET", "/api/versions"): (_Handler.versions, "Auditor"),
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
+    ("POST", "/api/vpn/service"): (_Handler.vpn_service, "Operator"),
+    ("POST", "/api/terminal"): (_Handler.terminal, "Operator"),
+    ("POST", "/api/terminal/unlock"): (_Handler.terminal_unlock, "Admin"),
     ("POST", "/api/backup"): (_Handler.backup, "Operator"),
     ("POST", "/api/backup/open"): (_Handler.open_backup, "Operator"),
     ("POST", "/api/preview"): (_Handler.preview, "Operator"),
@@ -525,7 +580,7 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     server = _Server((host, port), _Handler)
     server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
     server.folder, server.reader, server.testing = folder, Reader(), threading.Lock()
-    server.places = countries.Lookup()
+    server.places, server.terminals = countries.Lookup(), threading.BoundedSemaphore(4)
     server.open_connections = set()
     server.fresh_until = 0.0  # while a change waits for a confirm
     server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)

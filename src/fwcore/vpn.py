@@ -1,7 +1,31 @@
-"""The settings file for one VPN device, for the WireGuard app."""
+"""Settings files for WireGuard: the one for a device that connects to us, and the one that a VPN service gave us."""
 import ipaddress
 
-from .model import Config, VpnDevice
+from .model import Config, ConfigError, VpnDevice
+
+
+def read_service(text: str) -> dict:
+    """What a file of a VPN service says: private, preshared, public_key, server, port and address."""
+    found, part = {}, ""
+    for line in text.splitlines() if isinstance(text, str) else ():
+        line = line.partition("#")[0].strip()
+        if line.startswith("["):
+            if line.lower() == "[peer]" and "peer.publickey" in found:
+                raise ConfigError("This file has more than one server. Ask the service for a file with one")
+            part = line.strip("[]").lower()
+        elif "=" in line:
+            key, _, value = line.partition("=")
+            found.setdefault(f"{part}.{key.strip().lower()}", []).append(value.strip())
+    try:
+        private, public, endpoint = (found[key][0] for key in ("interface.privatekey", "peer.publickey", "peer.endpoint"))
+        addresses = [each.strip() for value in found["interface.address"] for each in value.split(",")]
+    except KeyError as error:
+        raise ConfigError(f"This is not a WireGuard file: {error.args[0].partition('.')[2]} is missing") from None
+    address = next((each for each in addresses if ":" not in each), None)
+    server, _, port = endpoint.rpartition(":")
+    if not address or not port.isdigit() or ":" in server:
+        raise ConfigError("This service uses only IPv6, which the firewall blocks. Ask it for a file with IPv4")
+    return {"private": private, "preshared": found.get("peer.presharedkey", [""])[0], "public_key": public, "server": server, "port": int(port), "address": address if "/" in address else f"{address}/32"}
 
 
 def device_file(config: Config, device: VpnDevice, private_key: str, server_key: str, interfaces: list[dict], everything: bool) -> str:

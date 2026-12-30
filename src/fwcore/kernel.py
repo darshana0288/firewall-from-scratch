@@ -14,17 +14,17 @@ from pathlib import Path
 from . import countries
 from .countries import COUNTRIES_FILE
 from . import addresses
-from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
+from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY, key_file
 from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
-from .model import VPN_INTERFACE
+from .model import SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .page import PAGE_FILE
 from .securedns import SECURE_DNS_FILE
 from .securedns import works as secure_dns_works
-from .services import DNS_FILE, LEASES
+from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 
 RELOAD_SECONDS = 20
@@ -237,6 +237,10 @@ def save_settings(files: dict[str, str]) -> None:
     try:
         if VPN_FILE in files:
             vpn_public_key()  # the file only names the key
+        for name, text in files.items():
+            for path in re.findall(r"^(?:PrivateKeyFile|PresharedKeyFile)=(\S+)$", text, re.M) if name.startswith(PREFIX + SERVICE_PREFIX) else ():
+                if not Path(path).exists():
+                    raise KernelError("the private key of a VPN service is not on this machine; delete the service on the page VPN and add its file again")
         old = setting_files()
         for name in set(old) - set(files):
             _place(name).unlink()
@@ -263,8 +267,8 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
     try:
         if changed - set(UNITS):
             for name in sorted(addresses.created(changed)):
-                if not _place(f"{PREFIX}{name}{DEVICE}").exists():
-                    _remove_device(name)  # networkd would leave it behind
+                if not _place(f"{PREFIX}{name}{DEVICE}").exists() or name.startswith(SERVICE_PREFIX):
+                    _remove_device(name)  # networkd would leave it behind, or not see what changed in it
             if VPN_FILE in changed and _place(VPN_FILE).exists() and _exists(VPN_INTERFACE):
                 _update_vpn(_place(VPN_FILE).read_text(encoding="utf-8"))
             _tell("the addresses", "networkctl", "reload")
@@ -281,7 +285,7 @@ def _exists(name: str) -> bool:
 
 def _remove_device(name: str) -> None:
     if _exists(name):
-        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE else "vlan")
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "vlan")
 
 
 # --- the VPN ---
@@ -316,6 +320,38 @@ def vpn_public_key() -> str:
     if done.returncode != 0:
         raise KernelError(f"the key of the VPN in {path} is damaged")
     return done.stdout.strip()
+
+
+def save_vpn_key(private: str, preshared: str = "") -> str:
+    """Keep the private key for a VPN service that we use, and return the public one."""
+    for key in (private, preshared):
+        if key and not re.fullmatch(r"[A-Za-z0-9+/]{43}=", key):
+            raise KernelError("the file has no valid WireGuard key")
+    try:
+        done = subprocess.run(["wg", "pubkey"], input=private, text=True, capture_output=True, timeout=10)
+        if done.returncode != 0:
+            raise KernelError("the file has no valid WireGuard key")
+        public = done.stdout.strip()
+        for path, key in ((Path(key_file(public)), private), (Path(key_file(public) + ".psk"), preshared)):
+            if key:
+                path.parent.mkdir(mode=0o755, exist_ok=True)
+                write_file(path, key + "\n", 0o600)
+                os.chown(path, 0, grp.getgrnam("systemd-network").gr_gid)  # networkd reads it, nobody else
+                path.chmod(0o640)
+    except (OSError, KeyError, subprocess.TimeoutExpired) as error:
+        raise KernelError(f"could not save the key of the VPN service: {error}") from None
+    return public
+
+
+def vpn_services() -> list[dict]:
+    """The VPN services that run, and when each answered last."""
+    found = []
+    for _, name in socket.if_nameindex():
+        if name.startswith(SERVICE_PREFIX):
+            for line in _tell("the VPN", "wg", "show", name, "dump").splitlines()[1:]:
+                key, _, _, _, seen, received, sent, _ = line.split("\t")
+                found.append({"interface": name, "public_key": key, "seen": int(seen), "received": int(received), "sent": int(sent)})
+    return found
 
 
 def vpn_devices() -> list[dict]:
@@ -388,7 +424,10 @@ def devices() -> list[dict]:
         if "lladdr" in item and not {"FAILED", "INCOMPLETE", "NOARP"} & set(item.get("state", [])):
             device = found.setdefault(item["dst"], {"address": item["dst"], "mac": item["lladdr"], "name": ""})
             device |= {"interface": item["dev"], "online": True}
-    return [{**device, "maker": maker(device["mac"])} for device in found.values()]
+    systems = {}
+    with contextlib.suppress(OSError):
+        systems = dict(line.split(" ", 1) for line in Path(VENDORS).read_text(encoding="utf-8", errors="replace").splitlines() if " " in line)
+    return [{**device, "maker": maker(device["mac"]), "system": systems.get(device["mac"], "")[:100]} for device in found.values()]
 
 
 def filter_status() -> dict | None:
