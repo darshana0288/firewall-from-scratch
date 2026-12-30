@@ -4,7 +4,7 @@ exec > /dev/ttyS0 2>&1
 export DEBIAN_FRONTEND=noninteractive HOME=/root
 cd /root || exit 1
 stage=$(cat stage 2>/dev/null || echo 1)
-check() { local what=$1; shift; if "$@" > check.log 2>&1; then echo "OK    $what"; else echo "FAIL  $what"; head -c 1500 check.log; echo x >> failed; fi; }
+check() { local what=$1; shift; if "$@" > check.log 2>&1; then echo "OK    $what"; else echo "FAIL  $what"; head -c 1000 check.log; echo; echo "[...]"; tail -c 1500 check.log; echo x >> failed; fi; }
 same() { diff "$1" "$2"; }
 is() { [ "$1" = "$2" ] || { echo "got: $1, expected: $2"; return 1; }; }
 gone() { for path in "$@"; do [ ! -e "$path" ] || { echo "$path is there"; return 1; }; done; }
@@ -95,16 +95,17 @@ terminal() { # through the services that really run it, with their limits
     PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c '
 from fwcore.helper import ask
 who = {"user": "test"}
-for text in ("interfaces", "routes", "neighbors", "services", "log 20", "uptime", "memory", "disk"):
-    print("---", text); print(ask("terminal", text=text, admin=False, who=who))
+for text in ("ping 192.168.78.1", "interfaces", "routes", "neighbors", "services", "log 20", "uptime", "memory", "disk"):
+    print("---", text); answer = ask("terminal", text=text, admin=False, who=who); print(answer); assert "ping" not in text or "4 of 4" in answer
 for text in ("rules", "restart dns"): print("---", text); print(str(ask("terminal", text=text, admin=True, who=who))[:300])
 try: ask("terminal", text="rules", admin=False, who=who)
 except Exception as error: print("refused:", error)
 else: raise SystemExit("rules without admin")
 ' && systemd-run -q --pipe --wait -p User=fwcore -p NoNewPrivileges=yes -p PrivateDevices=yes -p "RestrictAddressFamilies=AF_UNIX AF_INET" -p CapabilityBoundingSet= -E PYTHONPATH=/usr/share/fwcore -E PYTHONDONTWRITEBYTECODE=1 \
-        python3 -c 'from fwcore.terminal import run; text = run("ping 192.168.78.1"); print(text); assert "4 of 4" in text; print(run("trace 192.168.78.1"))'
+        python3 -c 'from fwcore.terminal import run; text = run("trace 192.168.78.1"); print(text); assert " 1  192.168.78.1" in text; print(run("lookup localhost"))'
 }
-next() { echo "$1" > stage; sync; reboot; exit; }
+next() { echo "$1" > stage; sync; ${2:-reboot}; exit; }
+reboot_from_terminal() { check "the terminal restarts the machine" env PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.helper import ask; print(ask("terminal", text="reboot", admin=True, who={"user": "test"}))'; sleep 60; }
 wan=$(ip -4 route show default | awk '{ print $5; exit }')
 lan=$(ip -br link | awk -v wan="$wan" '$1 != "lo" && $1 != wan && $1 != "vpn0" { print $1; exit }')
 # shellcheck source=/dev/null
@@ -193,7 +194,7 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
     check "the web app can read the measurements" measuring
     check "the VPN, the address and the route are there" network
     rules > rules.txt
-    next 2 ;;
+    next 2 reboot_from_terminal ;;
 2)
     check "services run after a restart" wait_for_page
     check "helper, web page, DHCP, DNS and its filter run" running

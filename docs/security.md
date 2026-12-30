@@ -26,6 +26,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - A login link is a key: whoever opens it first gets the login. It works once, for 24 hours, and only from a network that can reach the page. A new link for the same user ends the old one.
 - Devices on the same network talk directly. Isolation cannot stop that.
 - The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
+- The helper also has the right to send pings, for the terminal.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
 - Who holds the settings file of a VPN device is that device. Delete the device on the page if a phone or laptop is lost. A device can also be added with a key it made itself, and then its private key never leaves it.
 - The certificate for the page for blocked sites is off by default. Its key could sign for any site, and a device that trusts it would believe that. A constraint to blocked names is not possible, because the names change. So only the service `fwcore-page` can read the key, no backup holds it, and it should be installed only on your own devices.

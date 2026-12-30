@@ -13,7 +13,8 @@ StateDirectoryMode=0700
 # To read what the DNS filter counted.
 SupplementaryGroups=fwcore-filter
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
+# NET_RAW is for the ping of the terminal.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_NET_RAW
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
 ProtectSystem=strict
 ReadWritePaths=/etc/systemd/network /etc/fwcore

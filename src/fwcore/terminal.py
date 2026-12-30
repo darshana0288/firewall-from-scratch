@@ -1,17 +1,17 @@
 """The terminal on the web page. It is not a shell: only the commands below exist, and each checks its own words.
 
-The commands that ask other machines run in the web app, without root. Those that look at this machine run in the
-privileged service. The ones marked as admin also need the password and phone code again, and a yes each time.
+The commands that ask other machines run in the web app, without root, except ping: it needs a right that the web app
+does not have. That one and those that look at this machine run in the privileged service. The ones marked as admin also need the password and phone code again, and a yes each time.
 """
 import re
 import select
 import socket
-import struct
 import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from . import monitor
 from .compiler import TABLE
 
 ADMIN_SECONDS = 5 * 60  # after the password and phone code
@@ -82,18 +82,11 @@ def _address(host: str) -> str:
 
 def ping(host: str) -> str:
     address, times, lines = _address(host), [], []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP) as s:
-        for number in range(1, 5):
-            start = time.monotonic()
-            s.sendto(struct.pack("!BBHHH", 8, 0, 0, 0, number) + b"fwcore ping", (address, 0))  # the kernel adds the checksum
-            while (left := start + 1 - time.monotonic()) > 0:
-                if select.select([s], [], [], left)[0] and struct.unpack_from("!H", s.recv(256), 6)[0] == number:
-                    times.append((time.monotonic() - start) * 1000)
-                    lines.append(f"{number}  answer from {address} in {times[-1]:.1f} ms")
-                    break
-            else:
-                lines.append(f"{number}  no answer")
-            time.sleep(0.2 if len(times) == number else 0)
+    for number in range(1, 5):
+        took = monitor.ping([address], number, 1).get(address)
+        times += [took] if took is not None else []
+        lines.append(f"{number}  no answer" if took is None else f"{number}  answer from {address} in {took:.1f} ms")
+        time.sleep(0.2)
     return "\n".join([f"Asking {host} ({address})", *lines, f"{len(times)} of 4 answered" + (f", {sum(times) / len(times):.1f} ms on average" if times else "")])
 
 
@@ -189,7 +182,7 @@ def _help() -> str:
 
 COMMANDS = {
     "help": Command("help", "This list", _help, here=True),
-    "ping": Command("ping google.com", "Does this name or address answer, and how fast", ping, here=True),
+    "ping": Command("ping google.com", "Does this name or address answer, and how fast", ping),
     "trace": Command("trace google.com", "The routers on the way there", trace, here=True),
     "lookup": Command("lookup google.com", "The addresses behind a name", lookup, here=True),
     "interfaces": Command("interfaces", "The network ports and their addresses", lambda: _tool("ip", "-br", "-4", "addr")),
