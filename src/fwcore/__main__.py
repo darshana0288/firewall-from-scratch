@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--port", type=int, default=443, help="port of the web interface (default %(default)s)")
     add("cancel", "undo the change that is waiting for a confirm")
     add("status", "show the active and pending versions")
-    add("show", "print the configuration in use, or what the DNS filter does").add_argument("what", nargs="?", choices=("config", "dns_filter"), default="config")
+    add("show", "print the configuration in use, or what the firewall sees").add_argument("what", nargs="?", choices=("config", "dns_filter", "devices", "dashboard", "activity"), default="config")
     recover = add("recover", "console recovery: reload the last confirmed version, even if the service is down")
     recover.add_argument("--disable", action="store_true", help="remove all rules and stop routing traffic")
     add("boot", "used at startup: load the confirmed version")
@@ -88,7 +88,9 @@ def run(args) -> None:
     elif args.command == "status":
         print(json.dumps(helper.ask("status", args.socket), indent=2))
     elif args.command == "show":
-        found = helper.ask("overview", args.socket)["config"] if args.what == "config" else helper.ask(args.what, args.socket)
+        reader = monitor.Reader()
+        found = {"config": lambda: helper.ask("overview", args.socket)["config"], "dashboard": lambda: {"live": reader.live(), **reader.series("hour")},
+                 "activity": lambda: reader.activity(24)}.get(args.what, lambda: helper.ask(args.what, args.socket))()
         print(json.dumps(found, indent=2))
     elif args.command == "recover":
         version = _engine(args).recover(args.disable)["version"]

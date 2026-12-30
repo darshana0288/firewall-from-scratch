@@ -6,7 +6,8 @@ import time
 HOST = "speed.cloudflare.com"
 SECONDS = 6  # for each direction
 BLOCK = 256 * 1024
-DOWN, UP = 100_000_000, 50_000_000  # at most, so that a fast line does not move gigabytes
+PIECE = 50_000_000  # the server refuses to send 100 MB at once
+DOWN, UP = 2 * PIECE, PIECE  # at most, so that a fast line does not move gigabytes
 
 
 def _connect() -> http.client.HTTPSConnection:
@@ -21,13 +22,15 @@ def download() -> int:
     """Bits per second."""
     link = _connect()
     try:
-        link.request("GET", f"/__down?bytes={DOWN}", headers={"User-Agent": "firewall"})
-        reply = link.getresponse()
-        if reply.status != 200:
-            raise OSError(f"the test server answered {reply.status}")
-        size, start = 0, time.monotonic()
-        while time.monotonic() - start < SECONDS and (data := reply.read(BLOCK)):
-            size += len(data)
+        size, start = 0, None
+        while size < DOWN and (start is None or time.monotonic() - start < SECONDS):
+            link.request("GET", f"/__down?bytes={PIECE}", headers={"User-Agent": "firewall"})
+            reply = link.getresponse()
+            if reply.status != 200:
+                raise OSError(f"the test server answered {reply.status}")
+            start = start or time.monotonic()  # connecting does not count
+            while time.monotonic() - start < SECONDS and (data := reply.read(BLOCK)):
+                size += len(data)
         return _speed(size, start)
     finally:
         link.close()
