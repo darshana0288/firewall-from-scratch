@@ -203,6 +203,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    Fixed in 1.3.0~rc2: the firewall turns it off itself on internet ports of Hyper-V, and only there.
    1.3.0~rc2: 207 unit and web tests, 3 internet connection tests, 72 network tests on the lab VM, and the package on clean Ubuntu 24.04 and 26.04, all passed.
    Installed on the lab VM. Not seen yet: the firewall turning it off after a real restart of a Hyper-V machine, because it was already off there.
+7. 1.3.0~rc3 (2026-12-30) adds only one form for a new VLAN on the web page. 207 unit and web tests passed, and in a browser: suggestions, an address and a number already in use,
+   a wrong number, and a VLAN without DHCP. The package tests were not run again, because nothing outside the web page changed since rc2.
 
 ## Known limits
 
