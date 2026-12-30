@@ -93,6 +93,26 @@ version 23 stayed in use, and all four services run.
 2026-12-29: Darshana did not like the first sign-in screen, with a dark background and a drawing. It is now a plain light form,
 and all pages have the same light, simple look. The browser tests of every page passed again, on wide and phone screens.
 
+## Version 1.1
+
+2026-12-30, on the lab VM from the command line, with changes that nobody confirmed. Each time the firewall went back to version 23 by itself.
+
+| What | Result |
+| --- | --- |
+| Rule at set times | On at 00:11:00 and off at 00:13:00, to the second |
+| Ad blocking on the test network | Names on the list get no answer. |
+| Blocked app | youtube.com gets no answer, google.com does |
+| Country blocking | The list was downloaded, and 10,113 ranges for two countries were loaded. The largest choice tried, 66,000 ranges, loads in 0.4 seconds |
+| Decoy | The address is there after applying, and gone after the rollback |
+| Activity | The Windows client appears with its data. It was idle, so no list of sites was checked against real use |
+| Backup connection | The first port got a router that does not exist. The firewall moved to the other port, and sites opened again. A real second provider was not tried |
+| Speed test | Runs. The upload measured 1 to 2 Mbps, which was not compared with another tool |
+
+`vm-test.sh` ran the 35 network tests on the VM: all passed, none skipped, and the VM's own network was unchanged. They cover countries, decoys,
+Friction Mode, the DNS filter, activity records, and moving to the backup connection and back. The other tests, 159 in all, passed on the development machine.
+
+The new pages were checked in a browser with sample data, on wide and phone screens. Nobody has used them on the VM yet.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".

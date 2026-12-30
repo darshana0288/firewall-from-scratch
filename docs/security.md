@@ -41,7 +41,7 @@ The rules on the machine, the logins, and access from one zone to another.
   root on the machine can read them. The file is overwritten on deletion, but a snapshot of a virtual machine keeps old copies.
 - The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else. With a backup connection, Quad9 is asked too. The list of countries is downloaded from DB-IP, which learns the same.
 - IPv6 is blocked, not filtered.
-- The `.deb` file is not signed. Get it from a place you trust, or build it yourself: the same source always gives the same file.
+- The `.deb` file is not signed. Get it from a place you trust, or build it yourself.
 - Removing the package removes the protection: after that, nothing is filtered.
 - Someone with root on the machine, or access to its disk, controls the firewall.
 - A backup holds no login, phone secret or private key, but it does show your network layout. Keep it private.
