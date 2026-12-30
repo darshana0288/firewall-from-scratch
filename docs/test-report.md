@@ -88,6 +88,8 @@ as each role: an auditor and an operator get a refusal for each one above their 
 On the lab VM, 23:05 New York time: the package replaced the installation made by `install.sh`. The rules did not change,
 version 23 stayed in use, and all four services run.
 
+2026-12-30, version 1.1.0~rc3: all checks passed again on clean Ubuntu 24.04 and 26.04, including the upgrade from the MVP.
+
 ## New look
 
 2026-12-29: Darshana did not like the first sign-in screen, with a dark background and a drawing. It is now a plain light form,
