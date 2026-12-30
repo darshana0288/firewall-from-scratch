@@ -27,3 +27,4 @@ client VM on the LAN switch, and a Hyper-V checkpoint taken before you start.
 | 20 | On Devices, open the client and take the template away, apply. Then choose "Undo this change" | Without it the app works. After the undo it is blocked again |
 | 21 | On Terminal, run `ping google.com`, then `rules` | The first one answers. The second one asks for your password, a phone code and a yes |
 | 22 | Run a speed test on the client, in both directions | Both work. If only the upload fails, see "The upload is very slow" in the admin guide |
+| 23 | On Devices, open a client that sends without a VLAN number, choose a VLAN, apply, and renew its address (Windows: `ipconfig /release`, then `ipconfig /renew`) | It has an address of the VLAN and follows its rules. After "Take out" and another renewal it is back |

@@ -209,6 +209,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    The names that lead to the page were given to dnsmasq as servers, and it compares each new server with all the others: 40,000 names took 3 seconds, 400,000 took longer than the test waited. Fixed in 1.3.0~rc4: they are given as addresses.
    A new test loads 300,000 names, changes a list while the filter runs, and stops it. The filter also gets at most 10 seconds to stop now. The package passed on clean Ubuntu 24.04 and 26.04.
 9. 1.3.0~rc5 deletes things together with what needs them, after one question. Tested in a browser with a VLAN that a rule, group, template, speed limit, port forward, decoy, reservation and Friction Mode depended on: the firewall accepted every result.
+10. 1.3.0~rc6 chooses the VLAN of a device on the firewall. On the kernel of the lab VM, a device that sends without a VLAN number got an address and DNS of its VLAN, was held by the rules of the VLAN and not by those of
+   the port, could not use an address of the main network, reached nothing until the firewall moved it, and came back into the main network afterwards. The answers for switches were checked with the test programs of FreeRADIUS
+   (`radclient`) and hostapd (`eapol_test`): PAP, CHAP and EAP-MD5, wrong secrets, unsigned questions and unknown switches.
+   214 unit and web tests, 73 network tests on the lab VM, the whole flow in a browser, and the package on clean Ubuntu 24.04 and 26.04, where it also moved a device and answered a switch, all passed.
+   Not tried: a real switch or access point, and many devices with much traffic.
 
 ## Known limits
 
