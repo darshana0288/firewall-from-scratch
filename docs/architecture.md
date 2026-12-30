@@ -116,6 +116,12 @@ The rules drop everything from and to the addresses in a set, before established
 the set and takes it out again. Each time is the chosen one, half shorter to half longer, at random. The rules themselves are not loaded again
 for this. When `fwcore-helper` stops, it lets all of them back.
 
+For chosen apps and sites only, nftables leads the DNS lookups of these devices to `fwcore-filter`, which notes the addresses that each device got
+for the chosen names. The list is in `/run`, so only in memory, and an address leaves it 12 hours after the last lookup. During a stop,
+`fwcore-helper` reads it every second and puts pairs of device and address in a set, so another device, or another address, is not touched. Firewalls see
+addresses and not names, so another site at the same address is held back too, on that device. For this reason YouTube counts only as
+`googlevideo.com`, where the videos are; its pages come from servers that Google uses for everything.
+
 ## DNS filter
 
 `fwcore-filter.service` runs a second dnsmasq on port 5300, as a user of its own. nftables sends every DNS lookup of the filtered networks there,

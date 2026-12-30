@@ -12,6 +12,7 @@ from fwcore.engine import Engine
 from fwcore.model import ConfigError, parse
 from fwcore.schedule import DAYS, Schedule, is_on
 from fwcore.store import Store
+from tests.test_blocked import SERVICES
 from tests.test_engine import FakeKernel
 from tests.test_model import lab, rule
 
@@ -95,7 +96,7 @@ class ScheduleTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         now, kernel, store = [at("2026-12-30T20:00")], FakeKernel(), Store(folder.name)
         engine = Engine(store, kernel, lambda: now[0], None, lambda: now[0])
-        slow = [{"name": "tv", "address": "10.1.0.5", "works": 40, "stops": 10}, {"name": "pc", "address": "10.1.0.6", "schedule": night()}]
+        slow = [{"name": "tv", "address": "10.1.0.5", "works": 40, "stops": 10}, {"name": "pc", "address": "10.1.0.9", "schedule": night()}]
         engine.apply(json.dumps(lab(friction=slow)), 600)
         self.assertIn("@friction", kernel.script)
         self.assertLess(kernel.script.index("ip saddr @friction"), kernel.script.index("ct state established", kernel.script.index("chain forward")))
@@ -115,7 +116,7 @@ class ScheduleTest(unittest.TestCase):
             now[0] += .1
             engine.follow_friction()
             seen |= kernel.held
-        self.assertEqual(seen, {"10.1.0.5", "10.1.0.6"})
+        self.assertEqual(seen, {"10.1.0.5", "10.1.0.9"})
         while not kernel.held:
             now[0] += .1
             engine.follow_friction()
@@ -123,11 +124,33 @@ class ScheduleTest(unittest.TestCase):
         self.assertIsNone(engine.follow_friction())
 
     def test_wrong_friction_is_refused(self):
-        for item, message in (({"works": 1}, "2 to 600"), ({"stops": "9"}, "2 to 600"), ({"address": "10.1.0.0/24"}, "10.1.0.0/24")):
+        for item, message in (({"works": 1}, "2 to 600"), ({"stops": "9"}, "2 to 600"), ({"devices": ["nobody"]}, "nobody"), ({"apps": ["TV"]}, "TV"), ({"sites": ["nosite"]}, "nosite"), ({"apps": ["TikTok"]}, "use DNS from this firewall")):
             with self.assertRaisesRegex(ConfigError, message):
                 parse(lab(friction=[{"name": "tv", "address": "10.1.0.5", **item}]))
-        with self.assertRaisesRegex(ConfigError, "twice"):
-            parse(lab(friction=[{"name": n, "address": "10.1.0.5"} for n in ("a", "b")]))
+        with self.assertRaisesRegex(ConfigError, "at least one device"):
+            parse(lab(friction=[{"name": "tv"}]))
+
+    def test_friction_mode_for_some_apps_of_a_group(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        now, kernel, store = [at("2026-12-30T20:00")], FakeKernel(), Store(folder.name)
+        engine = Engine(store, kernel, lambda: now[0], None, lambda: now[0])
+        kernel.near = [{"address": "10.1.0.7", "mac": "02:00:00:00:00:07"}]
+        kernel.sites = {"10.1.0.5": {"googlevideo.com": ["142.250.1.1"], "tiktok.com": ["8.8.4.4"]}, "10.1.0.7": {"news.google.com": ["1.2.3.4"]}, "10.1.0.8": {"googlevideo.com": ["142.250.1.1"]}}
+        text = lab(**SERVICES, address_groups=[{"name": "kids", "members": ["10.1.0.5", "02:00:00:00:00:07"]}],
+                   friction=[{"name": "tv", "devices": ["kids"], "apps": ["YouTube"], "sites": ["news.google.com"]}])
+        self.assertEqual(parse(text).friction[0].sites, ("googlevideo.com", "news.google.com"))  # youtube.com has the same servers as Google
+        engine.apply(json.dumps(text), 600)
+        self.assertIn('ip saddr { 10.1.0.5 } meta l4proto { tcp, udp } th dport 53 counter redirect to :5301', kernel.script)
+        self.assertIn('ether saddr { 02:00:00:00:00:07 } meta l4proto { tcp, udp } th dport 853', kernel.script)
+        seen = set()
+        for _ in range(3000):
+            now[0] += .1
+            left = engine.follow_friction()
+            seen |= kernel.held_sites
+            self.assertFalse(kernel.held or kernel.held_macs)
+            self.assertTrue(left <= 1 or not kernel.held_sites)
+        self.assertEqual(seen, {("10.1.0.5", "142.250.1.1"), ("10.1.0.7", "1.2.3.4")})
 
 
 if __name__ == "__main__":

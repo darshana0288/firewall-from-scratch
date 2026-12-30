@@ -12,4 +12,6 @@ APPS = {
     "Amazon": "amazon.com media-amazon.com ssl-images-amazon.com", "Dropbox": "dropbox.com dropboxusercontent.com", "ChatGPT": "chatgpt.com openai.com oaiusercontent.com", "Claude": "claude.ai anthropic.com",
     "Telegram": "telegram.org t.me", "Snapchat": "snapchat.com sc-cdn.net", "GitHub": "github.com githubusercontent.com githubassets.com",
 }
+# These names lead to servers that also answer for other services of the same company, so an interruption there would hit more than the app.
+SHARED = {"youtube.com", "ytimg.com", "youtu.be", "youtubei.googleapis.com"}
 APP_OF = {domain: app for app, domains in APPS.items() for domain in domains.split()}

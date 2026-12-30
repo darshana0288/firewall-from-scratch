@@ -59,7 +59,8 @@ log = logging.getLogger("fwcore")
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content} with what the service must do, or nothing when it is off."""
     chosen, watch = config.dns_filter, config.watched
-    if not chosen and not watch:
+    names = sorted({name for entry in config.interrupted for name in entry.sites})
+    if not chosen and not watch and not names:
         return {}
     wanted = {}
     if chosen:
@@ -74,6 +75,8 @@ def render(config: Config) -> dict[str, str]:
             wanted["record"] = True
     if watch:  # the monitor needs the names that these devices look up
         wanted |= {"watch": watch, "watch_addresses": [str(config.network_services[name].address.network) for name in watch]}
+    if names:  # Friction Mode needs the addresses behind these
+        wanted |= {"listen": sorted(config.network_services), "sites": names}
     return {FILTER_FILE: json.dumps(wanted, indent=2) + "\n"}
 
 
@@ -187,6 +190,53 @@ class Names:
         elif address != PAGE_ADDRESS and number in self._asked and _DOMAIN.fullmatch(self._asked[number].lower()):
             # The answer can go through other names; the one that was asked for says most.
             self._tell(client, self._asked[number].lower(), address)
+
+
+class Sites:
+    """The addresses that each device got for some names, for Friction Mode. Only in memory: the file is in /run."""
+
+    KEEP = 12 * 3600  # an app can go on with an address for hours
+    MOST = 400  # addresses of one site for one device
+
+    def __init__(self, file: Path, names, clock=time.time):
+        self._file, self._names, self._clock, self._mutex, self._new = file, set(names), clock, threading.Lock(), False
+        self._found: dict[tuple[str, str], dict[str, float]] = {}
+        with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):  # what was there before a restart of the service
+            for client, sites in json.loads(file.read_text(encoding="utf-8")).items():
+                self._found |= {(client, site): dict.fromkeys(addresses, clock()) for site, addresses in sites.items() if site in self._names}
+        self._new = True
+
+    def add(self, client: str, name: str, address: str) -> None:
+        part = name
+        while part and part not in self._names:
+            part = part.partition(".")[2]
+        if not part or not ipaddress.IPv4Address(address).is_global:
+            return
+        with self._mutex:
+            found = self._found.setdefault((client, part), {})
+            self._new |= address not in found
+            found.pop(address, None)
+            found[address] = self._clock()  # the newest is the last one
+            if len(found) > self.MOST:
+                del found[next(iter(found))]
+
+    def save(self) -> None:
+        """Write the file if there is anything new."""
+        with self._mutex:
+            old = self._clock() - self.KEEP
+            for key, found in list(self._found.items()):
+                for address in [address for address, seen in found.items() if seen < old]:
+                    del found[address]
+                    self._new = True
+                if not found:
+                    del self._found[key]
+            if not self._new:
+                return
+            shown: dict[str, dict[str, list[str]]] = {}
+            for (client, site), found in self._found.items():
+                shown.setdefault(client, {})[site] = list(found)
+            self._new = False
+        write_file(self._file, json.dumps(shown), 0o640)
 
 
 class Lists:
@@ -303,7 +353,7 @@ def _tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], "listen": [], "sites": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
     lists, names_of = Lists(Path(state), wanted["lists"]), Names([])
     reason = functools.lru_cache(4096)(lambda name: why(name, wanted, lists))
 
@@ -341,8 +391,9 @@ def serve(settings: str, state: str, run: str) -> int:
     if wanted["networks"]:
         write_names()
         commands += [_command(wanted["networks"], port, f"--servers-file={file}") for port, file, _ in filters]
-    if wanted["watch"]:
-        commands.append(_command(wanted["watch"], WATCH_PORT))
+    if wanted["watch"] or wanted["listen"]:
+        commands.append(_command(wanted["listen"] or wanted["watch"], WATCH_PORT))
+    sites = Sites(Path(run) / "sites.json", wanted["sites"])
     running = [subprocess.Popen(command, stderr=subprocess.PIPE, text=True, errors="replace") for command in commands]
     started = threading.Semaphore(0)
 
@@ -379,11 +430,21 @@ def serve(settings: str, state: str, run: str) -> int:
         started.release()
         stop()  # one without the other is of no use
 
+    def save() -> None:
+        while True:
+            try:
+                sites.save()
+            except OSError:
+                log.exception("could not write the addresses for Friction Mode")
+            time.sleep(0.5)
+
     readers = []
     for number, dnsmasq in enumerate(running):
         use = [counter.line] if number < len(filters) else []
         if wanted["watch"]:
             use.append(Names(wanted["watch_addresses"]).line)
+        if wanted["sites"]:
+            use.append(Names(["0.0.0.0/0"], sites.add).line)
         readers.append(threading.Thread(target=read, args=(dnsmasq, use)))
         readers[-1].start()
     for _ in running:
@@ -391,6 +452,7 @@ def serve(settings: str, state: str, run: str) -> int:
     if all(dnsmasq.poll() is None for dnsmasq in running):
         for work in (update, show) if wanted["networks"] else ():
             threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=save, daemon=True).start()
         _tell_systemd("READY=1")
     for reader in readers:
         reader.join()

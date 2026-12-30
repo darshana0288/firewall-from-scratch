@@ -11,6 +11,7 @@ from unittest import mock
 
 from fwcore import filter, kernel, monitor, page
 from fwcore.compiler import compile_config
+from fwcore.engine import Engine
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, render
 from tests.netns.lab import LAN, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, needs_vlans, run
@@ -286,6 +287,34 @@ class ActivityTest(ServiceTest):
         self.assertEqual([row[0] for row in rows], ["reddit.com"])
         self.assertGreater(rows[0][1], 1000)
         self.assertEqual([d[0] for d in reader.activity(24)["devices"]], [LAN])
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class FrictionTest(ActivityTest):
+    """Friction Mode for one app: its connections stop, and nothing else does."""
+
+    ON = {"dns_filter": {"networks": ["dmz0"]}, "address_groups": [{"name": "kids", "members": [LAN]}], "friction": [{"name": "kids", "devices": ["kids"], "apps": ["Reddit"]}]}
+    test_a_site_appears_under_the_device_that_opened_it = None
+
+    def test_only_the_app_is_interrupted(self):
+        self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])
+        for device, server in ((LAN, "9.9.9.9"), (SECOND_PC, "10.1.0.1")):  # only the first one is led to our DNS service
+            self.assertEqual(self.ask("lan", "dns", server, "www.reddit.com", device), self.SITE)
+        self.assertBlocked("lan", WAN, 853, reason="OSError", source=LAN)
+        app, other, neighbour = self.hold("lan", self.SITE, 443, LAN), self.hold("lan", WAN, 443, LAN), self.hold("lan", self.SITE, 443, SECOND_PC)
+        engine, end = Engine(None, kernel), time.monotonic() + 8
+        entries = parse(lab(**SERVICES, **self.ON)).friction
+        with mock.patch.object(kernel, "FILTER_SITES", self.folder / "sites.json"), \
+                mock.patch.object(kernel, "_nft", lambda *args, script: run(*inside("fw", "nft", *args), input=script)):
+            while not (found := engine._to_sites(entries, 0)) and time.monotonic() < end:
+                time.sleep(0.1)
+            self.assertEqual(found, {(LAN, self.SITE)})
+            kernel.hold(set(), set(), found)
+            self.assertEqual((app(), other(), neighbour()), ("blocked", "open", "open"))
+            self.assertBlocked("lan", self.SITE, 80, source=LAN)
+            kernel.hold({"10.1.0.70-10.1.0.90", "10.1.0.5"}, {"02:00:00:00:00:09"}, set())  # as groups can be
+            self.assertOpen("lan", self.SITE, 80, source=LAN)
 
 
 @needs_root

@@ -2,7 +2,7 @@
 import ipaddress
 import itertools
 
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -120,6 +120,16 @@ def _filtered(config: Config) -> list[str]:
     return found + ([f'iifname {{ "{VPN_INTERFACE}" }}{skip}'] if VPN_INTERFACE in chosen.networks else [])
 
 
+def _interrupted(config: Config) -> list[str]:
+    """What matches the devices whose DNS lookups Friction Mode needs, because it is for some sites only. Any one of these is enough."""
+    ranges = merge(entry for item in config.interrupted for entry in item.addresses)
+    macs = tuple(sorted({mac for item in config.interrupted for mac in item.macs}))
+    if not ranges and not macs:
+        return []
+    inside = f"iifname {_names(sorted(config.network_services))}"
+    return [" ".join([inside, *match]) for match in _match_source(ranges, macs)]
+
+
 def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
     """What a visit to port 80 or 443 goes through, to find those that the chain "forward" would block. The same order as there."""
     wan = config.zone_interfaces("WAN")
@@ -217,15 +227,18 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         ports = f"{{ {', '.join(map(str, found))} }}" if len(found) > 1 else FILTER_PORT
         inbound += [f'{devices} ct status dnat meta l4proto {{ tcp, udp }} th dport {ports} counter accept comment "dns filter"' for devices in _filtered(config)]
 
-    if config.watched:
-        inbound.append(f'iifname {_names(list(config.watched))} ct status dnat meta l4proto {{ tcp, udp }} th dport {WATCH_PORT} counter accept comment "dns names"')
+    slowed = _interrupted(config)
+    listens = sorted(config.network_services) if slowed else config.watched
+    if listens:
+        inbound.append(f'iifname {_names(list(listens))} ct status dnat meta l4proto {{ tcp, udp }} th dport {WATCH_PORT} counter accept comment "dns names"')
 
     if config.vpn and config.zone_interfaces("WAN"):
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
 
-    # Also before established traffic. fwcore-helper puts a device in and out of the set.
-    friction = [f'ip {way} @friction counter drop comment "friction"' for way in ("saddr", "daddr")] if config.friction else []
+    # Also before established traffic. fwcore-helper puts a device, or a device with the address of a site, in and out of the sets.
+    held = ("ip saddr @friction", "ip daddr @friction", "ether saddr @friction_macs", "ip saddr . ip daddr @friction_sites", "ip daddr . ip saddr @friction_sites")
+    friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *stateful]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
@@ -235,12 +248,12 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         forward += _emit([f"iifname {_names(wan)} ip saddr @countries"], "drop", "country", "deny *country")
     if places and places.outgoing and wan:
         forward += _emit([f"oifname {_names(wan)} ip daddr @countries"], "drop", "country", "deny *country")
-    if config.dns_filter:
+    if config.dns_filter or slowed:
         # Encrypted DNS goes around the filter. An answer makes devices fall back to normal DNS at once.
         note = f'{_LOG_LIMIT} log prefix "{TABLE} reject *dns: "' if config.blocked else None
         refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
         for match in ("meta l4proto { tcp, udp } th dport 853", f"ip daddr {{ {', '.join(_PUBLIC_DNS)} }} meta l4proto {{ tcp, udp }} th dport 443"):
-            forward += [f"{devices} {match} {end}" for devices in _filtered(config) for end in (note, refuse) if end]
+            forward += [f"{devices} {match} {end}" for devices in [*(_filtered(config) if config.dns_filter else []), *slowed] for end in (note, refuse) if end]
     # Before the admin's rules, so no other rule can widen what a guest reaches.
     for guest in config.guests:
         to_firewall, through = _guest(config, guest)
@@ -276,6 +289,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
                 who = " ".join([*_match_ip("saddr", ranges), *([f"ether saddr {{ {', '.join(macs)} }}"] if macs else [])])
                 dnat.append(" ".join(f'{devices} {who} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{port} comment "dns filter, own exceptions"'.split()))
             dnat.append(f'{devices} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
+    for devices in slowed:
+        dnat.append(f'{devices} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{WATCH_PORT} comment "dns names, friction"')
     if config.watched:
         # The devices that the rule above left out.
         dnat.append(f'iifname {_names(list(config.watched))} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{WATCH_PORT} comment "dns names"')
@@ -313,7 +328,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     if places:
         isolated += ["\tset countries {", "\t\ttype ipv4_addr", "\t\tflags interval", *([f"\t\telements = {{ {_elements(countries, _ip)} }}"] if countries else []), "\t}"]
     if config.friction:
-        isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t}"]
+        isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
+                     "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
     lines = [
         # Declare then delete, so the script works whether or not the table exists.

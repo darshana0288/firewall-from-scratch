@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from . import addresses, blocked, countries, diff, filter, monitor, page, services
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on
-from .model import Config, loads
+from .model import Config, loads, merge
 from .schedule import is_on
 from .store import State, Store
 
@@ -65,7 +65,8 @@ class Engine:
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
-        self._held: set[str] | None = None  # the addresses that nftables drops for it
+        self._held: tuple | None = None  # what nftables drops for it
+        self._macs: tuple[dict[str, str], float] = ({}, 0)  # the hardware address of each device, and until when to believe that
         self._audit = audit
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
@@ -84,7 +85,7 @@ class Engine:
         with self._mutex, self._store.lock():
             if self._store.state().pending is not None:
                 self._roll_back("the service stopped before a confirm")
-            elif self._held:
+            elif self._held and any(self._held):
                 self._kernel.hold(set())  # nobody would let these devices back
 
     def boot(self) -> None:
@@ -193,11 +194,27 @@ class Engine:
                     until = now + (device.stops if stopped else device.works) * (0.5 + secrets.randbelow(1000) / 1000)
                 steps[device.name] = (stopped, until)
             self._steps = steps
-            held = {str(ipaddress.IPv4Address(d.address)) for d in self._timed[1].friction if steps.get(d.name, (False,))[0]}
+            stopped = [entry for entry in self._timed[1].friction if steps.get(entry.name, (False,))[0]]
+            whole, some = [entry for entry in stopped if not entry.sites], [entry for entry in stopped if entry.sites]
+            held = ({"-".join(str(ipaddress.IPv4Address(end)) for end in sorted(set(ends))) for ends in merge(ends for entry in whole for ends in entry.addresses)},
+                    {mac for entry in whole for mac in entry.macs}, self._to_sites(some, now) if some else set())
             if held != self._held:
-                self._kernel.hold(held)
+                self._kernel.hold(*held)
                 self._held = held
-            return max(0.1, min([60.0, *(until - now for _, until in steps.values())]))
+            # An app that is cut off asks for other servers, so look again soon.
+            return max(0.1, min([1.0 if some else 60.0, *(until - now for _, until in steps.values())]))
+
+    def _to_sites(self, entries, now: float) -> set[tuple[str, str]]:
+        """(device, address) for what these entries hold back."""
+        found, used = set(), self._kernel.site_addresses()
+        if any(entry.macs for entry in entries) and now >= self._macs[1]:
+            self._macs = ({device["address"]: device["mac"] for device in self._kernel.devices()}, now + 20)
+        for device, sites in used.items():
+            number = int(ipaddress.IPv4Address(device))
+            for entry in entries:
+                if any(low <= number <= high for low, high in entry.addresses) or self._macs[0].get(device) in entry.macs:
+                    found.update((device, address) for site in entry.sites for address in sites.get(site, ()))
+        return found
 
     # --- requests ---
 

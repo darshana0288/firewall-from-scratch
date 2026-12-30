@@ -190,6 +190,7 @@ function usedBy(kind, name) {
     draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
     if (draft.isolated.includes(name) || draft.isolated_devices.some((d) => d.address === name)) places.push("isolated devices");
     dnsFilter().allow_for.forEach((e) => e.devices.includes(name) && places.push(`allowed site ${e.site}`));
+    draft.friction.forEach((d) => slowDevices(d).includes(name) && places.push(`Friction Mode ${d.name}`));
     if (dnsFilter().skip.includes(name)) places.push("devices without the ad filter");
   }
   if (kind === "vlans" && draft.network_services[vlanPort(draft.vlans.find((v) => v.name === name))]) places.push("DHCP and DNS");
@@ -220,6 +221,7 @@ function rename(kind, from, to) {
     draft.address_groups.forEach((group) => { group.members = swap(group.members); });
     draft.isolated = swap(draft.isolated);
     draft.isolated_devices.forEach((d) => { [d.address] = swap([d.address]); });
+    draft.friction.forEach((d) => { if (d.devices) d.devices = swap(d.devices); });
     if (draft.dns_filter) draft.dns_filter = { ...draft.dns_filter, skip: swap(draft.dns_filter.skip), allow_for: dnsFilter().allow_for.map((e) => ({ ...e, devices: swap(e.devices) })) };
   }
 }
@@ -256,9 +258,11 @@ const KINDS = {
     title: "isolated device", save: "Isolate", fields: [{ key: "address", label: "Device or group", type: "device", hint: "An IP address, a hardware (MAC) address or the name of a group" }, NAME],
   },
   friction: {
-    title: "device for Friction Mode", fields: [NAME, { key: "address", label: "IP address of the device", type: "device", names: false, hint: "For example 192.168.60.194. Give it a fixed address on the page DHCP and DNS" },
-      { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" },
-      { key: "schedule", label: "When", type: "schedule" }],
+    title: "Friction Mode", fields: [{ ...NAME, hint: "Of your choice, for example kids-tiktok. Letters, digits, - and _" },
+      { key: "devices", label: "Devices and groups", type: "devices", hint: "Tick one or more. Make groups on the Objects page" },
+      { key: "apps", label: "What to interrupt", type: "scope" }, { key: "sites", label: "Other sites", type: "sites" },
+      { key: "schedule", label: "When", type: "schedule" },
+      { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" }],
   },
   decoys: {
     title: "decoy", fields: [{ ...NAME, hint: "What it looks like, for example nas or camera" }, { key: "address", label: "Address", hint: "A free one in one of your networks, for example 192.168.60.250. Not one that DHCP gives out" }],
@@ -310,7 +314,24 @@ function scheduleControl(spec, value) {
   return [field(spec.label, h("select", { name: "schedule", onchange: (e) => { times.hidden = !e.target.value; } }, h("option", { value: "" }, "Always"), h("option", { value: "times", selected: Boolean(value) }, "Only at set times"))), times];
 }
 
-function control(spec, value) {
+// Friction Mode for everything, or only for some apps and sites.
+function scopeControl(spec, item) {
+  const apps = item.apps || [], sites = item.sites || [], some = apps.length + sites.length > 0;
+  const chosen = h("div", { className: "stack", hidden: !some },
+    h("fieldset", {}, h("legend", {}, "While the device uses"), h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: "apps", value: name, checked: apps.includes(name) }), name)))),
+    field("Other sites", input("sites", { value: sites.join(", ") }), "With everything under them, separated by commas. For example roblox.com, 9gag.com"),
+    h("p", { className: "hint" }, "Everything else on the device keeps working. For YouTube, the videos stop and the pages stay, because the pages share servers with Google. A site that shares its servers with others can slow those down too. It starts when the app next looks up its servers, which can take a few minutes."));
+  return [field(spec.label, h("select", { name: "scope", onchange: (e) => { chosen.hidden = !e.target.value; } }, h("option", { value: "" }, "Everything on the device"), h("option", { value: "some", selected: some }, "Only when it uses chosen apps or sites"))), chosen];
+}
+
+// Before version 1.2 it was for one address.
+const slowDevices = (d) => d.devices || [d.address];
+const slowSites = (d) => [...(d.apps || []), ...(d.sites || [])];
+
+function control(spec, value, item = {}) {
+  if (spec.type === "scope") return scopeControl(spec, item);
+  if (spec.type === "sites") return null;
+  if (spec.type === "devices" && item.address) value = slowDevices(item);
   if (spec.type === "schedule") return scheduleControl(spec, value);
   if (spec.type === "bool") return h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, checked: value ?? spec.initial ?? false }), spec.label);
   if (spec.type === "multi") {
@@ -326,6 +347,11 @@ function control(spec, value) {
 }
 
 function read(spec, data) {
+  if (spec.type === "scope") {
+    if (data.get("scope") && !data.getAll("apps").length && !data.get("sites").trim()) throw new Error("Choose at least one app or site, or choose “Everything on the device”.");
+    return data.get("scope") && data.has("apps") ? data.getAll("apps") : undefined;
+  }
+  if (spec.type === "sites") return data.get("scope") && data.get("sites").trim() ? data.get("sites").split(/[\s,]+/).filter(Boolean) : undefined;
   if (spec.type === "schedule") return data.get("schedule") ? { days: data.getAll("schedule-days"), from: data.get("schedule-from"), to: data.get("schedule-to") } : undefined;
   if (spec.type === "bool") return data.has(spec.key);
   if (spec.type === "multi") return data.getAll(spec.key);
@@ -338,7 +364,7 @@ function read(spec, data) {
 
 function edit(kind, index = null, preset = {}) {
   const { title, fields } = KINDS[kind], old = index === null ? null : draft[kind][index];
-  dialog(`${old ? "Edit" : "Add"} ${title}`, (close) => form(fields.map((spec) => control(spec, (old || preset)[spec.key])), "Save to draft", async (data) => {
+  dialog(`${old ? "Edit" : "Add"} ${title}`, (close) => form(fields.map((spec) => control(spec, (old || preset)[spec.key], old || preset)), "Save to draft", async (data) => {
     const item = {};
     for (const spec of fields) {
       const value = read(spec, data);
@@ -892,9 +918,10 @@ const PAGES = {
     part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
       button("Isolate a device", () => edit("isolated_devices"), "main"),
       table("isolated_devices", [["Name", (d) => d.name], ["Device or group", (d) => shownDevice(d.address)]], "No device is isolated.")),
-    part("Friction Mode", "Makes the connection of a device drop again and again, at irregular moments, so that videos and games are no fun. Use it only for devices that you are responsible for. Traffic inside its own network does not pass the firewall and is not affected.",
-      button("Add device", () => edit("friction")),
-      table("friction", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Works, then stops", (d) => `about ${d.works} s, then ${d.stops} s`], ["When", (d) => shownSchedule(d.schedule)]], "No device is in Friction Mode.")),
+    part("Friction Mode", "Makes connections drop again and again, at irregular moments, so that videos and games are no fun: everything on the device, or only the apps and sites you choose. Use it only for devices that you are responsible for. Traffic inside its own network does not pass the firewall and is not affected.",
+      button("Add", () => edit("friction"), "", { ariaLabel: "Add Friction Mode" }),
+      table("friction", [["Name", (d) => d.name], ["Devices", (d) => shownDevices(slowDevices(d))], ["What", (d) => slowSites(d).length ? `Only ${slowSites(d).join(", ")}` : "Everything"], ["Works, then stops", (d) => `about ${d.works} s, then ${d.stops} s`], ["When", (d) => shownSchedule(d.schedule)]], "No device is in Friction Mode."),
+      changingAddresses(draft.friction.flatMap(slowDevices))),
     part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They can use DNS and DHCP from this firewall if you turned them on. Otherwise they need a DNS server on the internet, such as 1.1.1.1.",
       button("Add guest network", () => edit("guest_networks")),
       table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),

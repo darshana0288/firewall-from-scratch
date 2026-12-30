@@ -1,6 +1,7 @@
 """Everything that changes the running system. Needs root."""
 import contextlib
 import grp
+import ipaddress
 import json
 import os
 import re
@@ -32,6 +33,7 @@ DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
 UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
+FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
 # Used at boot when the confirmed version cannot be loaded: let nothing in or through.
@@ -74,10 +76,24 @@ def check(script: str) -> None:
     _nft("-c", "-f", "-", script=script)
 
 
-def hold(addresses: set[str]) -> None:
-    """Drop everything of these devices, and of no others in Friction Mode."""
-    add = f"add element inet {TABLE} friction {{ {', '.join(sorted(addresses))} }}\n" if addresses else ""
-    _nft("-f", "-", script=f"flush set inet {TABLE} friction\n{add}")
+def hold(addresses: set[str], macs: set[str] = frozenset(), sites: set[tuple[str, str]] = frozenset()) -> None:
+    """Friction Mode: drop everything of these devices, and what goes between a device and the address of a site. Nothing else is held then."""
+    script = ""
+    for name, found in (("friction", addresses), ("friction_macs", macs), ("friction_sites", [" . ".join(pair) for pair in sites])):
+        script += f"flush set inet {TABLE} {name}\n"
+        if found:
+            script += f"add element inet {TABLE} {name} {{ {', '.join(sorted(found))} }}\n"
+    _nft("-f", "-", script=script)
+
+
+def site_addresses() -> dict[str, dict[str, list[str]]]:
+    """{device: {site: addresses}}, as the DNS service answered. Only for the sites in Friction Mode."""
+    try:
+        found = json.loads(Path(FILTER_SITES).read_text(encoding="utf-8"))
+        # A service without root wrote this, and it goes into the rules.
+        return {str(ipaddress.IPv4Address(client)): {str(site): [str(ipaddress.IPv4Address(a)) for a in addresses] for site, addresses in sites.items()} for client, sites in found.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
 
 
 def internet_works() -> dict[str, bool] | None:

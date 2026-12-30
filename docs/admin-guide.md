@@ -70,7 +70,8 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device or one group off at once, also its open connections. It can still reach devices on its own network.
-- **Friction Mode** (Templates): makes the connection of one device drop again and again, also only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
+- **Friction Mode** (Templates): makes connections drop again and again, for the devices and groups you choose. It can hit everything on the device, or only the apps and sites you tick, such as TikTok or roblox.com, while the rest keeps working; always or only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
+  For apps and sites, the devices must use DNS from this firewall, which it makes sure of itself once DNS is on for their network. It starts when the app next looks up its servers, which can take a few minutes. For YouTube only the videos stop, because its pages share servers with Google. Other sites on a shared server can be slowed down too, for example some behind Cloudflare. An app with its own encrypted lookups or a VPN can escape.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
@@ -103,7 +104,7 @@ computer with malware. Choose a free address that is not in the DHCP range, for 
 On **Objects**, a group puts devices together, for example kids or cameras. Choose the members from the list of devices on your network, or type an
 address, a network or a range. You can also open a device on **Devices** and choose **Add to a group**. A group works in rules, for isolating, for
 allowed sites and for devices without the ad filter. A hardware (MAC) address in a group works for the source of a rule, not for the destination.
-Friction Mode and fixed addresses are for single devices.
+Friction Mode takes groups and hardware addresses too. Fixed addresses are for single devices.
 
 ## Countries
 

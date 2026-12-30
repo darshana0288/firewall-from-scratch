@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from .schedule import DAYS, Schedule, minutes
 
-from .apps import APPS
+from .apps import APPS, SHARED
 
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
@@ -228,10 +228,12 @@ class Decoy:
 
 @dataclass(frozen=True)
 class Friction:
-    """A device whose connection keeps dropping."""
+    """Devices whose connection keeps dropping, or only their connection to some sites."""
 
     name: str
-    address: int
+    addresses: tuple[Range, ...]
+    macs: tuple[str, ...]  # a device matches by either one
+    sites: tuple[str, ...]  # empty means everything
     works: int  # seconds, on average
     stops: int
     schedule: Schedule | None
@@ -276,6 +278,11 @@ class Config:
     def watched(self) -> tuple[str, ...]:
         """The networks whose name lookups the monitor needs."""
         return tuple(sorted(self.network_services)) if self.blocked else self.activity.networks if self.activity else ()
+
+    @property
+    def interrupted(self) -> tuple[Friction, ...]:
+        """Friction Mode for some sites only. It needs the addresses that the devices get for these names."""
+        return tuple(entry for entry in self.friction if entry.sites)
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -673,16 +680,24 @@ def _schedule(item, where: str) -> Schedule | None:
     return Schedule(tuple(day for day in DAYS if day in days), start, end)
 
 
-def _friction(items) -> tuple[Friction, ...]:
+def _friction(items, known: dict, services: dict[str, NetworkService]) -> tuple[Friction, ...]:
     found = []
     for name, item, label in _named(items, "friction"):
-        item = _fields(item, label, ("name", "address"), {"works": 40, "stops": 15, "schedule": None})
+        item = _fields(item, label, ("name",), {"address": None, "devices": [], "apps": [], "sites": [], "works": 40, "stops": 15, "schedule": None})
         for key in ("works", "stops"):
             if isinstance(item[key], bool) or not isinstance(item[key], int) or not 2 <= item[key] <= 600:
                 raise ConfigError(f"{label}: both times must be 2 to 600 seconds")
-        found.append(Friction(name, _host(item["address"], label), item["works"], item["stops"], _schedule(item["schedule"], f"{label}: schedule")))
-    if len({device.address for device in found}) < len(found):
-        raise ConfigError("friction: a device is listed twice")
+        # Before version 1.2 it was for one address.
+        ranges, macs = _devices([*_list(item["devices"], label), *([item["address"]] if item["address"] is not None else [])], known, label)
+        if not ranges and not macs:
+            raise ConfigError(f"{label}: choose at least one device, or a group that is not empty")
+        apps = [_choice(app, f"{label}: apps", APPS) for app in _list(item["apps"], label)]
+        sites = tuple(dict.fromkeys([name for app in apps for name in APPS[app].split() if name not in SHARED] + list(_domains(item["sites"], f"{label}: sites"))))
+        if sites:
+            inside = [(int(s.address.network[0]), int(s.address.network[-1])) for s in services.values()]
+            if not services or not macs and not any(low <= last and first <= high for low, high in ranges for first, last in inside):
+                raise ConfigError(f"{label}: these devices do not use DNS from this firewall, so it cannot tell apps and sites apart; turn that on first, on the page DHCP and DNS")
+        found.append(Friction(name, ranges, macs, sites, item["works"], item["stops"], _schedule(item["schedule"], f"{label}: schedule")))
     return tuple(found)
 
 
@@ -994,7 +1009,7 @@ def parse(data) -> Config:
         port_forwards=tuple(forwards),
         isolated=isolated,
         isolated_macs=isolated_macs,
-        friction=_friction(top["friction"]),
+        friction=_friction(top["friction"], addresses, network_services),
         countries=_countries(top["countries"]),
         block_page=_block_page(top["block_page"]),
         blocked=_blocked(top["blocked"]),

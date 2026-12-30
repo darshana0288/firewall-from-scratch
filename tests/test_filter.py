@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from fwcore import filter
-from fwcore.filter import CANARIES, Counter, Lists, read_list, servers
+from fwcore.filter import CANARIES, Counter, Lists, Names, Sites, read_list, servers
 
 BIG = "\n".join(f"ad{n}.example.net" for n in range(200))
 
@@ -28,6 +28,30 @@ class NamesTest(unittest.TestCase):
         text = servers(set(), [], ["casino.example"])
         for name in ("casino.example", *CANARIES):
             self.assertIn(f"server=/{name}/\n", text)
+
+
+class SitesTest(unittest.TestCase):
+    def test_the_addresses_of_chosen_sites_are_kept_per_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            now, file = [1_800_000_000], Path(folder) / "sites.json"
+            sites = Sites(file, ["googlevideo.com"], lambda: now[0])
+            line = Names(["0.0.0.0/0"], sites.add).line
+            for n, (name, address) in enumerate((("R1.googlevideo.com", "142.250.1.1"), ("google.com", "142.250.1.2"), ("notgooglevideo.com", "142.250.1.3"), ("r2.googlevideo.com", "10.1.0.1"))):
+                line(f"dnsmasq[7]: {n} 10.1.0.5/4000 query[A] {name} from 10.1.0.5")
+                line(f"dnsmasq[7]: {n} 10.1.0.5/4000 reply {name} is {address}")
+            sites.save()
+            wanted = {"10.1.0.5": {"googlevideo.com": ["142.250.1.1"]}}
+            self.assertEqual(json.loads(file.read_text()), wanted)
+            again = Sites(file, ["googlevideo.com"], lambda: now[0])  # the service started again
+            again.save()
+            self.assertEqual(json.loads(file.read_text()), wanted)
+            now[0] += 13 * 3600
+            again.save()
+            self.assertEqual(json.loads(file.read_text()), {})
+            for n in range(Sites.MOST + 5):
+                again.add("10.1.0.5", "googlevideo.com", f"142.250.{n // 250}.{n % 250}")
+            again.save()
+            self.assertEqual(len(json.loads(file.read_text())["10.1.0.5"]["googlevideo.com"]), Sites.MOST)
 
 
 class CounterTest(unittest.TestCase):

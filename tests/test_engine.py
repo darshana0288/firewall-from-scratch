@@ -20,6 +20,7 @@ class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
         self.list_date, self.works, self.through = None, None, None
+        self.sites, self.near = {}, []
         self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
 
     def check(self, script):
@@ -44,8 +45,11 @@ class FakeKernel:
     def country_ranges(self, codes):
         return ((1 << 24, (1 << 24) + 255),) if self.list_date else ()
 
-    def hold(self, addresses):
-        self.held = addresses
+    def hold(self, addresses, macs=frozenset(), sites=frozenset()):
+        self.held, self.held_macs, self.held_sites = addresses, macs, sites
+
+    def site_addresses(self):
+        return self.sites
 
     def remove(self):
         self.script = None
@@ -72,7 +76,7 @@ class FakeKernel:
         self.files = dict(files)
 
     def devices(self):
-        return []
+        return self.near
 
     def leases(self):
         return []
