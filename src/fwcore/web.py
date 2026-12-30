@@ -259,6 +259,9 @@ class _Handler(BaseHTTPRequestHandler):
     def preview(self, data):
         self._json(200, {"rules": compile_config(parse(data.get("config")))})
 
+    def leases(self, _):
+        self._json(200, self._ask("leases"))
+
     def traffic(self, _):
         self._json(200, self._ask("traffic", limit=300))
 
@@ -320,6 +323,7 @@ _ROUTES = {
     ("POST", "/api/logout"): (_Handler.logout, True),
     ("GET", "/api/overview"): (_Handler.overview, True),
     ("GET", "/api/audit"): (_Handler.audit, True),
+    ("GET", "/api/leases"): (_Handler.leases, True),
     ("GET", "/api/traffic"): (_Handler.traffic, True),
     ("POST", "/api/backup"): (_Handler.backup, True),
     ("POST", "/api/backup/open"): (_Handler.open_backup, True),

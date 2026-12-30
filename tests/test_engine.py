@@ -46,14 +46,18 @@ class FakeKernel:
     def manages_addresses(self):
         return "networkd" not in self.refuse
 
-    def address_files(self):
+    def setting_files(self):
         return dict(self.files)
 
-    def save_addresses(self, files):
+    def save_settings(self, files):
         self.files = dict(files)
 
-    def use_addresses(self, expected):
+    def leases(self):
+        return []
+
+    def use_settings(self, changed, expected):
         self.used.append(expected)
+        self.changed = changed
         if any(address in self.bad for address in expected.values()):
             raise KernelError("did not get the address")
 
@@ -305,6 +309,16 @@ class EngineTest(unittest.TestCase):
         with self.assertRaisesRegex(ApplyError, "systemd-networkd"):
             self.engine.apply(self.moved())
         self.engine.apply(A)  # without addresses, any network manager is fine
+
+    def test_dhcp_and_dns_follow_the_version(self):
+        self.engine.confirm(self.move(), self.now)
+        static = {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}
+        self.engine.apply(json.dumps(lab(interface_addresses=static, network_services={"lan0": {}})))
+        self.now += 2
+        self.engine.tick()
+        self.assertEqual(self.kernel.changed, {"dnsmasq.conf"})
+        self.engine.cancel()
+        self.assertEqual((self.kernel.changed, list(self.kernel.files)), ({"dnsmasq.conf"}, ["05-fwcore-lan0.network"]))
 
     def test_disable_keeps_the_addresses(self):
         self.engine.confirm(self.move(), self.now)

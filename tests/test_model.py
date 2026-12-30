@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 
 from fwcore.addresses import render
+from fwcore.services import DNS_FILE
+from fwcore.services import render as render_services
 from fwcore.model import ConfigError, Service, loads, merge, parse
 
 LAB = json.loads((Path(__file__).parent.parent / "examples" / "lab.json").read_text())
@@ -62,6 +64,39 @@ class ModelTest(unittest.TestCase):
         self.rejects(ports(eth9={"mode": "dhcp"}), "choose a zone for eth9")
         self.rejects(ports(**{"*": {"mode": "dhcp"}}), "cannot get an address")
         self.rejects(lab(interface_addresses=[]), "expected an object")
+
+    def test_network_services(self):
+        def with_(dhcp=("10.1.0.100", "10.1.0.199"), **more):
+            return lab(**{"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}},
+                          "network_services": {"lan0": {"dhcp": {"from": dhcp[0], "to": dhcp[1]}}}, **more})
+
+        def device(name="tv", mac="00-15-5D-01-02-03", address="10.1.0.20"):
+            return {"name": name, "mac": mac, "address": address}
+
+        self.assertEqual(render_services(parse(LAB)), {})
+        text = render_services(parse(with_(reservations=[device()], dns_servers=["1.1.1.1"])))[DNS_FILE]
+        for line in ("interface=lan0", "dhcp-range=10.1.0.100,10.1.0.199,255.255.255.0,12h", "dhcp-host=00:15:5d:01:02:03,10.1.0.20,tv", "server=1.1.1.1", "no-resolv"):
+            self.assertIn(line, text.splitlines())
+        text = render_services(parse(with_(network_services={"lan0": {}})))[DNS_FILE]
+        self.assertIn("resolv-file", text)
+        self.assertNotIn("dhcp", text)
+        self.rejects(with_(interface_addresses={}), "fixed address first")
+        self.rejects(with_(network_services={"wan0": {}}), "only a port in LAN, DMZ or MGMT")
+        self.rejects(with_(network_services={"eth9\nx": {}}), "only a port in")
+        self.rejects(with_(("10.1.0.1", "10.1.0.9")), "the firewall itself")
+        self.rejects(with_(("10.1.0.9", "10.1.0.5")), "must come before")
+        self.rejects(with_(("10.1.0.9", "10.1.0.255")), "not an address for a device")
+        self.rejects(with_(("10.2.0.9", "10.2.0.12")), "not an address for a device")
+        self.rejects(with_(("10.1.0.9\nuser=root", "10.1.0.12")), "not an IPv4 address")
+        self.rejects(with_(("10.1.1.0", "10.1.9.0"), interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/16"}}), "at most 1000")
+        for bad in (device("a_b"), device("a-"), device("a\nb"), device(mac="01:00:5e:00:00:01"), device(mac="00:15:5d:01:02"), device(mac=5),
+                    device(address="10.2.0.5"), device(address="10.1.0.1"), device(address="10.1.0.255")):
+            with self.subTest(bad=bad):
+                self.rejects(with_(reservations=[bad]), "reservations")
+        self.rejects(with_(reservations=[device(), device("TV", "00:15:5d:01:02:04", "10.1.0.21")]), "already has the same")
+        self.rejects(with_(network_services={"lan0": {}}, reservations=[device()]), "no network with DHCP")
+        self.rejects(with_(dns_servers=["10.1.0.1"]), "this firewall")
+        self.rejects(with_(dns_servers=["::1"]), "IPv6")
 
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")

@@ -12,8 +12,10 @@ ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
+MAX_LEASES = 1000  # dnsmasq does not hand out more
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
+_MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
 
 Range = tuple[int, int]
@@ -79,6 +81,24 @@ class InterfaceAddress:
 
 
 @dataclass(frozen=True)
+class NetworkService:
+    """DNS for the devices behind one port, and addresses for them (DHCP) if there is a range."""
+
+    address: ipaddress.IPv4Interface  # of the port itself
+    first: ipaddress.IPv4Address | None = None
+    last: ipaddress.IPv4Address | None = None
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """A device that always gets the same address."""
+
+    name: str
+    mac: str
+    address: ipaddress.IPv4Address
+
+
+@dataclass(frozen=True)
 class Config:
     interfaces: dict[str, str]
     management_zones: tuple[str, ...]
@@ -89,6 +109,9 @@ class Config:
     isolated: tuple[Range, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
+    network_services: dict[str, NetworkService]
+    reservations: tuple[Reservation, ...]
+    dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -254,6 +277,77 @@ def _interface_addresses(items, interfaces: dict[str, str]) -> dict[str, Interfa
     return found
 
 
+def _usable(value, port: ipaddress.IPv4Interface, where: str) -> ipaddress.IPv4Address:
+    """An address for a device in the network of this port."""
+    address = ipaddress.IPv4Address(_host(value, where))
+    network = port.network
+    if address not in network or address in (network.network_address, network.broadcast_address):
+        raise ConfigError(f"{where}: {address} is not an address for a device in {network}")
+    return address
+
+
+def _network_services(items, interfaces: dict[str, str], ports: dict[str, InterfaceAddress]) -> dict[str, NetworkService]:
+    if not isinstance(items, dict):
+        raise ConfigError("network_services: expected an object of interface: settings")
+    found = {}
+    for iface, item in items.items():
+        where = f"DHCP and DNS on {iface}"
+        item = _fields(item, where, (), {"dhcp": None})
+        if interfaces.get(iface) in (None, "WAN"):
+            raise ConfigError(f"{where}: only a port in LAN, DMZ or MGMT can offer this")
+        port = ports[iface].address if iface in ports else None
+        if port is None:
+            raise ConfigError(f"{where}: give {iface} a fixed address first")
+        if item["dhcp"] is None:
+            found[iface] = NetworkService(port)
+            continue
+        dhcp = _fields(item["dhcp"], where, ("from", "to"), {})
+        first, last = (_usable(dhcp[key], port, where) for key in ("from", "to"))
+        if first > last:
+            raise ConfigError(f"{where}: the first address must come before the last one")
+        if first <= port.ip <= last:
+            raise ConfigError(f"{where}: the range contains {port.ip}, the address of the firewall itself")
+        if int(last) - int(first) >= MAX_LEASES:
+            raise ConfigError(f"{where}: a range can have at most {MAX_LEASES} addresses")
+        found[iface] = NetworkService(port, first, last)
+    return found
+
+
+def _reservations(items, services: dict[str, NetworkService]) -> tuple[Reservation, ...]:
+    found: list[Reservation] = []
+    for name, item, label in _named(items, "reservations"):
+        item = _fields(item, label, ("name", "mac", "address"), {})
+        if "_" in name or name.endswith("-"):
+            raise ConfigError(f"{label}: a device name can have letters, digits and '-', and ends with a letter or digit")
+        mac = item["mac"].lower().replace("-", ":") if isinstance(item["mac"], str) else ""
+        if not _MAC.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
+            raise ConfigError(f"{label}: {item['mac']!r} is not a hardware (MAC) address such as 00:15:5d:01:02:03")
+        address = _host(item["address"], label)
+        port = next((s.address for s in services.values() if s.first and ipaddress.IPv4Address(address) in s.address.network), None)
+        if port is None:
+            raise ConfigError(f"{label}: no network with DHCP contains {item['address']}; turn DHCP on there, or delete this device first")
+        entry = Reservation(name, mac, _usable(item["address"], port, label))
+        if entry.address == port.ip:
+            raise ConfigError(f"{label}: {port.ip} is the address of the firewall itself")
+        for other in found:
+            if entry.name.lower() == other.name.lower() or entry.mac == other.mac or entry.address == other.address:
+                raise ConfigError(f"{label}: {other.name!r} already has the same name, hardware address or IP address")
+        found.append(entry)
+    return tuple(found)
+
+
+def _dns_servers(items, ports: dict[str, InterfaceAddress]) -> tuple[ipaddress.IPv4Address, ...]:
+    own = {a.address.ip for a in ports.values() if a.address}
+    found = []
+    for item in _list(items, "DNS servers"):
+        server = ipaddress.IPv4Address(_host(item, "DNS servers"))
+        if server in own or server.is_loopback or server.is_unspecified or server.is_multicast:
+            raise ConfigError(f"DNS servers: {server} is this firewall or not a server; enter one on the internet, such as 1.1.1.1")
+        if server not in found:
+            found.append(server)
+    return tuple(found)
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -297,6 +391,9 @@ def parse(data) -> Config:
             "isolated_devices": [],
             "guest_networks": [],
             "interface_addresses": {},
+            "network_services": {},
+            "reservations": [],
+            "dns_servers": [],
         },
     )
     if isinstance(top["version"], bool) or top["version"] != 1:
@@ -419,6 +516,9 @@ def parse(data) -> Config:
         zone = _choice(item["zone"], f"{label}.zone", ("LAN", "DMZ", "MGMT"))
         guests.append(Guest(name, zone, _address(item["address"], label)))
 
+    ports = _interface_addresses(top["interface_addresses"], interfaces)
+    network_services = _network_services(top["network_services"], interfaces, ports)
+
     return Config(
         interfaces=interfaces,
         management_zones=tuple(management_zones),
@@ -428,7 +528,10 @@ def parse(data) -> Config:
         port_forwards=tuple(forwards),
         isolated=merge(isolated),
         guests=tuple(guests),
-        interface_addresses=_interface_addresses(top["interface_addresses"], interfaces),
+        interface_addresses=ports,
+        network_services=network_services,
+        reservations=_reservations(top["reservations"], network_services),
+        dns_servers=_dns_servers(top["dns_servers"], ports),
     )
 
 

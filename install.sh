@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run this with sudo" >&2; exit 1; }
 missing=""
-for package in nftables iproute2 openssl python3-argon2 python3-segno; do
+for package in nftables iproute2 openssl python3-argon2 python3-segno dnsmasq-base; do
     dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"
 done
 if [ -n "$missing" ]; then
@@ -38,11 +38,11 @@ if [ ! -f "$web/cert.pem" ]; then
     chown fwcore:fwcore "$web/key.pem" "$web/cert.pem"
 fi
 
-install -d -m 755 /etc/systemd/network
+install -d -m 755 /etc/systemd/network /etc/fwcore
 install -m 644 systemd/*.service /etc/systemd/system/
 systemctl daemon-reload
 # "boot" is enabled, not started: starting it would switch routing off now.
-systemctl enable -q fwcore-boot.service fwcore-helper.service fwcore-web.service
+systemctl enable -q fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service
 systemctl restart fwcore-helper.service fwcore-web.service
 echo "Installed. The active rules did not change; see: sudo fwctl status"
 [ -f "$web/account.json" ] || { echo; echo "Next, create your admin login."; /usr/local/sbin/fwctl setup-code; }

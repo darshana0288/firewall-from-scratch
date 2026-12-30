@@ -28,6 +28,7 @@ _ARGUMENTS = {
     "cancel": ("who",),
     "restore": ("version", "seconds", "who"),
     "traffic": ("limit",),
+    "leases": (),
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }

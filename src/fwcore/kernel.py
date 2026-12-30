@@ -10,11 +10,14 @@ from pathlib import Path
 
 from .addresses import PREFIX, SUFFIX
 from .compiler import TABLE
+from .services import DNS_FILE, LEASES
 from .store import write_file
 
 RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
 NETWORK_FILES = Path("/etc/systemd/network")
+DNS_FILES = Path("/etc/fwcore")
+DNS_UNIT = "fwcore-dns.service"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
 # Used at boot when the confirmed version cannot be loaded: let nothing in or through.
@@ -110,35 +113,54 @@ def manages_addresses() -> bool:
     return _NETWORKD_RUNS.exists()
 
 
-def address_files() -> dict[str, str]:
+def _place(name: str) -> Path:
+    return (DNS_FILES if name == DNS_FILE else NETWORK_FILES) / name
+
+
+def setting_files() -> dict[str, str]:
+    """Our files with addresses, DHCP and DNS, as {name: content}."""
     try:
-        return {p.name: p.read_text(encoding="utf-8") for p in NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}")}
+        found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *DNS_FILES.glob(DNS_FILE)]
+        return {p.name: p.read_text(encoding="utf-8") for p in found}
     except (OSError, UnicodeDecodeError) as error:
-        raise KernelError(f"could not read the address settings: {error}") from None
+        raise KernelError(f"could not read the network settings: {error}") from None
 
 
-def save_addresses(files: dict[str, str]) -> None:
-    """Make our address files exactly these. They take effect at the next start or with use_addresses."""
+def save_settings(files: dict[str, str]) -> None:
+    """Make our files exactly these. They take effect at the next start or with use_settings."""
     try:
-        old = address_files()
+        old = setting_files()
         for name in set(old) - set(files):
-            (NETWORK_FILES / name).unlink()
+            _place(name).unlink()
         for name, text in files.items():
             if old.get(name) != text:
-                NETWORK_FILES.mkdir(mode=0o755, exist_ok=True)
-                write_file(NETWORK_FILES / name, text, 0o644)  # networkd does not run as root
+                _place(name).parent.mkdir(mode=0o755, exist_ok=True)
+                write_file(_place(name), text, 0o644)  # networkd and dnsmasq do not run as root
     except OSError as error:
-        raise KernelError(f"could not save the addresses: {error}") from None
+        raise KernelError(f"could not save the network settings: {error}") from None
 
 
-def use_addresses(expected: dict[str, str], wait: float = 8) -> None:
-    """Let networkd read the files, then check that the fixed addresses are there."""
+def _tell(what: str, *command: str) -> None:
     try:
-        done = subprocess.run(["networkctl", "reload"], text=True, capture_output=True, timeout=RELOAD_SECONDS)
+        done = subprocess.run(command, text=True, capture_output=True, timeout=RELOAD_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise KernelError(f"could not change the addresses: {error}") from None
+        raise KernelError(f"could not change {what}: {error}") from None
     if done.returncode != 0:
-        raise KernelError(f"could not change the addresses: {done.stderr.strip()[:300]}")
+        raise KernelError(f"could not change {what}: {done.stderr.strip()[:300]}")
+
+
+def use_settings(changed: set[str], expected: dict[str, str]) -> None:
+    """Let the services read the changed files. Expected are the fixed addresses the ports must have then."""
+    try:
+        if changed - {DNS_FILE}:
+            _tell("the addresses", "networkctl", "reload")
+            _wait_for(expected)
+    finally:
+        if DNS_FILE in changed:
+            _tell("DHCP and DNS", "systemctl", "restart" if _place(DNS_FILE).exists() else "stop", DNS_UNIT)
+
+
+def _wait_for(expected: dict[str, str], wait: float = 8) -> None:
     end = time.monotonic() + wait
     while True:
         # Exactly the expected one: networkd removes the old address a moment later.
@@ -151,6 +173,23 @@ def use_addresses(expected: dict[str, str], wait: float = 8) -> None:
                 return
             raise KernelError(f"{missing[0]} did not get the address {expected[missing[0]]}")
         time.sleep(0.2)
+
+
+def leases() -> list[dict]:
+    """Devices that got an address from us, as dnsmasq wrote them down."""
+    try:
+        lines = Path(LEASES).read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise KernelError(f"could not read the list of devices: {error}") from None
+    found = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].isdigit():
+            expires, mac, address, name = parts[:4]
+            found.append({"expires": int(expires), "mac": mac, "address": address, "name": "" if name == "*" else name})
+    return found
 
 
 _LINE = re.compile(rf"{TABLE} (allow|deny|reject) (\*?[A-Za-z][A-Za-z0-9_-]*): (.*)")

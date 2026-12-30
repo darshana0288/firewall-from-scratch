@@ -6,9 +6,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
+  network_services: {}, reservations: [], dns_servers: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
 
 /* ---------- small helpers ---------- */
 
@@ -234,6 +235,11 @@ const KINDS = {
     title: "guest network", fields: [NAME, zone("zone", "Zone the guests are in", ["LAN", "DMZ", "MGMT"]),
       { key: "address", label: "Guest addresses", hint: "One device, a range or a network, such as 10.1.0.128/25" }],
   },
+  reservations: {
+    title: "device", fields: [{ ...NAME, hint: "Letters, digits and -. The device also answers to this name with .lan at the end" },
+      { key: "mac", label: "Hardware (MAC) address", hint: "For example 00:15:5d:01:02:03" },
+      { key: "address", label: "IP address it always gets", hint: "For example 192.168.50.20" }],
+  },
   addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
   address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
   services: {
@@ -347,6 +353,51 @@ function editAddress(name) {
       save();
     }, close);
   });
+}
+
+/* ---------- DHCP and DNS ---------- */
+
+const serviceText = (s) => !s ? "Off" : s.dhcp ? `DNS, and addresses ${s.dhcp.from} to ${s.dhcp.to}` : "DNS only";
+
+function showService(name) {
+  const plan = draft.network_services[name];
+  return [serviceText(plan), !same(plan, active().network_services[name]) && [h("br", {}), h("small", {}, "not applied yet")]];
+}
+
+function editService(name) {
+  const old = draft.network_services[name], address = planned(draft, name).address;
+  // A useful suggestion for the usual network size; others are typed in.
+  const base = address.endsWith("/24") && address.replace(/\.[0-9]+\/24$/, "");
+  const suggest = (key, end) => (old && old.dhcp && old.dhcp[key]) || (base ? `${base}.${end}` : "");
+  dialog(`DHCP and DNS on ${name}`, (close) => {
+    const range = h("div", { className: "stack" },
+      field("First address to give out", input("from", { value: suggest("from", 100) })),
+      field("Last address to give out", input("to", { value: suggest("to", 199) }), "Leave addresses outside this range for devices you set up by hand"),
+      h("p", { className: "notice" }, "Only one device in a network may give out addresses. If a router or another server does it on this network, turn it off there first."));
+    const show = (mode) => { range.hidden = mode !== "dhcp"; }, mode = !old ? "" : old.dhcp ? "dhcp" : "dns";
+    show(mode);
+    return form([
+      field("What the firewall does for this network", h("select", { name: "mode", onchange: (e) => show(e.target.value) },
+        [["", "Nothing"], ["dns", "DNS: answer name lookups"], ["dhcp", "DNS, and give devices an address (DHCP)"]].map(([key, text]) => h("option", { value: key, selected: key === mode }, text)))),
+      range,
+    ], "Save to draft", async (data) => {
+      const before = clone(draft), text = (key) => data.get(key).trim();
+      if (!data.get("mode")) delete draft.network_services[name];
+      else draft.network_services[name] = data.get("mode") === "dhcp" ? { dhcp: { from: text("from"), to: text("to") } } : {};
+      try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+      close();
+      save();
+    }, close);
+  });
+}
+
+function leaseTable() {
+  if (!leases.length) return h("p", { className: "soft" }, "No device has an address from the firewall yet.");
+  const taken = (d) => draft.reservations.some((r) => r.mac.toLowerCase().replaceAll("-", ":") === d.mac || r.address === d.address);
+  return h("div", { className: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Name", "Address", "Hardware address", "Valid until", ""].map((t) => h("th", {}, t)))),
+    h("tbody", {}, leases.map((d) => h("tr", {}, h("td", {}, d.name || "Unknown"), h("td", {}, d.address), h("td", {}, d.mac), h("td", {}, new Date(d.expires * 1000).toLocaleString()),
+      h("td", { className: "tools" }, taken(d) ? "Fixed" : button("Always this address", () => edit("reservations", null, { name: d.name || `device-${d.address.split(".")[3]}`, mac: d.mac, address: d.address }), "plain", { ariaLabel: `Always give ${d.address} to this device` })))))));
 }
 
 // If the change gives the port behind this page another address, say where the page moves to.
@@ -474,12 +525,34 @@ const PAGES = {
     part("Groups", null, button("Add group", () => edit("address_groups")), table("address_groups", [["Name", (g) => g.name], ["Members", (g) => words(g.members, "None")]], "No groups yet.")),
     part("Services", null, button("Add service", () => edit("services")), table("services", [["Name", (s) => s.name], ["Protocol", (s) => s.protocol.toUpperCase()], ["Ports", (s) => words(s.ports, "None")]], "No services yet. Add one such as web, TCP 80 and 443.")),
   ],
+  "DHCP and DNS": () => {
+    const inside = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] !== "WAN").sort();
+    return [
+      h("h1", {}, "DHCP and DNS"),
+      part("Networks", "With DHCP, devices get their address, gateway and DNS server from the firewall by themselves.", null,
+        inside.length ? h("div", { className: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Interface", "Zone", "Address of the firewall", "What it does", ""].map((t) => h("th", {}, t)))),
+          h("tbody", {}, inside.map((name) => {
+            const plan = planned(draft, name), fixed = plan && plan.mode === "static";
+            return h("tr", {}, h("td", {}, name), h("td", {}, draft.interfaces[name]), h("td", { className: "address" }, showAddress(name)),
+              h("td", { className: "address" }, fixed || draft.network_services[name] ? showService(name) : "Needs a fixed address first"),
+              h("td", { className: "tools" }, fixed ? button("Change", () => editService(name), "plain", { ariaLabel: `Change DHCP and DNS on ${name}` })
+                : button("Set the address", () => editAddress(name), "plain", { ariaLabel: `Set the address of ${name}` })));
+          })))) : h("p", { className: "soft" }, "No port is in LAN, DMZ or MGMT yet. Choose zones on the Overview page.")),
+      part("Devices with an address from the firewall", null, null, leaseTable()),
+      part("Devices that always get the same address", "Use this for printers, servers and devices you make rules for. A device takes its new address when it reconnects.", button("Add device", () => edit("reservations"), "main"),
+        table("reservations", [["Name", (r) => r.name], ["Hardware address", (r) => r.mac], ["Address", (r) => r.address]], "None yet.")),
+      part("Where the firewall looks up names", null, null,
+        field("DNS servers", input("dns_servers", { value: draft.dns_servers.join(", "), onchange: (e) => { draft.dns_servers = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); save(); } }),
+          "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives")),
+    ];
+  },
   Templates: () => [
     h("h1", {}, "Templates"),
     part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
       button("Isolate a device", () => edit("isolated_devices"), "main"),
       table("isolated_devices", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No device is isolated.")),
-    part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They need a DNS server on the internet, such as 1.1.1.1.",
+    part("Guest: internet only", "These devices can reach the internet, but not your other zones or this firewall. They can use DNS and DHCP from this firewall if you turned them on. Otherwise they need a DNS server on the internet, such as 1.1.1.1.",
       button("Add guest network", () => edit("guest_networks")),
       table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),
   ],
@@ -583,7 +656,7 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
-function go(name) { page = name; if (["History", "Log", "Overview"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
@@ -597,9 +670,10 @@ function render() {
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic]);
+  const before = live && JSON.stringify([live, audit, traffic, leases]);
   live = await call("/api/overview", undefined, background);
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
+  if (page === "DHCP and DNS") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "History") audit = await call("/api/audit", undefined, background);
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
@@ -609,7 +683,7 @@ async function refresh(background = false) {
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit, traffic])) render();
+  if (!background || before !== JSON.stringify([live, audit, traffic, leases])) render();
 }
 
 let starts = 0;

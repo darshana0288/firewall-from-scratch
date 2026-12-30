@@ -130,9 +130,9 @@ class NetworkdTest(unittest.TestCase):
         with self.assertLogs("fwcore", "ERROR"):
             self.apply(eth1="10.10.10.60/24")
         self.assertEqual(self.store.state(), State(confirmed=1))
-        self.assertEqual(kernel.address_files(), {})
+        self.assertEqual(kernel.setting_files(), {})
         self.assertIn("eth1", self.now())
-        self.assertIn("new addresses did not work", self.audit.read(1)[0]["detail"])
+        self.assertIn("new network settings did not work", self.audit.read(1)[0]["detail"])
 
 
 if __name__ == "__main__":

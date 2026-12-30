@@ -116,6 +116,13 @@ def compile_config(config: Config) -> str:
     # connections at once.
     inbound = ['iifname "lo" accept', block_ipv6, *from_isolated, *stateful]
 
+    # Before the guest rules, because guests may use these two as well.
+    for name, service in sorted(config.network_services.items()):
+        if service.first:
+            inbound.append(f'iifname "{name}" udp sport 68 udp dport 67 counter accept comment "dhcp {name}"')
+        source = f'iifname "{name}" ip saddr {service.address.network} ip daddr {service.address.ip}'
+        inbound.append(f'{source} meta l4proto {{ tcp, udp }} th dport 53 counter accept comment "dns {name}"')
+
     forward = [block_ipv6, *from_isolated, *to_isolated, *stateful]
     # Before the admin's rules, so no other rule can widen what a guest reaches.
     for guest in config.guests:
