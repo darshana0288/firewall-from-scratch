@@ -51,6 +51,14 @@ shows() {
     done
     cat page.log; return 1
 }
+answers() {  # what the device gets for a name: the page, or not the page. A test machine without internet gets no address then
+    for _ in $(seq 30); do
+        ip netns exec pc python3 -c 'import socket, sys; print(socket.gethostbyname(sys.argv[1]))' "$1" > answer.log 2>&1
+        if grep -q '^192.0.2.1$' answer.log; then [ "$2" = page ] && return; else [ "$2" = page ] || return 0; fi
+        sleep 2
+    done
+    cat answer.log; return 1
+}
 recorded() {
     for _ in $(seq 50); do
         PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=fwcore --regid=fwcore --groups=fwcore-filter python3 -c '
@@ -100,6 +108,14 @@ EOF
     check "https shows it with the certificate" shows https://casino.net/ --cacert /var/lib/fwcore-page/ca.pem
     check "only its service can read the key" is "$(stat -c '%U %a' /var/lib/fwcore-page/ca.key)" "fwcore-page 600"
     check "the records say what was blocked and why" recorded
+    mac=$(ip netns exec pc cat /sys/class/net/eth0/address)
+    sed 's/"block": \["casino.net"\]/"block": ["casino.net", "example.org"], "allow_for": [{"site": "example.org", "devices": ["kids"]}]/; s/"version": 1,/"version": 1, "address_groups": [{"name": "kids", "members": ["'"$mac"'"]}],/' blocked.json > allowed.json
+    check "applies a site that is allowed for a group" keep allowed.json
+    check "the group gets the page for other sites" answers casino.net page
+    check "the group does not get the page for the allowed site" answers example.org other
+    sed "s/$mac/02:00:00:00:00:99/" allowed.json > other.json
+    check "applies it for another device" keep other.json
+    check "the first device gets the page again" answers example.org page
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running
