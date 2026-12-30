@@ -444,6 +444,15 @@ function freeVpnAddress() {
   return "";
 }
 
+// The internet address the firewall has now, when the VPN still names an older one of the same network.
+function movedTo() {
+  const old = draft.vpn.endpoint;
+  if (!/^[0-9.]+$/.test(old)) return "";
+  const now = live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/"));
+  const near = now.find(([ip, bits]) => Math.floor(toNumber(ip) / 2 ** (32 - bits)) === Math.floor(toNumber(old) / 2 ** (32 - bits)));
+  return near && !now.some(([ip]) => ip === old) ? near[0] : "";
+}
+
 function editVpn() {
   const old = draft.vpn || {}, wan = live.interfaces.find((i) => draft.interfaces[i.name] === "WAN" && i.addresses.length);
   dialog("VPN settings", (close) => form([
@@ -653,7 +662,8 @@ const PAGES = {
     h("h1", {}, "VPN"),
     part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main"),
       h("p", {}, !draft.vpn ? "The VPN is not set up yet." : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
-        !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")])),
+        !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
+      vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
     draft.vpn && part("Devices", null, vpnOn() && button("Add device", addVpnDevice, "main"),
       table("vpn_devices", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No devices yet.")),
     vpnOn() && part("What the devices may reach", "Nothing, until a rule from VPN allows it. For the internet, they also need an outbound translation on the NAT page.", button("Add rule", () => edit("rules", null, { src_zone: "VPN", dst_zone: "LAN" })),
