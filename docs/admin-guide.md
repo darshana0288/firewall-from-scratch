@@ -35,14 +35,14 @@ On **Network**, under **Interfaces**, choose a zone for each port, and give the 
 Under **Access to the firewall itself**, tick the zone your own computer is in and keep port 443 open. The firewall refuses a change that would
 close its own page to everyone, but it cannot know which zone you sit in.
 
-## 3. Apply, and keep
+## 3. Apply, and undo
 
-Changes collect in a draft until you choose **Review and apply**. The page then shows what changes and the exact rules.
+Changes collect in a draft until you choose **Review and apply**. The page then shows what changes, with **Undo** next to each change, and the exact rules.
 
-After you apply, you have 90 seconds to press **Keep the new rules**. If you do nothing, or the page no longer loads, the previous
-rules come back by themselves. So the way to undo a mistake is to wait.
+After you apply, the change is in use. The page checks by itself that it still reaches the firewall. If a mistake cut it off, the previous settings come
+back after 90 seconds without you. If the change moves the firewall to another address, open the link that the page shows.
 
-Changes to ad blocking, blocked apps, Activity and the Blocked page cannot lock you out, so they stay at once, without the question.
+**Undo this change** stays on the page after that, and takes your last change back.
 
 ## 4. Let your devices on the internet
 
@@ -69,11 +69,12 @@ lookups. **Always this address** next to a device reserves its address, which yo
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
 - **Traffic for a chosen internet port** (Network, with two internet ports): send some devices, services or addresses through the port you choose, for example the TV or a backup to the cloud through the second line. If that line has no internet, this traffic uses the other one until it is back. Open connections break at such a move.
 - **Static routes** (Network): only if another router inside leads to more networks.
+- **Network templates** (Templates): one set of rules for networks, groups and devices. See below.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device or one group off at once, also its open connections. It can still reach devices on its own network.
 - **Friction Mode** (Templates): makes connections drop again and again, for the devices and groups you choose. It can hit everything on the device, or only the apps and sites you tick, such as TikTok or roblox.com, while the rest keeps working; always or only at set times. For devices that you are responsible for, such as a child's tablet at bedtime.
   For apps and sites, the devices must use DNS from this firewall, which it makes sure of itself once DNS is on for their network. It starts when the app next looks up its servers, which can take a few minutes. For YouTube only the videos stop, because its pages share servers with Google. Other sites on a shared server can be slowed down too, for example some behind Cloudflare. An app with its own encrypted lookups or a VPN can escape.
-- **Speed limits** (Templates): a download and an upload speed for devices and groups, for each device or for all of them together, always or at set times. Only
+- **Speed limits** (Templates): a download and an upload speed for devices, groups, or whole networks and VLANs, for each device or for all of them together, always or at set times. Only
   internet traffic counts. A speed is reached within a second or two, because the firewall drops what comes too fast and the sender then slows down. Traffic to the firewall itself is not limited.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
@@ -90,9 +91,33 @@ Below are the devices that are online, the kinds of devices, the latest alerts, 
 
 ## Devices
 
-**Devices** lists everything the firewall has seen in your networks, with its maker, network and address, and whether it is online. If **Activity** is on,
-you also see its speed at this moment and its data in the last 24 hours. Choose a device to see its details, or **Block** to cut it off after
-**Review and apply**.
+**Devices** lists everything the firewall has seen in your networks, with a picture of what it is: a Windows PC, a Mac, an iPhone, a TV and so on. The picture
+is a guess, from the name of the device, its maker, and what it says when it asks for an address. If **Activity** is on, you also see its speed at this moment and its
+data in the last 24 hours. The labels on the right show what is set for it.
+
+Choose a device to open its panel. It shows every setting that counts for this device, where it comes from (the device itself, a group, or its network), and next to it
+the button that changes it or takes it back: block, fixed IP address, Friction Mode, speed limit, network template, ad blocking, allowed sites and groups.
+**Name and picture** gives it a name of your own, and another picture if the guess is wrong.
+
+A device has one entry for Friction Mode and one for a speed limit. To change it, change that entry.
+
+## Network templates
+
+A network template (page **Templates**) holds in one place what a network, a group or a device may do:
+
+- which apps and sites are blocked, or the other way round: only the ones you choose work,
+- lists such as ads, adult sites or gambling, and safe search,
+- whether VPN apps on the devices work, are blocked, or reach only the servers you enter,
+- whether their traffic goes through a VPN service (see VPN),
+- the speed.
+
+Start from an example such as **Kids** or **Guests**, or from an empty one. Give it to networks, groups and devices in the template itself, on the panel of a device, or next to a
+group on **Objects**. If several match, the one of the device itself counts, then the one of its group, then the one of its network. A template with rules about apps, sites, lists
+or VPNs replaces the settings of the page Ad blocking for its devices.
+
+The devices must use DNS from this firewall, so DNS must be on for their network. Apps and sites are recognized by their names: a device that uses the address of a server
+directly gets around that. The well-known VPN services and protocols are blocked, but a VPN that looks like a normal website can still get through. "Only these sites" needs some patience, because many sites
+use further names. The page **Blocked** shows them, with a button that adds them to the template.
 
 ## Alerts and decoys
 
@@ -183,6 +208,15 @@ To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo s
 
 If a phone or laptop is lost, delete the device on this page and apply.
 
+### Send traffic through a VPN service
+
+1. At a service that offers WireGuard, such as Proton VPN or Mullvad, make a WireGuard file and download it.
+2. On **VPN**, choose **Add a VPN service** and select the file.
+3. In a network template, choose it under **Send their internet traffic through**, and apply. The page VPN then shows **Connected**.
+
+If the service does not answer, the internet of these devices stops, so nothing goes around it. The names of sites are still looked up through your normal connection. Turn on
+encrypted DNS to hide them from your internet provider. The private key stays on the firewall and is not in a backup, so keep the file.
+
 ## Users
 
 On **Users**, an admin adds people and gives each a role:
@@ -196,9 +230,15 @@ On **Users**, an admin adds people and gives each a role:
 **Add user** shows a link that works once, for 24 hours. Send it privately. The person chooses their own password and connects their own phone.
 You cannot change your own role or delete yourself, so one admin always remains.
 
+## Terminal
+
+**Terminal** has a small set of commands to look at the network and the firewall, such as `ping google.com`, `trace google.com`, `lookup google.com`, `interfaces` and `log 50`. `help` lists them all.
+It is not a full command line. The few commands that can interrupt something, such as `restart dns` or `reboot`, need the role Admin, your password and phone code again (they
+then stay open for 5 minutes), and a yes each time. The history shows who used them.
+
 ## History, log and backup
 
-- **History** lists every version. **What changed** compares two of them, **Bring back** returns to one, with the same 90 seconds.
+- **History** lists every version. **What changed** compares two of them, **Bring back** returns to one, with the same check as any change.
 - **Log** shows blocked traffic, and allowed traffic of rules with "Write matches to the log". The country is shown if you turned that on under **Countries**. Every word in the search must match, for example `192.168.50.20 443`.
   **Include older entries** goes back before the last restart. **Export** saves what you see as a file for a spreadsheet.
 - **Backup** saves all settings in one file. Make one before every update, and keep it somewhere else. It holds no logins and no private keys.

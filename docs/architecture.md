@@ -33,7 +33,7 @@ flowchart LR
 1. The page sends the whole configuration. The helper checks it and asks nftables to check the rules.
 2. The helper writes "version N is pending" to disk, then loads the rules in one transaction and starts the countdown.
 3. The web app closes every other connection, so the browser must come back over a new one.
-4. A confirm counts only with the one-time token and over a connection opened after the change.
+4. A confirm counts only with the one-time token and over a connection opened after the change. The page sends it by itself, again and again until it gets through, so a confirm proves that this browser still reaches the firewall.
 5. Without a confirm, or if the helper or the machine stops, the last confirmed version comes back.
 
 A change to only the DNS filter, activity, records or the page for blocked sites cannot take away the way to the firewall, so the engine
@@ -128,6 +128,24 @@ addresses and not names, so another site at the same address is held back too, o
 nftables counts the bytes of each device, or of all devices of a limit together, before it accepts open connections, and drops what goes over the speed. TCP
 then slows down. Nothing is queued, so there is no wait and no service that must run, but a line that is full for other reasons does not get fairer. A hardware
 address does not show in what comes back from the internet, so a set remembers for an hour which IP addresses these devices send from.
+
+A limit for a network counts what goes to and from its port. A device in several limits gets the lowest one.
+
+## Network templates
+
+Each template with rules about names has a dnsmasq of its own, on port 5320 and up, in `fwcore-filter`. nftables sends the lookups of a device to the one of its template: first the
+templates of single devices, then of groups and ranges, then of networks. With "only these", no name has a server except the allowed ones, and a few that phones and PCs use to test the internet.
+Blocking VPNs is a list of names, plus rules for their protocols: WireGuard's first packet by its shape on any port, OpenVPN, IPsec, L2TP and PPTP by port.
+
+## VPN services
+
+A VPN service is a WireGuard interface `vpnout-…`, made by networkd from our file. Its private key is in `/etc/fwcore`, never in a version. A mark on each new connection of the chosen devices
+selects a routing table with the default route through it; our own networks go first. A rule in nftables rejects marked traffic that would leave through any other internet port, so it cannot leak when the interface
+or the route is gone. The interface counts as WAN for all other rules.
+
+## Terminal
+
+The commands are a fixed table in `terminal.py`, never a shell. Each word is checked, and each command has its own number of words. Those that only ask other machines run in the web app without root, the others in the helper, which checks the table again.
 
 ## Traffic through a chosen internet port
 

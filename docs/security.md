@@ -15,7 +15,8 @@ The rules on the machine, the logins, and access from one zone to another.
 | The web app is taken over | It has no root rights and reaches the helper only through a fixed list of requests | The attacker can change and confirm rules while the machine runs. They cannot edit the audit log, but can add false login entries to it. |
 | A user does more than they should | Every request has a role it needs, checked on the server and read again each time. An auditor cannot change anything, an operator cannot manage users. The history shows who did what | An operator can change every rule, also to the harm of others |
 | Someone uses an admin's open browser | Sessions end after 30 idle minutes. New users and login links are recorded | They can add an admin of their own. Check the Users page |
-| A bad rule locks the admin out | Automatic rollback in the privileged service | None, as long as nobody confirms it |
+| Someone uses the terminal on the page to take over the machine | A fixed list of commands, no shell, words checked against a pattern. Commands that interrupt something need Admin, the password and phone code again, and a yes. Wrong tries lock the user like at the sign-in. The history shows it | The admin commands stay open for 5 minutes in that browser. Whoever takes over the web app can run them without the password |
+| A bad rule locks the admin out | Automatic rollback in the privileged service | The page confirms by itself when it still reaches the firewall. A rule that cuts off only other admins is therefore kept |
 | Another firewall on the machine drops allowed traffic | Detected and shown as a warning, never changed | The admin has to resolve it |
 | Reading the traffic to the page | TLS 1.2 or newer | The certificate is self-signed. Check it on the first visit, or replace `cert.pem` and `key.pem` in `/var/lib/fwcore-web`. |
 
@@ -33,7 +34,9 @@ The rules on the machine, the logins, and access from one zone to another.
 - WireGuard does not answer strangers, so its open port shows nothing to a port scan.
 - DHCP trusts what a device says about itself. A device can copy the hardware address of another one and so get its reserved address.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.
-- Name lookups to the internet are not encrypted.
+- Network templates recognize apps and sites by name. They help with children and guests, and do not stop an attacker.
+- A VPN service sees where the traffic of the chosen devices goes, instead of the internet provider.
+- Name lookups to the internet are encrypted only if you turn that on.
 - A device is known by its IP address. If it changes the address, isolation no longer applies.
 - The ad filter works by name. A device with a VPN of its own, or an app with its own encrypted DNS at an unknown address, goes around it.
 - Blocking a country goes by a public list. It can be wrong, and an attacker can use a server in another country.

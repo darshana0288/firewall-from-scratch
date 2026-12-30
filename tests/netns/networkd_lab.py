@@ -301,7 +301,7 @@ class NetworkdTest(unittest.TestCase):
             script = f"import socket; print(socket.create_connection(('{host}', 80), 2, ('{device}', 0)).recv(99).decode())"
             return subprocess.run([*lan, sys.executable, "-c", script], capture_output=True, text=True).stdout.strip()
 
-        self.assertEqual(self.engine.vpn_key(ours, "")["public_key"], public[0])
+        self.assertEqual(self.engine.vpn_key(ours, "", {"user": "test"})["key"], public[0])
         service = {"name": "proton", "server": "203.0.113.2", "port": 51820, "public_key": public[1], "address": "10.2.0.2/32", "key": public[0], "preshared": False}
         more = {"vpn_services": [service], "network_templates": [{"name": "private", "devices": ["192.168.50.9"], "service": "proton"}],
                 "rules": [{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}], "outbound_nat": [{"name": "nat", "src_zone": "LAN"}]}
