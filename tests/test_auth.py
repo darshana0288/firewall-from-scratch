@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fwcore.auth import LOCK_SECONDS, Auth, AuthError, Locked, totp
 
@@ -20,7 +21,7 @@ class AuthTest(unittest.TestCase):
 
     def create(self):
         code = self.auth.new_setup_code()
-        self.secret = self.auth.setup_secret(code)
+        self.secret = self.auth.setup(code)["secret"]
         self.auth.finish_setup(code, "ana", PASSWORD, self.otp())
         self.now += 60
         return code
@@ -85,15 +86,15 @@ class AuthTest(unittest.TestCase):
         code = self.create()
         for bad in (code, "", None, "x"):
             with self.subTest(bad=bad), self.assertRaisesRegex(AuthError, "not valid"):
-                self.auth.setup_secret(bad)
+                self.auth.setup(bad)
         code = self.auth.new_setup_code()
         self.now += 25 * 3600
         with self.assertRaisesRegex(AuthError, "not valid"):
-            self.auth.setup_secret(code)
+            self.auth.setup(code)["secret"]
 
     def test_setup_checks(self):
         code = self.auth.new_setup_code()
-        self.secret = self.auth.setup_secret(code)
+        self.secret = self.auth.setup(code)["secret"]
         for user, password, otp, message in (("a b", PASSWORD, self.otp(), "user name"), ("console", PASSWORD, self.otp(), "user name"),
                                              ("ana", "short", self.otp(), "12 to 128"), ("ana", PASSWORD, "", "phone code")):
             with self.subTest(message=message), self.assertRaisesRegex(AuthError, message):
@@ -102,10 +103,93 @@ class AuthTest(unittest.TestCase):
 
     def test_files_hold_no_password_and_are_private(self):
         self.create()
-        path = self.folder / "account.json"
+        path = self.folder / "users.json"
         self.assertNotIn(PASSWORD, path.read_text())
-        self.assertTrue(json.loads(path.read_text())["password"].startswith("$argon2id$"))
+        self.assertTrue(json.loads(path.read_text())["users"]["ana"]["password"].startswith("$argon2id$"))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def join(self, user, role):
+        code = self.auth.invite("ana", user, role)
+        secret = self.auth.setup(code)["secret"]
+        self.assertEqual(self.auth.finish_setup(code, "ignored", PASSWORD, totp(secret, int(self.now // 30))), user)
+        self.now += 60
+        return secret
+
+    def test_the_login_from_before_roles_becomes_an_admin(self):
+        self.create()
+        account = json.loads((self.folder / "users.json").read_text())["users"]["ana"]
+        account.pop("role")
+        (self.folder / "users.json").unlink()
+        (self.folder / "account.json").write_text(json.dumps({"user": "ana", **account}))
+        self.assertTrue(self.auth.has_account())
+        self.assertEqual(self.auth.role("ana"), "Admin")
+        self.auth.login("ana", PASSWORD, self.otp())
+        self.assertFalse((self.folder / "account.json").exists())
+        self.assertEqual(self.auth.role("ana"), "Admin")
+
+    def test_inviting_users(self):
+        self.create()
+        code = self.auth.invite("ana", "bob", "Operator")
+        self.assertIsNone(self.auth.role("bob"))  # nothing until the link is used
+        self.assertEqual([(u["user"], u["active"], u["invited_until"] > 0) for u in self.auth.users()], [("ana", True, False), ("bob", False, True)])
+        newer = self.auth.invite("ana", "bob", "Auditor")
+        with self.assertRaisesRegex(AuthError, "not valid"):
+            self.auth.setup(code)
+        self.auth.set_role("ana", "bob", "Operator")
+        self.assertEqual(self.auth.setup(newer)["role"], "Operator")
+        secret = self.join("bob", "Auditor")
+        self.assertEqual(self.auth.role("bob"), "Auditor")
+        self.auth.login("bob", PASSWORD, totp(secret, int(self.now // 30)))
+        # A new link gives a new phone code but keeps the role, and the old login works until it is used.
+        self.assertEqual(self.auth.setup(self.auth.invite("ana", "bob", "Admin"))["role"], "Auditor")
+        self.now += 60
+        self.auth.login("bob", PASSWORD, totp(secret, int(self.now // 30)))
+        self.assertNotEqual(self.join("bob", None), secret)
+        self.now += 25 * 3600
+        self.assertEqual([u["user"] for u in self.auth.users()], ["ana", "bob"])
+        self.assertNotIn("password", json.dumps(self.auth.users()))
+
+    def test_only_admins_manage_users_and_one_always_remains(self):
+        self.create()
+        self.join("bob", "Operator")
+        for actor in ("bob", "nobody", None):
+            for work in (lambda: self.auth.invite(actor, "eve", "Admin"), lambda: self.auth.set_role(actor, "ana", "Auditor"), lambda: self.auth.remove(actor, "ana")):
+                with self.assertRaisesRegex(AuthError, "Only an admin"):
+                    work()
+        for work in (lambda: self.auth.set_role("ana", "ana", "Auditor"), lambda: self.auth.remove("ana", "ana")):
+            with self.assertRaisesRegex(AuthError, "Another admin"):
+                work()
+        for user, role, message in (("a b", "Admin", "user name"), ("firewall", "Admin", "user name"), ("ANA", "Admin", "other capitals"), ("eve", "Root", "Choose a role"), (None, "Admin", "user name")):
+            with self.subTest(user=user), self.assertRaisesRegex(AuthError, message):
+                self.auth.invite("ana", user, role)
+        for work in (lambda: self.auth.set_role("ana", "eve", "Admin"), lambda: self.auth.remove("ana", "eve"), lambda: self.auth.remove("ana", None)):
+            with self.assertRaisesRegex(AuthError, "no such user"):
+                work()
+        code = self.auth.invite("ana", "bob", None)
+        self.auth.remove("ana", "bob")
+        self.assertIsNone(self.auth.role("bob"))
+        with self.assertRaisesRegex(AuthError, "not valid"):
+            self.auth.setup(code)
+
+    def test_a_lockout_is_per_user_and_does_not_tell_who_exists(self):
+        self.create()
+        secret = self.join("bob", "Operator")
+        answers = []
+        for user in ("bob", "nobody"):
+            found = []
+            for _ in range(7):
+                with self.assertRaises(AuthError) as caught:
+                    self.auth.login(user, "wrong", "000000")
+                found.append(str(caught.exception))
+            answers.append(found)
+        self.assertEqual(answers[0], answers[1])
+        self.auth.login("ana", PASSWORD, self.otp())
+        with self.assertRaisesRegex(AuthError, "Too many"):
+            self.auth.login("bob", PASSWORD, totp(secret, int(self.now // 30)))
+        with mock.patch("fwcore.auth.MAX_STRANGERS", 3):
+            for n in range(6):
+                self.auth._stranger(str(n))
+        self.assertLessEqual(len(self.auth._strangers), 4)
 
 
 if __name__ == "__main__":

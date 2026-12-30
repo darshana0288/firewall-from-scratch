@@ -1,6 +1,9 @@
 "use strict";
 const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0";
 const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access", VPN: "your devices elsewhere" };
+const ROLES = {
+  Admin: "can do everything", Operator: "can change the firewall, but not the users", Auditor: "can see everything except the users, and change nothing",
+};
 const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and answer" };
 const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
@@ -9,7 +12,7 @@ const EMPTY = {
   vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], vpn = { devices: [] }, filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], vpn = { devices: [] }, filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
 
 /* ---------- small helpers ---------- */
 
@@ -83,12 +86,14 @@ function dialog(title, build) {
   box.showModal();
 }
 
+const canChange = () => session.role !== "Auditor";
+
 /* ---------- signed out ---------- */
 
 const OTP = { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 };
 
 function gate(title, ...content) {
-  app.replaceChildren(h("div", { className: "gate" }, h("h1", {}, title), ...content));
+  app.replaceChildren(h("div", { className: "gate" }, h("h1", {}, title), ...content.filter(Boolean)));
 }
 
 function showLogin() {
@@ -109,14 +114,15 @@ function showLogin() {
 async function showSetup(code) {
   let made;
   try { made = await call("/api/setup/start", { code }); } catch (error) {
-    return gate("Create the admin login", h("p", { className: "error" }, error.message));
+    return gate("Create your login", h("p", { className: "error" }, error.message));
   }
-  gate("Create the admin login",
+  gate(made.user ? `Welcome, ${made.user}` : "Create the admin login",
+    made.user && h("p", {}, `Create your login for the firewall. Your role is ${made.role}, which ${ROLES[made.role]}.`),
     h("p", {}, "Scan this with an authenticator app on your phone, such as 1Password or Google Authenticator."),
     h("img", { src: made.qr, alt: "QR code for your authenticator app" }),
     h("details", {}, h("summary", {}, "Can't scan it?"), h("p", {}, "Type this key into the app: ", h("code", {}, made.secret))),
     form([
-      field("User name", input("user", { autocomplete: "username", value: "admin" })),
+      field("User name", input("user", { autocomplete: "username", value: made.user || "admin", readOnly: Boolean(made.user) })),
       field("Password", input("password", { type: "password", autocomplete: "new-password" }), "At least 12 characters. Do not reuse another password"),
       field("Password again", input("again", { type: "password", autocomplete: "new-password" })),
       field("Phone code", input("otp", OTP), "The 6 digits the app shows now"),
@@ -590,7 +596,7 @@ const PAGES = {
       h("p", {}, `${live.confirmed ? `Version ${live.confirmed} is saved` : "No version is saved yet"}. ${count(draft.rules, "rule")}, ${count(draft.port_forwards, "port forward")}, ` +
         `${count(draft.isolated_devices, "isolated device")}, ${count(draft.guest_networks, "guest network")}.`),
       live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
-      part("Recently blocked", null, button("Open the log", () => go("Log")), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
+      part("Recently blocked", null, button("Open the log", () => go("Log"), "reading"), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
       part("Interfaces", "Choose which zone each network port belongs to, and give it an address. A port without a zone is blocked.", null,
         h("div", { className: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Interface", "Status", "Address", "Zone"].map((t) => h("th", {}, t)))),
@@ -687,7 +693,7 @@ const PAGES = {
       h("h1", {}, "Log"),
       h("section", {},
         h("p", { className: "soft" }, "Recent traffic since the last start. Blocked traffic is listed, except announcements that devices send to everyone and IPv6. To list allowed traffic, turn on “Write matches to the log” in a rule. During a flood, only some packets are listed."),
-        h("div", { className: "filters" }, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
+        h("div", { className: "filters reading" }, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
           pick("action", "Action", [["", "Allowed and blocked"], ["allow", "Allowed"], ["deny", "Blocked"]])),
         trafficTable(shown, traffic.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true)),
     ];
@@ -709,7 +715,79 @@ const PAGES = {
         h("thead", {}, h("tr", {}, ["Time", "Event", "User", "From", "Details"].map((t) => h("th", {}, t)))),
         h("tbody", {}, audit.map((e) => h("tr", {}, h("td", {}, new Date(e.time * 1000).toLocaleString()), h("td", {}, e.event), h("td", {}, e.user), h("td", {}, e.source), h("td", {}, e.detail))))))),
   ],
+  Users: () => [
+    h("h1", {}, "Users"),
+    part("Who can sign in", "Everyone has their own password and phone code, so the history shows who did what.", button("Add user", () => editUser(), "main"),
+      h("div", { className: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Name", "Role", "Login", ""].map((t) => h("th", {}, t)))),
+        h("tbody", {}, users.map((u) => h("tr", {}, h("td", {}, u.user, u.user === session.user && " (you)"), h("td", {}, u.role), h("td", {}, userState(u)), h("td", { className: "tools" },
+          u.user !== session.user && button("Change role", () => editUser(u), "plain", { ariaLabel: `Change role of ${u.user}` }),
+          button("New login link", () => newLink(u.user), "plain", { ariaLabel: `New login link for ${u.user}` }),
+          u.user !== session.user && button("Delete", () => deleteUser(u.user), "plain danger", { ariaLabel: `Delete ${u.user}` })))))))),
+    part("What the roles may do", null, null, Object.entries(ROLES).map(([role, text]) => h("p", {}, h("strong", {}, role), ` ${text}.`))),
+  ],
 };
+const pages = () => Object.keys(PAGES).filter((name) => name === "Users" ? session.role === "Admin" : name === "Backup" ? canChange() : true);
+
+// For an auditor, every control that is not marked for reading goes away or is switched off. The firewall itself also refuses their changes.
+function readOnly(main) {
+  for (const node of main.querySelectorAll("button, select, input")) {
+    if (node.closest(".reading")) continue;
+    if (node.tagName === "INPUT") node.disabled = true;
+    else if (node.closest(".crossing")) node.replaceWith(h("div", { className: `cell ${node.className}` }, node.textContent));
+    else node.replaceWith(node.tagName === "SELECT" ? node.selectedOptions[0].textContent : "");
+  }
+  return main;
+}
+
+/* ---------- users ---------- */
+
+function editUser(user = null) {
+  dialog(user ? `Role of ${user.user}` : "Add user", (close) => form([
+    !user && field("User name", input("user"), "Letters, digits, dots and dashes"),
+    field("Role", h("select", { name: "role" }, Object.entries(ROLES).reverse().map(([role, text]) => h("option", { value: role, selected: user && user.role === role }, `${role}: ${text}`)))),
+  ], user ? "Change role" : "Make login link", async (data) => {
+    const role = data.get("role"), name = user ? user.user : data.get("user").trim();
+    if (!user && users.some((u) => u.user === name)) throw new Error("There is a user with this name already.");
+    const made = await call(user ? "/api/users/role" : "/api/users/invite", { user: name, role });
+    close();
+    if (!user) showLink(name, made.code);
+    await refresh();
+  }, close));
+}
+
+function newLink(user) {
+  dialog(`New login link for ${user}?`, (close) => form(h("p", {}, "With the link, the user chooses a new password and connects a new phone. The old login works until then."), "Make login link", async () => {
+    const made = await call("/api/users/invite", { user });
+    close();
+    showLink(user, made.code);
+    await refresh();
+  }, close));
+}
+
+function showLink(user, code) {
+  const link = `${location.origin}/#setup=${code}`, copied = h("span", { className: "hint", role: "status" });
+  dialog(`Login link for ${user}`, (close) => h("div", { className: "stack" },
+    h("p", {}, "Send this link to the user. They open it, choose a password and connect their phone. It works once, for 24 hours, from a network that can reach this page."),
+    h("pre", {}, link),
+    h("p", { className: "notice" }, "Whoever has the link can use it, so send it privately. It is shown only now."), copied,
+    h("div", { className: "actions" }, button("Copy link", async () => {
+      try { await navigator.clipboard.writeText(link); copied.textContent = "Copied."; } catch { copied.textContent = "Your browser did not allow it. Select the link and copy it."; }
+    }), button("Done", close, "main"))));
+}
+
+function deleteUser(user) {
+  dialog(`Delete ${user}?`, (close) => form(h("p", {}, "They are signed out at once and cannot sign in any more. What they did stays in the history."), "Delete", async () => {
+    await call("/api/users/delete", { user });
+    close();
+    await refresh();
+  }, close));
+}
+
+function userState(u) {
+  const until = (t) => new Date(t * 1000).toLocaleString();
+  return [u.locked_until ? `Locked until ${until(u.locked_until)}` : u.active ? "Active" : "Not set up yet", u.invited_until > 0 && [h("br", {}), h("small", {}, `Login link works until ${until(u.invited_until)}`)]];
+}
 
 /* ---------- applying a change ---------- */
 
@@ -778,35 +856,38 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
-function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS", "VPN"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS", "VPN", "Users"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
+  if (!pages().includes(page)) page = "Overview";
+  const main = h("main", {}, bar(), ...PAGES[page]().filter(Boolean));
   app.replaceChildren(h("div", { className: "frame" },
     h("nav", { ariaLabel: "Pages" }, h("strong", {}, "Firewall"),
-      Object.keys(PAGES).map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, name)),
-      h("div", { className: "who" }, h("p", { className: "soft" }, `Signed in as ${session.user}`),
+      pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, name)),
+      h("div", { className: "who" }, h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && [h("br", {}), `${session.role}${canChange() ? "" : ", read only"}`]),
         button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"))),
-    h("main", {}, bar(), ...PAGES[page]().filter(Boolean))));
+    canChange() ? main : readOnly(main)));
   if (focused) [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused)?.focus();
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic, leases, vpn]);
+  const before = live && JSON.stringify([live, audit, traffic, leases, users, vpn]);
   live = await call("/api/overview", undefined, background);
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "DHCP and DNS") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
+  if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") audit = await call("/api/audit", undefined, background);
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
   if (renew) { draft = null; renew = false; }
   pendingSeen = live.pending;
-  if (!draft) draft = { ...clone(EMPTY), ...(stored.get("draft") || active()) };
+  if (!draft) draft = { ...clone(EMPTY), ...(canChange() && stored.get("draft") || active()) };
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit, traffic, leases, vpn])) render();
+  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, vpn])) render();
 }
 
 let starts = 0;

@@ -94,7 +94,7 @@ class WebTest(unittest.TestCase):
         for path in ("/api/apply", "/api/preview", "/api/restore", "/api/cancel", "/api/logout", "/api/backup", "/api/backup/open"):
             self.assertEqual(self.post(path, {"config": self.config})[0], 401)
         self.assertIsNone(self.kernel.script)
-        self.assertEqual(self.request("GET", "/api/session")[1], {"has_admin": False, "user": None, "csrf": None})
+        self.assertEqual(self.request("GET", "/api/session")[1], {"has_admin": False, "user": None, "role": None, "csrf": None})
 
     @unittest.skipUnless(shutil.which("wg"), "needs wireguard-tools")
     def test_vpn_device_gets_its_file_once(self):
@@ -148,6 +148,64 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/overview")[0], 200)
         self.cookie, self.csrf = old
         self.assertEqual(self.request("GET", "/api/overview")[0], 401)
+
+    def as_user(self, user, role):
+        """Invite someone, and use the link in a browser of their own."""
+        admin = self.cookie, self.csrf
+        status, made = self.post("/api/users/invite", {"user": user, "role": role})
+        self.assertEqual(status, 200, made)
+        self.cookie = self.csrf = None
+        setup = self.post("/api/setup/start", made)[1]
+        self.assertEqual((setup["user"], setup["role"]), (user, role))
+        data = {**made, "user": "ana", "password": PASSWORD, "otp": totp(setup["secret"], int(self.now // 30))}
+        status, data = self.post("/api/setup/finish", data)
+        self.assertEqual((status, data["user"]), (200, user))
+        self.remember(data)
+        theirs = self.cookie, self.csrf
+        self.cookie, self.csrf = admin
+        return theirs
+
+    def test_each_role_can_do_only_its_part(self):
+        self.sign_in()
+        admin = self.cookie, self.csrf
+        reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
+        self.assertEqual(len(reads), 5)
+        changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
+        managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
+        self.assertEqual((len(changes), len(managing)), (7, 4))
+        for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
+            self.cookie, self.csrf = admin
+            self.cookie, self.csrf = self.as_user(role.lower(), role)
+            self.assertEqual(self.request("GET", "/api/session")[1]["role"], role)
+            for path in reads:
+                self.assertNotIn(self.request("GET", path)[0], (401, 403), path)
+            for method, path in refused:
+                status, answer = self.request(method, path, {"config": self.config} if method == "POST" else None)
+                self.assertEqual((status, f"Your role is {role}" in answer["error"]), (403, True), path)
+        self.assertIsNone(self.kernel.script)
+        token = self.post("/api/apply", {"config": self.config})[1]["token"]  # the operator
+        self.assertEqual(self.post("/api/confirm", {"token": token})[0], 200)
+
+    def test_a_new_role_or_a_deleted_user_counts_at_once(self):
+        self.sign_in()
+        admin, bob = (self.cookie, self.csrf), self.as_user("bob", "Operator")
+        for path, data, status in (("/api/users/role", {"user": "bob", "role": "Auditor"}, 403), ("/api/users/delete", {"user": "bob"}, 401)):
+            self.cookie, self.csrf = bob
+            self.assertEqual(self.post("/api/preview", {"config": self.config})[0], 200 if status == 403 else 403)
+            self.cookie, self.csrf = admin
+            self.assertEqual(self.post(path, data)[0], 200)
+            self.cookie, self.csrf = bob
+            self.assertEqual(self.post("/api/preview", {"config": self.config})[0], status)
+        self.cookie, self.csrf = admin
+        self.as_user("bob", "Admin")
+        self.assertEqual([u["user"] for u in self.request("GET", "/api/users")[1]], ["ana", "bob"])
+        self.cookie, self.csrf = bob  # an old session does not come back to life with the name
+        self.assertEqual(self.request("GET", "/api/overview")[0], 401)
+        self.cookie, self.csrf = admin
+        entries = self.request("GET", "/api/audit")[1]
+        self.assertEqual([(e["event"], e["user"], e["detail"]) for e in entries], [
+            ("login created", "bob", ""), ("login link made", "ana", "for bob, Admin"), ("user deleted", "ana", "bob"), ("role changed", "ana", "bob is now Auditor"),
+            ("login created", "bob", ""), ("login link made", "ana", "for bob, Operator"), ("admin set up", "ana", "")])
 
     def test_idle_and_old_sessions_end(self):
         clock = [0.0]
@@ -209,8 +267,8 @@ class WebTest(unittest.TestCase):
         first = self.kernel.script
         status, backup = self.post("/api/backup")
         self.assertEqual((status, set(backup)), (200, {"firewall_backup", "created", "config"}))
-        account = (self.server.auth._folder / "account.json").read_text()
-        for secret in (json.loads(account)["password"], self.secret):
+        account = (self.server.auth._folder / "users.json").read_text()
+        for secret in (json.loads(account)["users"]["ana"]["password"], self.secret):
             self.assertNotIn(secret, json.dumps(backup))
         self.post("/api/cancel")
         status, opened = self.post("/api/backup/open", {"backup": backup})

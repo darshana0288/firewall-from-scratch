@@ -19,7 +19,7 @@ More: [architecture](docs/architecture.md), [security design and threat model](d
 
     PYTHONPATH=src python3 -m fwcore preview examples/lab.json   # print the rules only
     sudo sh install.sh                                           # install or update; does not change the active rules
-    sudo fwctl setup-code                                        # prints a one-time link to create the admin login
+    sudo fwctl setup-code                                        # prints a one-time link to create an admin
     sudo fwctl unlock                                            # ends a login lockout
     sudo fwctl apply my-config.json                              # then open the link it prints
     sudo fwctl status
@@ -41,7 +41,8 @@ are missing, and creates a self-signed certificate, so the browser warns on the 
 
 ## How the web interface is protected
 
-- Login needs a password (stored with Argon2id) and a phone code that works once. Five failures lock it for 15 minutes.
+- Login needs a password (stored with Argon2id) and a phone code that works once. Five failures lock that user for 15 minutes.
+- Three roles: Admin does everything, Operator changes the firewall but not the users, Auditor only reads. The server checks them.
 - Sessions end after 30 idle minutes. Changes also need a token that other websites cannot read.
 - Logins, changes, confirms and rollbacks go to an audit log that only root can write.
 - Known limit: someone who takes over the web app itself can change rules while the machine runs, but cannot

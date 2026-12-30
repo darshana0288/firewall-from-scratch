@@ -15,7 +15,7 @@ from pathlib import Path
 
 import segno
 
-from .auth import Auth, AuthError, Locked
+from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError
 from .helper import SOCKET, ask
@@ -74,6 +74,10 @@ class Sessions:
     def end(self, token: str | None) -> None:
         with self._mutex:
             self._all.pop(self._key(token or ""), None)
+
+    def end_user(self, user: str) -> None:
+        with self._mutex:
+            self._all = {key: session for key, session in self._all.items() if session["user"] != user}
 
     def end_all(self) -> None:
         with self._mutex:
@@ -174,19 +178,24 @@ class _Handler(BaseHTTPRequestHandler):
         self._route("POST", data)
 
     def _route(self, method: str, data) -> None:
-        action, needs_login = _ROUTES.get((method, self.path), (None, False))
+        action, needed = _ROUTES.get((method, self.path), (None, None))
         try:
             if action is None:
                 raise _Refused(404, "Not found")
             # Background refreshes do not keep an unattended session alive.
             self.session = self.server.sessions.find(self._token(), touch=self.headers.get("X-Background") is None)
-            if needs_login:
+            self.role = self.server.auth.role(self.session["user"]) if self.session else None
+            if self.role is None:
+                self.session = None  # the user is gone
+            if needed:
                 if self.session is None:
                     raise _Refused(401, "Sign in first")
                 if method == "POST" and not hmac.compare_digest(
                     self.headers.get("X-CSRF-Token", "").encode("latin-1", "replace"), self.session["csrf"].encode()
                 ):
                     raise _Refused(403, "Reload the page and try again")
+                if ROLES.index(self.role) < ROLES.index(needed):
+                    raise _Refused(403, f"Your role is {self.role}. This needs the role {needed}")
             action(self, data)
         except _Refused as error:
             self._json(error.status, {"error": str(error)})
@@ -208,8 +217,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _ask(self, action: str, **arguments):
         return ask(action, self.server.helper, **arguments)
 
-    def _record(self, event: str, user) -> None:
-        self._ask("audit_add", event=event, who=self._who(str(user)[:64] or "unknown"))
+    def _record(self, event: str, user=None, detail: str = "") -> None:
+        self._ask("audit_add", event=event, who=self._who(str(user)[:64] or "unknown" if user is not None else None), detail=detail)
 
     def log_message(self, *args):
         pass
@@ -220,22 +229,27 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {
             "has_admin": self.server.auth.has_account(),
             "user": self.session["user"] if self.session else None,
+            "role": self.role,
             "csrf": self.session["csrf"] if self.session else None,
         })
 
     def setup_start(self, data):
-        secret = self.server.auth.setup_secret(data.get("code"))
-        link = f"otpauth://totp/Firewall:admin?secret={secret}&issuer=Firewall"
-        self._json(200, {"secret": secret, "qr": segno.make(link, micro=False).svg_data_uri(scale=4, border=3, light="#fff")})
+        setup = self.server.auth.setup(data.get("code"))
+        link = f"otpauth://totp/Firewall:{setup['user'] or 'admin'}?secret={setup['secret']}&issuer=Firewall"
+        self._json(200, {"user": setup["user"], "role": setup["role"], "secret": setup["secret"], "qr": segno.make(link, micro=False).svg_data_uri(scale=4, border=3, light="#fff")})
 
     def _signed_in(self, user: str) -> None:
         token, session = self.server.sessions.start(user)
         self._json(200, {"user": user, "csrf": session["csrf"]}, cookie=token)
 
     def setup_finish(self, data):
+        invited = self.server.auth.setup(data.get("code"))["user"]
         user = self.server.auth.finish_setup(*(data.get(k) for k in ("code", "user", "password", "otp")))
-        self.server.sessions.end_all()  # a replaced admin is signed out everywhere
-        self._record("admin set up", user)
+        if invited:
+            self.server.sessions.end_user(user)
+        else:
+            self.server.sessions.end_all()  # the console takes over: whoever was signed in is out
+        self._record("login created" if invited else "admin set up", user)
         self._signed_in(user)
 
     def login(self, data):
@@ -249,8 +263,30 @@ class _Handler(BaseHTTPRequestHandler):
 
     def logout(self, _):
         self.server.sessions.end(self._token())
-        self._record("logout", self.session["user"])
+        self._record("logout")
         self._json(200, {}, cookie="")
+
+    def users(self, _):
+        self._json(200, self.server.auth.users())
+
+    def user_invite(self, data):
+        user = data.get("user")
+        code = self.server.auth.invite(self.session["user"], user, data.get("role"))
+        self._record("login link made", detail=f"for {user}, {next(u['role'] for u in self.server.auth.users() if u['user'] == user)}")
+        self._json(200, {"code": code})
+
+    def user_role(self, data):
+        user, role = data.get("user"), data.get("role")
+        self.server.auth.set_role(self.session["user"], user, role)
+        self._record("role changed", detail=f"{user} is now {role}")
+        self._json(200, {})
+
+    def user_delete(self, data):
+        user = data.get("user")
+        self.server.auth.remove(self.session["user"], user)
+        self.server.sessions.end_user(user)
+        self._record("user deleted", detail=user)
+        self._json(200, {})
 
     def overview(self, _):
         self._json(200, self._ask("overview"))
@@ -291,7 +327,7 @@ class _Handler(BaseHTTPRequestHandler):
         config = self._ask("overview")["config"]
         if config is None:
             raise ApplyError("There is no configuration to back up yet")
-        self._record("backup", self.session["user"])
+        self._record("backup")
         self._json(200, {"firewall_backup": 1, "created": int(time.time()), "config": config})
 
     def open_backup(self, data):
@@ -300,7 +336,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(backup, dict) or backup.get("firewall_backup") != 1:
             raise ApplyError("This file is not a backup of this firewall")
         parse(backup.get("config"))
-        self._record("backup opened", self.session["user"])
+        self._record("backup opened")
         self._json(200, {"config": backup["config"]})
 
     def _changed(self, result: dict) -> None:
@@ -336,25 +372,30 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, result)
 
 
+# The role that each request needs at least. None: without signing in.
 _ROUTES = {
-    ("GET", "/api/session"): (_Handler.session_info, False),
-    ("POST", "/api/setup/start"): (_Handler.setup_start, False),
-    ("POST", "/api/setup/finish"): (_Handler.setup_finish, False),
-    ("POST", "/api/login"): (_Handler.login, False),
-    ("POST", "/api/confirm"): (_Handler.confirm, False),
-    ("POST", "/api/logout"): (_Handler.logout, True),
-    ("GET", "/api/overview"): (_Handler.overview, True),
-    ("GET", "/api/audit"): (_Handler.audit, True),
-    ("GET", "/api/leases"): (_Handler.leases, True),
-    ("GET", "/api/vpn"): (_Handler.vpn, True),
-    ("POST", "/api/vpn/device"): (_Handler.vpn_device, True),
-    ("GET", "/api/traffic"): (_Handler.traffic, True),
-    ("POST", "/api/backup"): (_Handler.backup, True),
-    ("POST", "/api/backup/open"): (_Handler.open_backup, True),
-    ("POST", "/api/preview"): (_Handler.preview, True),
-    ("POST", "/api/apply"): (_Handler.apply, True),
-    ("POST", "/api/restore"): (_Handler.restore, True),
-    ("POST", "/api/cancel"): (_Handler.cancel, True),
+    ("GET", "/api/session"): (_Handler.session_info, None),
+    ("POST", "/api/setup/start"): (_Handler.setup_start, None),
+    ("POST", "/api/setup/finish"): (_Handler.setup_finish, None),
+    ("POST", "/api/login"): (_Handler.login, None),
+    ("POST", "/api/confirm"): (_Handler.confirm, None),
+    ("POST", "/api/logout"): (_Handler.logout, "Auditor"),
+    ("GET", "/api/overview"): (_Handler.overview, "Auditor"),
+    ("GET", "/api/audit"): (_Handler.audit, "Auditor"),
+    ("GET", "/api/leases"): (_Handler.leases, "Auditor"),
+    ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
+    ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),
+    ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
+    ("POST", "/api/backup"): (_Handler.backup, "Operator"),
+    ("POST", "/api/backup/open"): (_Handler.open_backup, "Operator"),
+    ("POST", "/api/preview"): (_Handler.preview, "Operator"),
+    ("POST", "/api/apply"): (_Handler.apply, "Operator"),
+    ("POST", "/api/restore"): (_Handler.restore, "Operator"),
+    ("POST", "/api/cancel"): (_Handler.cancel, "Operator"),
+    ("GET", "/api/users"): (_Handler.users, "Admin"),
+    ("POST", "/api/users/invite"): (_Handler.user_invite, "Admin"),
+    ("POST", "/api/users/role"): (_Handler.user_role, "Admin"),
+    ("POST", "/api/users/delete"): (_Handler.user_delete, "Admin"),
 }
 
 

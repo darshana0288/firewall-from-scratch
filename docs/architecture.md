@@ -21,7 +21,7 @@ flowchart LR
 | DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
 | Helper | `helper.py` | Offers the engine to the web app over a Unix socket. |
-| Web app | `web.py`, `auth.py`, `static/` | HTTPS, login, sessions and the pages. |
+| Web app | `web.py`, `auth.py`, `static/` | HTTPS, users and roles, sessions and the pages. |
 
 ## A change, step by step
 
@@ -50,6 +50,14 @@ VLANs. systemd-networkd creates VLANs from our `.netdev` files but does not remo
 
 The rules look at the interface, so two VLANs in the same zone are still separate: traffic between them needs a rule
 from that zone to itself.
+
+## Users and roles
+
+The web app keeps the users in `/var/lib/fwcore-web/users.json`, with a role for each: Admin, Operator or Auditor. The
+table of requests in `web.py` names the least role for every request, so a request without a role cannot be added by
+accident. Nobody sees or sets the password of someone else: an admin makes a login link, and the user chooses the
+password and connects a phone. Admins cannot change or delete themselves, so one always remains. `fwctl setup-code` on
+the console makes a link for an admin when nobody can sign in.
 
 ## VPN
 

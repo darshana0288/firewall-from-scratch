@@ -1,4 +1,4 @@
-"""The admin account: password (Argon2id) plus a code from a phone (TOTP)."""
+"""The users: a role, a password (Argon2id) and a code from a phone (TOTP)."""
 import base64
 import hashlib
 import hmac
@@ -20,6 +20,8 @@ from .store import write_file
 MAX_FAILURES = 5
 LOCK_SECONDS = 15 * 60
 SETUP_SECONDS = 24 * 3600
+ROLES = ("Auditor", "Operator", "Admin")  # each may do what the ones before it may do
+MAX_STRANGERS = 1000
 _HASHER = PasswordHasher(time_cost=3, memory_cost=64 * 1024, parallelism=1)
 _USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 
@@ -41,67 +43,136 @@ def totp(secret: str, step: int) -> str:
 
 
 class Auth:
+    """All in one file: {"users": {name: ...}, "invitations": [...]}. An invitation is a setup link that nobody used yet."""
+
     def __init__(self, directory: str | Path, clock=time.time):
         self._folder, self._clock = Path(directory), clock
         # One at a time: each password check needs 64 MB of memory.
         self._mutex = threading.Lock()
         self._decoy = _HASHER.hash(secrets.token_urlsafe(16))
+        self._strangers: dict[str, dict] = {}  # failed logins with names that do not exist
 
-    def _read(self, name: str) -> dict | None:
-        try:
-            return json.loads((self._folder / name).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
+    def _load(self) -> dict:
+        for name in ("users.json", "account.json"):
+            try:
+                found = json.loads((self._folder / name).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            if name == "account.json":  # from before there were roles
+                found = {"users": {found.pop("user"): {**found, "role": "Admin"}}, "invitations": []}
+            found["invitations"] = [i for i in found["invitations"] if i["expires"] > self._clock()]
+            return found
+        return {"users": {}, "invitations": []}
 
-    def _write(self, name: str, data: dict) -> None:
-        path = self._folder / name
+    def _save(self, data: dict) -> None:
+        path = self._folder / "users.json"
         write_file(path, json.dumps(data))
         if os.geteuid() == 0:  # written from the console; the web app must be able to read it
             owner = self._folder.stat()
             os.chown(path, owner.st_uid, owner.st_gid)
+        for old in ("account.json", "setup.json"):
+            (self._folder / old).unlink(missing_ok=True)
 
     def has_account(self) -> bool:
-        return self._read("account.json") is not None
+        return bool(self._load()["users"])
 
-    # --- first setup, and replacing a lost password or phone ---
+    def role(self, user: str) -> str | None:
+        """Read again for every request, so a change of role counts at once."""
+        return self._load()["users"].get(user, {}).get("role")
 
-    def new_setup_code(self) -> str:
-        """Only the console can call this. The code works once, for a day."""
+    # --- managing users ---
+
+    def users(self) -> list[dict]:
+        data, now = self._load(), self._clock()
+        found = {name: {"user": name, "role": u["role"], "active": True, "locked_until": u["locked_until"] if u["locked_until"] > now else 0, "invited_until": 0}
+                 for name, u in data["users"].items()}
+        for i in data["invitations"]:
+            if i["user"]:
+                found.setdefault(i["user"], {"user": i["user"], "role": i["role"], "active": False, "locked_until": 0})["invited_until"] = i["expires"]
+        return sorted(found.values(), key=lambda u: u["user"].lower())
+
+    def _load_as(self, admin: str) -> dict:
+        """Only an admin changes users, and never their own role. So one admin always remains."""
+        data = self._load()
+        if data["users"].get(admin, {}).get("role") != "Admin":
+            raise AuthError("Only an admin can manage users")
+        return data
+
+    def invite(self, admin: str, user, role) -> str:
+        """A setup link for a new user, or a new password and phone for one who exists."""
+        with self._mutex:
+            data = self._load_as(admin)
+            _check_name(user)
+            if user in data["users"]:
+                role = data["users"][user]["role"]
+            elif any(user.lower() == name.lower() for name in data["users"]):
+                raise AuthError("Another user has the same name with other capitals")
+            return self._invite(data, user, _check_role(role))
+
+    def _invite(self, data: dict, user: str | None, role: str) -> str:
         code = secrets.token_urlsafe(18)
-        self._write(
-            "setup.json",
-            {
-                "code": hashlib.sha256(code.encode()).hexdigest(),
-                "secret": base64.b32encode(secrets.token_bytes(20)).decode(),
-                "expires": self._clock() + SETUP_SECONDS,
-            },
-        )
+        data["invitations"] = [i for i in data["invitations"] if (i["user"] or "").lower() != (user or "").lower()] + [{
+            "code": hashlib.sha256(code.encode()).hexdigest(),
+            "secret": base64.b32encode(secrets.token_bytes(20)).decode(),
+            "expires": self._clock() + SETUP_SECONDS,
+            "user": user,
+            "role": role,
+        }]
+        self._save(data)
         return code
 
-    def _setup(self, code) -> dict:
-        setup = self._read("setup.json")
-        given = hashlib.sha256(str(code).encode()).hexdigest()
-        if setup is None or setup["expires"] < self._clock() or not hmac.compare_digest(given, setup["code"]):
-            raise AuthError("This setup link is not valid. On the firewall, run: sudo fwctl setup-code")
-        return setup
+    def set_role(self, admin: str, user, role) -> None:
+        with self._mutex:
+            data = self._load_as(admin)
+            if user == admin:
+                raise AuthError("Another admin has to change your role")
+            found = [data["users"][user]] if user in data["users"] else []
+            found += [i for i in data["invitations"] if i["user"] == user]
+            if not found:
+                raise AuthError("There is no such user")
+            for item in found:
+                item["role"] = _check_role(role)
+            self._save(data)
 
-    def setup_secret(self, code) -> str:
-        return self._setup(code)["secret"]
+    def remove(self, admin: str, user) -> None:
+        with self._mutex:
+            data = self._load_as(admin)
+            if user == admin:
+                raise AuthError("Another admin has to delete you")
+            if user is None or user not in [u["user"] for u in self.users()]:
+                raise AuthError("There is no such user")
+            data["users"].pop(user, None)
+            data["invitations"] = [i for i in data["invitations"] if i["user"] != user]
+            self._save(data)
+
+    # --- setup links ---
+
+    def new_setup_code(self) -> str:
+        """For an admin with a name of their choice. Only the console can call this. The code works once, for a day."""
+        return self._invite(self._load(), None, "Admin")
+
+    def setup(self, code) -> dict:
+        given = hashlib.sha256(str(code).encode()).hexdigest()
+        for invitation in self._load()["invitations"]:
+            if hmac.compare_digest(given, invitation["code"]):
+                return invitation
+        raise AuthError("This setup link is not valid. Ask an admin for a new one, or run on the firewall: sudo fwctl setup-code")
 
     def finish_setup(self, code, user, password, otp) -> str:
         with self._mutex:
-            setup = self._setup(code)
-            if not isinstance(user, str) or not _USER.fullmatch(user) or user.lower() in ("console", "firewall"):
-                raise AuthError("Choose another user name: letters, digits, dots, dashes; at most 32")
+            setup = self.setup(code)
+            user = setup["user"] or user
+            _check_name(user)
             if not isinstance(password, str) or not 12 <= len(password) <= 128:
                 raise AuthError("Use a password of 12 to 128 characters")
             step = self._step(setup["secret"], otp, 0)
             if step is None:
                 raise AuthError("That phone code is not right. Check the clock on your phone and on the firewall, then use a new code")
-            account = {"user": user, "password": _HASHER.hash(password), "secret": setup["secret"],
-                       "last_step": step, "failures": 0, "locked_until": 0}
-            self._write("account.json", account)
-            (self._folder / "setup.json").unlink()
+            data = self._load()
+            data["users"][user] = {"role": setup["role"], "password": _HASHER.hash(password), "secret": setup["secret"],
+                                   "last_step": step, "failures": 0, "locked_until": 0}
+            data["invitations"] = [i for i in data["invitations"] if i["code"] != setup["code"]]
+            self._save(data)
             return user
 
     # --- login ---
@@ -120,39 +191,55 @@ class Auth:
 
     def login(self, user, password, otp) -> str:
         with self._mutex:
-            account = self._read("account.json")
-            if account is None:
+            data = self._load()
+            if not data["users"]:
                 raise AuthError("There is no admin yet. On the firewall, run: sudo fwctl setup-code")
-            left = account["locked_until"] - self._clock()
+            account = data["users"].get(user) if isinstance(user, str) else None
+            # A name that does not exist gets the same answers, also the lockout, and the same work.
+            entry = account or self._stranger(str(user)[:64])
+            left = entry["locked_until"] - self._clock()
             if left > 0:
                 raise AuthError(f"Too many failed logins. Try again in {math.ceil(left / 60)} minutes")
-            same_user = isinstance(user, str) and hmac.compare_digest(user.encode(), account["user"].encode())
-            # Same work for a wrong name, so the answer time does not reveal it.
             try:
-                good = isinstance(password, str) and len(password) <= 128 and _HASHER.verify(
-                    account["password"] if same_user else self._decoy, password
-                )
+                good = isinstance(password, str) and len(password) <= 128 and _HASHER.verify(entry["password"], password)
             except (VerificationError, InvalidHash):
                 good = False
-            step = self._step(account["secret"], otp, account["last_step"])
-            if good and same_user and step is not None:
+            step = self._step(entry["secret"], otp, entry["last_step"])
+            if account and good and step is not None:
                 account.update(last_step=step, failures=0)
-                self._write("account.json", account)
-                return account["user"]
-            account["failures"] += 1
-            locked = account["failures"] >= MAX_FAILURES
+                self._save(data)
+                return user
+            entry["failures"] += 1
+            locked = entry["failures"] >= MAX_FAILURES
             if locked:
-                account.update(failures=0, locked_until=self._clock() + LOCK_SECONDS)
-            self._write("account.json", account)
+                entry.update(failures=0, locked_until=self._clock() + LOCK_SECONDS)
+            self._save(data)
             if locked:
                 raise Locked("Too many failed logins. Try again in 15 minutes")
             raise AuthError("Wrong user name, password or code. Each phone code works only once")
 
+    def _stranger(self, name: str) -> dict:
+        if name not in self._strangers and len(self._strangers) >= MAX_STRANGERS:
+            del self._strangers[next(iter(self._strangers))]
+        return self._strangers.setdefault(name, {"password": self._decoy, "secret": base64.b32encode(secrets.token_bytes(20)).decode(),
+                                                 "last_step": 0, "failures": 0, "locked_until": 0})
+
     def unlock(self) -> bool:
-        """Clear a lockout. Only the console can call this."""
-        account = self._read("account.json")
-        if account is None:
-            return False
-        account.update(failures=0, locked_until=0)
-        self._write("account.json", account)
-        return True
+        """Clear every lockout. Only the console can call this."""
+        data = self._load()
+        for account in data["users"].values():
+            account.update(failures=0, locked_until=0)
+        if data["users"]:
+            self._save(data)
+        return bool(data["users"])
+
+
+def _check_name(user) -> None:
+    if not isinstance(user, str) or not _USER.fullmatch(user) or user.lower() in ("console", "firewall"):
+        raise AuthError("Choose another user name: letters, digits, dots, dashes; at most 32")
+
+
+def _check_role(role) -> str:
+    if role not in ROLES:
+        raise AuthError(f"Choose a role: {', '.join(ROLES)}")
+    return role

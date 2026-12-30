@@ -216,7 +216,8 @@ class Engine:
 
     def audit_add(self, event: str, who: dict, detail: str = "") -> None:
         """Let the web app record logins. It cannot fake or remove rule changes."""
-        if event not in ("login", "login failed", "locked", "logout", "admin set up", "backup", "backup opened"):
+        if event not in ("login", "login failed", "locked", "logout", "admin set up", "backup", "backup opened",
+                         "login created", "login link made", "role changed", "user deleted"):
             raise ApplyError("unknown event")
         self._note(event, who, detail)
 

@@ -2,23 +2,27 @@
 
 ## What is protected
 
-The rules on the machine, the admin login, and access from one zone to another.
+The rules on the machine, the logins, and access from one zone to another.
 
 ## Threats and answers
 
 | Threat | Answer | What remains |
 | --- | --- | --- |
-| Guessing the login | Argon2id password, single-use phone codes, 15-minute lock after 5 failures | Someone on LAN or MGMT can lock the admin out on purpose. `sudo fwctl unlock` ends it. |
+| Guessing the login | Argon2id password, single-use phone codes, 15-minute lock per user after 5 failures. A name that does not exist gets the same answers | Someone on LAN or MGMT can lock a user out on purpose. `sudo fwctl unlock` ends it. |
 | Another website sends changes through the admin's browser | Origin check, separate token per session, `SameSite=Strict` cookie, JSON only | None known |
 | Script injected through a name | Names have a narrow pattern, the page never builds HTML from text, strict Content-Security-Policy | None known |
 | Text smuggled into the ruleset | Every value is parsed to a number or checked against a pattern before it is compiled | None known |
 | The web app is taken over | It has no root rights and reaches the helper only through a fixed list of requests | The attacker can change and confirm rules while the machine runs. They cannot edit the audit log, but can add false login entries to it. |
+| A user does more than they should | Every request has a role it needs, checked on the server and read again each time. An auditor cannot change anything, an operator cannot manage users. The history shows who did what | An operator can change every rule, also to the harm of others |
+| Someone uses an admin's open browser | Sessions end after 30 idle minutes. New users and login links are recorded | They can add an admin of their own. Check the Users page |
 | A bad rule locks the admin out | Automatic rollback in the privileged service | None, as long as nobody confirms it |
 | Another firewall on the machine drops allowed traffic | Detected and shown as a warning, never changed | The admin has to resolve it |
 | Reading the traffic to the page | TLS 1.2 or newer | The certificate is self-signed. Check it on the first visit, or replace `cert.pem` and `key.pem` in `/var/lib/fwcore-web`. |
 
 ## Limits by design
 
+- The role is checked by the web app, not by the privileged helper. Whoever takes over the web app has every role.
+- A login link is a key: whoever opens it first gets the login. It works once, for 24 hours, and only from a network that can reach the page. A new link for the same user ends the old one.
 - Devices on the same network talk directly. Isolation cannot stop that.
 - The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*.network` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.

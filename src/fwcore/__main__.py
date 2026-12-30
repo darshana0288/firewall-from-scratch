@@ -41,7 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     add("boot", "used at startup: load the confirmed version")
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
     add("web", "run the web interface").add_argument("--port", type=int, default=443)
-    add("setup-code", "print a one-time link to create or replace the admin login")
+    add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
     add("unlock", "clear a login lockout")
     return parser
 

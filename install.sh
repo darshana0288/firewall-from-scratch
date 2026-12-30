@@ -45,4 +45,4 @@ systemctl daemon-reload
 systemctl enable -q fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service
 systemctl restart fwcore-helper.service fwcore-web.service
 echo "Installed. The active rules did not change; see: sudo fwctl status"
-[ -f "$web/account.json" ] || { echo; echo "Next, create your admin login."; /usr/local/sbin/fwctl setup-code; }
+[ -f "$web/users.json" ] || [ -f "$web/account.json" ] || { echo; echo "Next, create your admin login."; /usr/local/sbin/fwctl setup-code; }
