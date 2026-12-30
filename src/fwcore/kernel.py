@@ -1,5 +1,7 @@
 """Everything that changes the running system. Needs root."""
+import array
 import contextlib
+import fcntl
 import grp
 import ipaddress
 import json
@@ -177,6 +179,32 @@ def set_forwarding(on: bool) -> None:
             _COUNT.write_text("1", encoding="ascii")  # each connection counts its bytes, for the activity page
     except OSError as error:
         raise KernelError(f"could not change packet forwarding: {error}") from None
+
+
+def _hyper_v(port: str) -> bool:
+    try:
+        return os.path.basename(os.readlink(f"/sys/class/net/{port}/device/driver")) == "hv_netvsc"
+    except OSError:
+        return False  # another kind of port, or none
+
+
+def send_single_packets(ports) -> list[str]:
+    """Let Linux cut large blocks into packets on Hyper-V ports, because Hyper-V can lose the ones it cuts. Return the ports that changed."""
+    siocethtool, read, write = 0x8946, 0x1E, 0x1F  # ETHTOOL_GTSO and ETHTOOL_STSO: what "ethtool -K PORT tso off" uses
+    changed = []
+    for port in sorted(filter(_hyper_v, ports)):
+        value = array.array("I", [read, 0])
+        request = struct.pack("16sP", port.encode("ascii"), value.buffer_info()[0]).ljust(40, b"\0")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+                fcntl.ioctl(link, siocethtool, request)
+                if value[1]:
+                    value[0], value[1] = write, 0
+                    fcntl.ioctl(link, siocethtool, request)
+                    changed.append(port)
+        except OSError as error:
+            raise KernelError(f"could not change how {port} sends: {error}") from None
+    return changed
 
 
 def end_connections() -> None:

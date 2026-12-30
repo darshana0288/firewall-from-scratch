@@ -36,6 +36,12 @@ class FakeKernel:
             raise KernelError("refused")
         self.script = script
 
+    def send_single_packets(self, ports):
+        self.single = list(ports)
+        if "ports" in self.refuse:
+            raise KernelError("refused")
+        return self.single
+
     def internet_works(self):
         return self.works
 
@@ -129,6 +135,14 @@ class EngineTest(unittest.TestCase):
         token = self.engine.apply(text)["token"]
         self.now += 5
         return self.engine.confirm(token, self.now - 1)["version"]
+
+    def test_internet_ports_send_single_packets(self):
+        self.assertIsNone(self.engine.follow_ports())  # without a version nobody knows which port that is
+        self.keep(A)
+        self.assertEqual(self.engine.follow_ports(), 60)
+        self.assertEqual(self.kernel.single, ["wan0"])
+        self.kernel.refuse = ("ports",)
+        self.assertEqual(self.engine.follow_ports(), 60)
 
     def test_confirmed_version_stays(self):
         self.keep(A)

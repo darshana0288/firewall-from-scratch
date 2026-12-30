@@ -199,7 +199,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    hands out a new one each time. The laptop then could not connect. The VPN page now says when that has happened.
 6. On 2026-12-30 a speed test on the Windows client failed during the upload. The rules were not the reason: the lab VM itself had the same problem without the client,
    with 306 Mbit/s down and about 1 Mbit/s up. Large blocks that Hyper-V cuts into packets (TSO) lost many of them (156 sent again in 6 seconds), single packets lost none.
-   Open: whether turning TSO off on the internet port solves it, and then doing that in the firewall itself.
+   With TSO off on the internet port the same measurement gave 84 to 153 Mbit/s up (and 18.6 when the program sent small pieces of 1,300 bytes).
+   Fixed in 1.3.0~rc2: the firewall turns it off itself on internet ports of Hyper-V, and only there.
 
 ## Known limits
 

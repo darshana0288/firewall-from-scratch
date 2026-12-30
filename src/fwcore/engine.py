@@ -156,6 +156,20 @@ class Engine:
                 log.info("the list of countries is loaded: %d address ranges", len(self._places[2]))
             return 10
 
+    def follow_ports(self) -> float | None:
+        """Keep uploads fast on Hyper-V. Looked at again and again, because a port that is made new forgets it."""
+        with self._mutex, self._store.lock():
+            if not self._in_use():
+                return None
+            try:
+                changed = self._kernel.send_single_packets([port for port, zone in self._timed[1].interfaces.items() if zone == "WAN"])
+            except real_kernel.KernelError as error:
+                log.warning("%s", error)  # slow uploads are no reason to stop anything else
+            else:
+                if changed:
+                    log.info("Linux now cuts large blocks into packets on %s, not Hyper-V", ", ".join(changed))
+            return 60
+
     def follow_internet(self) -> float | None:
         """Use the backup connection while the first one has no internet. Return the seconds until the next look."""
         with self._mutex, self._store.lock():

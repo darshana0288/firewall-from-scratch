@@ -114,6 +114,18 @@ class RealFailoverTest(unittest.TestCase):
             engine.follow_internet()
             self.assertNotIn("88", run("ip", "rule").stdout)
 
+    def test_only_internet_ports_on_hyper_v_stop_cutting_large_blocks(self):
+        if self.elsewhere():
+            return
+        self.assertEqual(kernel.send_single_packets(["wan0", "gone"]), [])  # these are not ports of Hyper-V
+        with mock.patch.object(kernel, "_hyper_v", lambda port: port == "wan0"):
+            self.assertEqual(kernel.send_single_packets(["wan1", "wan0"]), ["wan0"])
+            self.assertEqual(kernel.send_single_packets(["wan0"]), [])  # the kernel says that it is off now
+        with mock.patch.object(kernel, "_hyper_v", lambda port: True):
+            self.assertEqual(kernel.send_single_packets(["wan0", "wan1"]), ["wan1"])
+            with self.assertRaisesRegex(kernel.KernelError, "gone"):
+                kernel.send_single_packets(["gone"])
+
 
 if __name__ == "__main__":
     unittest.main()

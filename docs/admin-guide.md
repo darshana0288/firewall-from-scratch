@@ -256,7 +256,7 @@ then stay open for 5 minutes), and a yes each time. The history shows who used t
 | A device has no internet | Look in the **Log** for its address. "No rule allows it" means step 4 is missing. If nothing is listed, check its address and gateway. |
 | One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. To undo it, choose **Block again** under **Allowed sites**. |
 | A site abroad does not open | Look in the **Log** for a blocked country, and take that country off the page **Countries**. |
-| The upload is very slow or fails, the download is fine, and the firewall is a Hyper-V machine | Hyper-V can lose the packets that it cuts from large blocks. In Ubuntu: `sudo ethtool -K eth0 tso off`, with the name of your internet port. It counts until the next restart; `on` undoes it. |
+| The upload is very slow or fails, the download is fine, and the firewall is a Hyper-V machine | Hyper-V can lose the packets that it cuts from large blocks. From version 1.3.0~rc2 on, the firewall turns that off on internet ports by itself, within a minute after a start. To check it in Ubuntu: `ethtool -k eth0 \| grep tcp-seg`, with the name of your internet port, shows `off`. On an older version: `sudo ethtool -K eth0 tso off`, which counts until the next restart. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
 What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-secure-dns -u fwcore-monitor -u fwcore-boot`.
