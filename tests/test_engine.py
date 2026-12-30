@@ -55,6 +55,12 @@ class FakeKernel:
     def leases(self):
         return []
 
+    def vpn_public_key(self):
+        return "c2VydmVy"
+
+    def vpn_devices(self):
+        return []
+
     def use_settings(self, changed, expected):
         self.used.append(expected)
         self.changed = changed

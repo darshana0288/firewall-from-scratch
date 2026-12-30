@@ -50,6 +50,12 @@ def has_vlans():
     return os.geteuid() == 0 and subprocess.run(["unshare", "--net", "sh", "-c", script], capture_output=True).returncode == 0
 
 
+def has_wireguard():
+    script = "ip link add w0 type wireguard && wg show w0"
+    return os.geteuid() == 0 and subprocess.run(["unshare", "--net", "sh", "-c", script], capture_output=True).returncode == 0
+
+
+needs_wireguard = unittest.skipUnless(has_wireguard(), "this kernel or machine has no WireGuard")
 needs_vlans = unittest.skipUnless(has_vlans(), "this kernel has no VLAN support")
 needs_root = unittest.skipUnless(
     os.geteuid() == 0 and shutil.which("ip") and shutil.which("nft"), "needs root, ip and nft"

@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run this with sudo" >&2; exit 1; }
 missing=""
-for package in nftables iproute2 openssl python3-argon2 python3-segno dnsmasq-base; do
+for package in nftables iproute2 openssl python3-argon2 python3-segno dnsmasq-base wireguard-tools; do
     dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"
 done
 if [ -n "$missing" ]; then

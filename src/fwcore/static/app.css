@@ -35,6 +35,7 @@ button:disabled { opacity: .45; cursor: default; }
 .gate { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
 .gate form, dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
 .gate img { display: block; width: 13rem; border-radius: 6px; }
+dialog img.qr { display: block; width: 15rem; max-width: 100%; border-radius: 6px; }
 code { font-family: "Ubuntu Mono", Consolas, monospace; overflow-wrap: anywhere; }
 
 label.field, fieldset { display: grid; gap: .25rem; font-weight: 500; }

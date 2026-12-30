@@ -1,6 +1,7 @@
 """The web app over real HTTPS, with the real service logic and a fake kernel."""
 import http.client
 import json
+import shutil
 import socket
 import ssl
 import subprocess
@@ -94,6 +95,30 @@ class WebTest(unittest.TestCase):
             self.assertEqual(self.post(path, {"config": self.config})[0], 401)
         self.assertIsNone(self.kernel.script)
         self.assertEqual(self.request("GET", "/api/session")[1], {"has_admin": False, "user": None, "csrf": None})
+
+    @unittest.skipUnless(shutil.which("wg"), "needs wireguard-tools")
+    def test_vpn_device_gets_its_file_once(self):
+        self.assertEqual(self.request("GET", "/api/vpn")[0], 401)
+        self.assertEqual(self.post("/api/vpn/device")[0], 401)
+        self.sign_in()
+        self.config.update(vpn={"address": "10.8.0.1/24", "endpoint": "203.0.113.7"}, vpn_devices=[])
+        ask = {"config": self.config, "name": "phone", "address": "10.8.0.2", "public_key": "", "everything": True}
+        status, made = self.post("/api/vpn/device", ask)
+        self.assertEqual(status, 200, made)
+        private = made["file"].split("PrivateKey = ")[1].split("\n")[0]
+        self.assertEqual(subprocess.run(["wg", "pubkey"], input=private, text=True, capture_output=True, check=True).stdout.strip(), made["device"]["public_key"])
+        self.assertIn("PublicKey = c2VydmVy\n", made["file"])
+        self.assertTrue(made["qr"].startswith("data:image/svg+xml"))
+        self.assertNotIn(private, json.dumps(made["device"]))
+        self.assertNotEqual(self.post("/api/vpn/device", ask)[1]["device"]["public_key"], made["device"]["public_key"])
+        # A device that has a key keeps its private part to itself.
+        own = self.post("/api/vpn/device", {**ask, "public_key": made["device"]["public_key"]})[1]
+        self.assertEqual((own["qr"], own["device"]), (None, made["device"]))
+        for change, message in (({"address": "10.9.0.2"}, "not an address"), ({"name": "a b"}, "not a valid name"), ({"public_key": "x"}, "not a WireGuard public key"),
+                                ({"config": lab()}, "Set up the VPN first"), ({"config": None}, "Set up the VPN first"), ({"public_key": 5}, "not a WireGuard public key")):
+            status, answer = self.post("/api/vpn/device", {**ask, **change})
+            self.assertEqual(status, 409)
+            self.assertIn(message, answer["error"])
 
     def test_login_and_logout(self):
         self.sign_in()

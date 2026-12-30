@@ -51,6 +51,17 @@ VLANs. systemd-networkd creates VLANs from our `.netdev` files but does not remo
 The rules look at the interface, so two VLANs in the same zone are still separate: traffic between them needs a rule
 from that zone to itself.
 
+## VPN
+
+WireGuard runs in the kernel as the interface `vpn0`, in a zone of its own. networkd creates it from our `.netdev` file.
+It does not change one that is running, so for a new or deleted device the helper calls `wg set`. The other devices stay
+connected, and a deleted device is out at once. Its devices are filtered like any others, also between each other, and
+they use the DNS of the firewall.
+
+The private key of the firewall is in `/etc/fwcore/vpn.key`, readable by root and networkd. It is made the first time
+the VPN is applied or a device is added. Versions and backups hold only public keys. The web app makes the key of a new
+device, shows it once inside the settings file and QR code, and keeps no copy.
+
 ## DHCP and DNS
 
 For each inside port with a fixed address, the firewall can answer name lookups and give devices an address. It writes

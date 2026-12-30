@@ -1,15 +1,15 @@
 "use strict";
-const ZONES = ["WAN", "LAN", "DMZ", "MGMT"];
-const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access" };
+const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0";
+const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access", VPN: "your devices elsewhere" };
 const ACTIONS = { allow: "Allow", deny: "Block silently", reject: "Block and answer" };
 const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
-  vlans: [], network_services: {}, reservations: [], dns_servers: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], vpn = { devices: [] }, filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
 
 /* ---------- small helpers ---------- */
 
@@ -164,7 +164,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -236,7 +236,7 @@ const KINDS = {
       { key: "log", label: "Write matches to the log", type: "bool" }],
   },
   outbound_nat: {
-    title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT"]),
+    title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT", "VPN"]),
       { key: "snat_to", label: "Fixed internet address", optional: true, hint: "Leave empty to use the firewall's own address" }],
   },
   isolated_devices: {
@@ -255,6 +255,9 @@ const KINDS = {
     title: "VLAN", fields: [{ ...NAME, hint: "For example guests or cameras" },
       { key: "port", label: "On port", type: "select", options: () => Object.keys(draft.interface_addresses).filter((p) => !draft.vlans.some((v) => vlanPort(v) === p)).sort().map((p) => [p, p]) },
       { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" }],
+  },
+  vpn_devices: {
+    title: "VPN device", fields: [NAME, { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there" }],
   },
   addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", hint: "10.1.0.5, 10.1.0.0/24 or 10.1.0.5-10.1.0.20" }] },
   address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "multi", options: () => draft.addresses.map((a) => a.name) }] },
@@ -427,14 +430,86 @@ function movesTo(config) {
 }
 const newPage = (address) => `https://${address}${location.port && ":" + location.port}/`;
 
+/* ---------- VPN ---------- */
+
+const vpnOn = () => Boolean(draft.vpn && draft.vpn.enabled !== false);
+const zoneOf = (iface) => iface === VPN ? "VPN" : draft.interfaces[iface];
+const toNumber = (ip) => ip.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+const toAddress = (n) => [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join(".");
+
+function freeVpnAddress() {
+  const [own, bits] = draft.vpn.address.split("/"), size = 2 ** (32 - bits), base = Math.floor(toNumber(own) / size) * size;
+  const taken = [own, ...draft.vpn_devices.map((d) => d.address)];
+  for (let n = base + 1; n < base + size - 1; n += 1) if (!taken.includes(toAddress(n))) return toAddress(n);
+  return "";
+}
+
+function editVpn() {
+  const old = draft.vpn || {}, wan = live.interfaces.find((i) => draft.interfaces[i.name] === "WAN" && i.addresses.length);
+  dialog("VPN settings", (close) => form([
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "enabled", checked: old.enabled !== false }), "The VPN is on"),
+    field("Internet address or name of this firewall", input("endpoint", { value: old.endpoint || (wan ? wan.addresses[0].split("/")[0] : "") }),
+      "Your devices connect to it. If another router is in front of the firewall, enter the address of that router, and forward the port below from there"),
+    field("UDP port", input("port", { value: old.port || 51820 })),
+    field("Address of the firewall inside the VPN", input("address", { value: old.address || "10.8.0.1/24" }), "A network that you use nowhere else, also not at the places you connect from"),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft);
+    draft.vpn = { enabled: data.has("enabled"), address: data.get("address").trim(), port: numberOr(data.get("port")), endpoint: data.get("endpoint").trim() };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
+function addVpnDevice() {
+  dialog("Add VPN device", (close) => form([
+    field("Name", input("name"), "For example phone or work-laptop"),
+    field("Address inside the VPN", input("address", { value: freeVpnAddress() })),
+    field("What the device sends through the VPN", h("select", { name: "through" }, h("option", { value: "inside" }, "Only traffic to your networks"), h("option", { value: "everything" }, "Everything, also internet traffic"))),
+    h("details", {}, h("summary", {}, "The device has a key already"), field("Its public key", input("public_key"), "Leave empty, and the firewall makes a key for the device")),
+  ], "Add to draft", async (data) => {
+    const text = (key) => data.get(key).trim();
+    const made = await call("/api/vpn/device", { config: draft, name: text("name"), address: text("address"), public_key: text("public_key"), everything: data.get("through") === "everything" });
+    draft.vpn_devices.push(made.device);
+    close();
+    save();
+    showVpnFile(made);
+  }, close));
+}
+
+function showVpnFile({ device, file, qr }) {
+  dialog(`Settings for ${device.name}`, (close) => h("div", { className: "stack" },
+    h("p", {}, qr ? "In the WireGuard app on a phone, add a tunnel and scan this. On a computer, download the file and import it into the WireGuard app."
+      : "Copy this into the WireGuard app on the device. The app already has the private key."),
+    qr && h("img", { src: qr, alt: `QR code for the WireGuard app on ${device.name}`, className: "qr" }),
+    h("p", { className: "notice" }, qr ? "This is shown only now, because it holds the private key of the device. Give it to nobody else. If you lose it, delete the device and add it again. It works after you apply the change."
+      : "It works after you apply the change."),
+    h("details", { open: !qr }, h("summary", {}, "Show the file"), h("pre", {}, file)),
+    h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${device.name}.conf`)), button("Done", close, "main")),
+  ));
+}
+
+const amount = (bytes) => bytes < 1e6 ? `${Math.round(bytes / 1e3)} KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+function lastSeen(device) {
+  const found = vpn.devices.find((d) => d.public_key === device.public_key);
+  if (!found) return vpnOn() ? "Not applied yet" : "";
+  // A connected device proves its key again every two minutes.
+  return !found.seen ? "Never" : Date.now() / 1000 - found.seen < 180 ? "Connected" : new Date(found.seen * 1000).toLocaleString();
+}
+function vpnData(device) {
+  const found = vpn.devices.find((d) => d.public_key === device.public_key);
+  return found ? `${amount(found.sent)} down, ${amount(found.received)} up` : "";
+}
+
 const part = (title, note, add, ...content) => h("section", {}, h("div", { className: "head" }, h("h2", {}, title), add), note && h("p", { className: "soft" }, note), ...content);
 
 /* ---------- pages ---------- */
 
-const interfacesIn = (z) => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === z);
+const interfacesIn = (z) => z === "VPN" ? (vpnOn() ? [VPN] : []) : Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === z);
 
 function crossing(from, to) {
-  if (from === to && interfacesIn(from).length < 2) return h("span", { className: "none" }, "Same zone");
+  // The VPN is one interface, but its devices reach each other only through the firewall.
+  if (from === to && from !== "VPN" && interfacesIn(from).length < 2) return h("span", { className: "none" }, "Same zone");
   if (!interfacesIn(from).length || !interfacesIn(to).length) return h("span", { className: "none" }, "Not connected");
   const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && r.src_zone === from && r.dst_zone === to).length;
   const guests = to === "WAN" ? draft.guest_networks.filter((g) => g.zone === from).length : 0;
@@ -450,8 +525,8 @@ const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device
 
 function trafficTable(entries, empty, full = false) {
   if (!entries.length) return h("p", { className: "soft" }, empty);
-  const place = (address, iface) => `${address}${draft.interfaces[iface] ? ` (${draft.interfaces[iface]})` : iface ? ` (${iface})` : " (this firewall)"}`;
-  const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[t.in]) && !draft.isolated_devices.some((d) => d.address === t.source);
+  const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
+  const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT", "VPN"].includes(zoneOf(t.in)) && !draft.isolated_devices.some((d) => d.address === t.source);
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Time", "Action", "From", "To", "Service", "Reason", ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
     h("tbody", {}, entries.map((t) => h("tr", {},
@@ -463,13 +538,16 @@ function trafficTable(entries, empty, full = false) {
 
 /* ---------- backup ---------- */
 
+function saveFile(file, name) {
+  const link = h("a", { href: URL.createObjectURL(file), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
 async function download() {
   const problem = document.getElementById("backup-error");
   try {
-    const file = new Blob([JSON.stringify(await call("/api/backup", {}), null, 2)], { type: "application/json" });
-    const link = h("a", { href: URL.createObjectURL(file), download: `firewall-backup-${new Date().toISOString().slice(0, 10)}.json` });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    saveFile(new Blob([JSON.stringify(await call("/api/backup", {}), null, 2)], { type: "application/json" }), `firewall-backup-${new Date().toISOString().slice(0, 10)}.json`);
   } catch (error) { problem.textContent = error.message; }
 }
 
@@ -488,7 +566,8 @@ async function openBackup(input) {
 
 const PAGES = {
   Overview() {
-    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].sort();
+    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN).sort();
+    const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
@@ -496,8 +575,8 @@ const PAGES = {
       h("section", {},
         h("p", {}, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
-          h("thead", {}, h("tr", {}, h("td", {}), ZONES.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
-          h("tbody", {}, ZONES.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), ZONES.map((to) => h("td", {}, crossing(from, to)))))))),
+          h("thead", {}, h("tr", {}, h("td", {}), shown.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
+          h("tbody", {}, shown.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), shown.map((to) => h("td", {}, crossing(from, to)))))))),
         h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic.")),
       h("p", {}, `${live.confirmed ? `Version ${live.confirmed} is saved` : "No version is saved yet"}. ${count(draft.rules, "rule")}, ${count(draft.port_forwards, "port forward")}, ` +
         `${count(draft.isolated_devices, "isolated device")}, ${count(draft.guest_networks, "guest network")}.`),
@@ -512,7 +591,7 @@ const PAGES = {
             return h("tr", {}, h("td", {}, name, vlan && [h("br", {}), h("small", {}, `VLAN ${vlan.name}`)]), h("td", {}, found ? (found.up ? "Connected" : "Down") : vlan ? "Not applied yet" : "Missing"), h("td", { className: "address" }, h("div", {}, showAddress(name)),
               draft.interfaces[name] && button("Change", () => editAddress(name), "plain", { ariaLabel: `Change the address of ${name}` })),
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
-                h("option", { value: "" }, "No zone"), ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
+                h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
       part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Give it a zone and an address above. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
@@ -570,6 +649,16 @@ const PAGES = {
           "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives")),
     ];
   },
+  VPN: () => [
+    h("h1", {}, "VPN"),
+    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main"),
+      h("p", {}, !draft.vpn ? "The VPN is not set up yet." : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
+        !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")])),
+    draft.vpn && part("Devices", null, vpnOn() && button("Add device", addVpnDevice, "main"),
+      table("vpn_devices", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No devices yet.")),
+    vpnOn() && part("What the devices may reach", "Nothing, until a rule from VPN allows it. For the internet, they also need an outbound translation on the NAT page.", button("Add rule", () => edit("rules", null, { src_zone: "VPN", dst_zone: "LAN" })),
+      h("p", { className: "soft" }, words(draft.rules.filter((r) => r.src_zone === "VPN" && r.enabled !== false).map((r) => `${r.name} (${ACTIONS[r.action].toLowerCase()}, to ${r.dst_zone})`), "No rule from VPN yet."))),
+  ],
   Templates: () => [
     h("h1", {}, "Templates"),
     part("Isolate a device", "Cuts the device off from every other zone, the internet and this firewall, also for connections that are already open. It can still reach devices on its own network, because that traffic does not pass through the firewall. A device that changes its IP address escapes.",
@@ -580,7 +669,7 @@ const PAGES = {
       table("guest_networks", [["Name", (g) => g.name], ["Zone", (g) => g.zone], ["Addresses", (g) => g.address]], "No guest networks.")),
   ],
   Log() {
-    const zones = (t) => [draft.interfaces[t.in], draft.interfaces[t.out]];
+    const zones = (t) => [zoneOf(t.in), zoneOf(t.out)];
     const shown = traffic.filter((t) => (!filter.zone || zones(t).includes(filter.zone)) && (!filter.action || (t.action === "allow") === (filter.action === "allow")));
     const pick = (key, label, options) => field(label, h("select", { ariaLabel: label, onchange: (e) => { filter[key] = e.target.value; render(); } },
       options.map(([value, text]) => h("option", { value, selected: filter[key] === value }, text))));
@@ -595,7 +684,7 @@ const PAGES = {
   },
   Backup: () => [
     h("h1", {}, "Backup"),
-    part("Save a backup", "The file holds your zones, rules, NAT, objects and templates. It does not hold your password, phone code or certificate.", null,
+    part("Save a backup", "The file holds all settings of the firewall. It does not hold your password, phone code or certificate, or the private key of the VPN. On a new machine, VPN devices need new settings.", null,
       h("div", {}, button("Download backup", download, "main")), h("p", { className: "error", id: "backup-error", role: "alert" })),
     part("Restore a backup", "The file opens as a draft. Nothing changes until you review and apply it.", null,
       field("Backup file", h("input", { type: "file", accept: ".json", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
@@ -679,7 +768,7 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
-function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS", "VPN"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
@@ -693,10 +782,11 @@ function render() {
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic, leases]);
+  const before = live && JSON.stringify([live, audit, traffic, leases, vpn]);
   live = await call("/api/overview", undefined, background);
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "DHCP and DNS") leases = await call("/api/leases", undefined, background).catch(() => leases);
+  if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "History") audit = await call("/api/audit", undefined, background);
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
@@ -706,7 +796,7 @@ async function refresh(background = false) {
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit, traffic, leases])) render();
+  if (!background || before !== JSON.stringify([live, audit, traffic, leases, vpn])) render();
 }
 
 let starts = 0;

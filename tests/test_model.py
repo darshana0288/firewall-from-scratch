@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import unittest
@@ -7,6 +8,7 @@ from fwcore.addresses import render
 from fwcore.services import DNS_FILE
 from fwcore.services import render as render_services
 from fwcore.model import ConfigError, Service, loads, merge, parse
+from fwcore.vpn import device_file
 
 LAB = json.loads((Path(__file__).parent.parent / "examples" / "lab.json").read_text())
 
@@ -118,6 +120,48 @@ class ModelTest(unittest.TestCase):
         self.rejects(with_(vlan(), vlan("other", "lan0.20", 5), interfaces={**LAB["interfaces"], "lan0.20": "LAN"}, interface_addresses=nested), "a VLAN itself")
         long = "enp10s0f1np1"
         self.rejects(with_(vlan(port=long, number=4000), interfaces={**LAB["interfaces"], long: "LAN"}, interface_addresses={long: {"mode": "dhcp"}}), "too long")
+
+    def test_vpn(self):
+        keys = [base64.b64encode(bytes([n] * 32)).decode() for n in (1, 2)]
+        server = {"address": "10.8.0.1/24", "endpoint": "vpn.example.com"}
+
+        def phone(name="phone", address="10.8.0.2", public_key=keys[0]):
+            return {"name": name, "address": address, "public_key": public_key}
+
+        def with_(*devices, **more):
+            return lab(vpn={**server, **more}, vpn_devices=list(devices))
+
+        config = parse(with_(phone(), phone("laptop", "10.8.0.3", keys[1])))
+        self.assertEqual(config.zone_interfaces("VPN"), ["vpn0"])
+        files = {**render(config), **render_services(config)}
+        self.assertIn(f"ListenPort=51820\n\n[WireGuardPeer]\nPublicKey={keys[0]}\nAllowedIPs=10.8.0.2/32\n", files["05-fwcore-vpn0.netdev"])
+        self.assertIn("Address=10.8.0.1/24", files["05-fwcore-vpn0.network"])
+        self.assertIn("interface=vpn0", files[DNS_FILE])
+        off = parse(with_(phone(), enabled=False))
+        self.assertEqual((off.vpn, render(off), off.zone_interfaces("VPN")), (None, {}, []))
+        for endpoint in ("", "a b", "x\nPostUp = evil", "vpn.example.com:51820", "-x", "vpn.example.com\n", None):
+            self.rejects(with_(endpoint=endpoint), "internet address or name")
+        for key in ("", "x" * 44, keys[0][:-1], keys[0] + "\n", base64.b64encode(bytes(32)).decode(), None):
+            self.rejects(with_(phone(public_key=key)), "not a WireGuard public key")
+        self.rejects(with_(phone(address="10.9.0.2")), "not an address for a device")
+        self.rejects(with_(phone(address="10.8.0.1")), "the firewall itself")
+        self.rejects(with_(phone(), phone("other", "10.8.0.3")), "same address or key")
+        self.rejects(with_(phone(), phone("other", public_key=keys[1])), "same address or key")
+        self.rejects(lab(vpn_devices=[phone()]), "set up the VPN first")
+        self.rejects(lab(interfaces={**LAB["interfaces"], "vpn0": "LAN"}), "cannot be assigned")
+        self.rejects(lab(interfaces={**LAB["interfaces"], "eth9": "VPN"}), "is not one of")
+        self.rejects(lab(management={"zones": ["VPN"]}), "is not one of LAN, MGMT")
+        self.rejects({**with_(), "interface_addresses": {"lan0": {"mode": "static", "address": "10.8.0.1/16"}}}, "overlaps the network of lan0")
+        self.rejects({**with_(port=5000), "port_forwards": [{"name": "game", "protocol": "udp", "port": 5000, "to_zone": "LAN", "to_address": "10.1.0.5"}]}, "already forwarded by 'game'")
+
+    def test_vpn_device_file(self):
+        config = parse(lab(vpn={"address": "10.8.0.1/24", "endpoint": "203.0.113.7", "port": 5000}, vpn_devices=[{"name": "p", "address": "10.8.0.2", "public_key": base64.b64encode(bytes([1] * 32)).decode()}],
+                           interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}))
+        ports = [{"name": n, "addresses": [a]} for n, a in (("lan0", "10.99.0.1/24"), ("dmz0", "10.2.0.1/24"), ("wan0", "203.0.113.7/24"), ("eth9", "10.98.0.1/24"), ("vpn0", "10.8.0.1/24"))]
+        text = device_file(config, config.vpn.devices[0], "KEY", "SERVER", ports, everything=False)
+        self.assertIn("PrivateKey = KEY\nAddress = 10.8.0.2/32\nDNS = 10.8.0.1, lan\n", text)
+        self.assertIn("Endpoint = 203.0.113.7:5000\nAllowedIPs = 10.1.0.0/24, 10.2.0.0/24, 10.8.0.0/24\n", text)
+        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", device_file(config, config.vpn.devices[0], "KEY", "SERVER", ports, everything=True))
 
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")

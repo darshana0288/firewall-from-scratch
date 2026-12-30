@@ -1,4 +1,5 @@
 """Everything that changes the running system. Needs root."""
+import grp
 import json
 import os
 import re
@@ -9,8 +10,9 @@ import time
 from pathlib import Path
 
 from . import addresses
-from .addresses import DEVICE, PREFIX, SUFFIX
+from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
 from .compiler import TABLE
+from .model import VPN_INTERFACE
 from .services import DNS_FILE, LEASES
 from .store import write_file
 
@@ -119,7 +121,7 @@ def _place(name: str) -> Path:
 
 
 def setting_files() -> dict[str, str]:
-    """Our files with addresses, VLANs, DHCP and DNS, as {name: content}."""
+    """Our files with addresses, VLANs, the VPN, DHCP and DNS, as {name: content}."""
     try:
         found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *NETWORK_FILES.glob(f"{PREFIX}*{DEVICE}"), *DNS_FILES.glob(DNS_FILE)]
         return {p.name: p.read_text(encoding="utf-8") for p in found}
@@ -130,6 +132,8 @@ def setting_files() -> dict[str, str]:
 def save_settings(files: dict[str, str]) -> None:
     """Make our files exactly these. They take effect at the next start or with use_settings."""
     try:
+        if VPN_FILE in files:
+            vpn_public_key()  # the file only names the key
         old = setting_files()
         for name in set(old) - set(files):
             _place(name).unlink()
@@ -141,22 +145,25 @@ def save_settings(files: dict[str, str]) -> None:
         raise KernelError(f"could not save the network settings: {error}") from None
 
 
-def _tell(what: str, *command: str) -> None:
+def _tell(what: str, *command: str) -> str:
     try:
         done = subprocess.run(command, text=True, capture_output=True, timeout=RELOAD_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise KernelError(f"could not change {what}: {error}") from None
     if done.returncode != 0:
         raise KernelError(f"could not change {what}: {done.stderr.strip()[:300]}")
+    return done.stdout
 
 
 def use_settings(changed: set[str], expected: dict[str, str]) -> None:
     """Let the services read the changed files. Expected are the fixed addresses the ports must have then."""
     try:
         if changed - {DNS_FILE}:
-            for name in sorted(addresses.vlans(changed)):
+            for name in sorted(addresses.created(changed)):
                 if not _place(f"{PREFIX}{name}{DEVICE}").exists():
-                    _remove_vlan(name)  # networkd would leave it behind
+                    _remove_device(name)  # networkd would leave it behind
+            if VPN_FILE in changed and _place(VPN_FILE).exists() and _exists(VPN_INTERFACE):
+                _update_vpn(_place(VPN_FILE).read_text(encoding="utf-8"))
             _tell("the addresses", "networkctl", "reload")
             _wait_for(expected)
     finally:
@@ -164,9 +171,58 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
             _tell("DHCP and DNS", "systemctl", "restart" if _place(DNS_FILE).exists() else "stop", DNS_UNIT)
 
 
-def _remove_vlan(name: str) -> None:
-    if name in {found for _, found in socket.if_nameindex()}:
-        _tell("the VLANs", "ip", "link", "delete", "dev", name, "type", "vlan")
+def _exists(name: str) -> bool:
+    return name in {found for _, found in socket.if_nameindex()}
+
+
+def _remove_device(name: str) -> None:
+    if _exists(name):
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE else "vlan")
+
+
+# --- the VPN ---
+
+
+def _update_vpn(text: str) -> None:
+    """Change the running VPN. networkd would not, and making it anew would cut off every device."""
+    port = re.search(r"^ListenPort=([0-9]+)$", text, re.M)[1]
+    wanted = dict(re.findall(r"^PublicKey=(\S+)\nAllowedIPs=(\S+)$", text, re.M))
+    now = {line.split()[0] for line in _tell("the VPN", "wg", "show", VPN_INTERFACE, "peers").splitlines()}
+    command = ["wg", "set", VPN_INTERFACE, "listen-port", port]
+    for key in sorted(now - set(wanted)):
+        command += ["peer", key, "remove"]
+    for key, address in wanted.items():
+        command += ["peer", key, "allowed-ips", address]
+    _tell("the VPN", *command)
+
+
+def vpn_public_key() -> str:
+    """The public key of this firewall. Makes the private key the first time."""
+    path = Path(VPN_KEY)
+    try:
+        if not path.exists():
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            write_file(path, _tell("the VPN", "wg", "genkey"), 0o600)
+        if path.stat().st_mode & 0o777 != 0o640:
+            os.chown(path, 0, grp.getgrnam("systemd-network").gr_gid)  # networkd reads it, nobody else
+            path.chmod(0o640)
+        done = subprocess.run(["wg", "pubkey"], input=path.read_text(encoding="ascii"), text=True, capture_output=True, timeout=10)
+    except (OSError, KeyError, UnicodeDecodeError, subprocess.TimeoutExpired) as error:
+        raise KernelError(f"could not prepare the key of the VPN: {error}") from None
+    if done.returncode != 0:
+        raise KernelError(f"the key of the VPN in {path} is damaged")
+    return done.stdout.strip()
+
+
+def vpn_devices() -> list[dict]:
+    """The devices the running VPN knows, and when each was last there."""
+    if not _exists(VPN_INTERFACE):
+        return []
+    found = []
+    for line in _tell("the VPN", "wg", "show", VPN_INTERFACE, "dump").splitlines()[1:]:  # the first line holds the private key
+        key, _, endpoint, _, seen, received, sent, _ = line.split("\t")
+        found.append({"public_key": key, "from": "" if endpoint == "(none)" else endpoint, "seen": int(seen), "received": int(received), "sent": int(sent)})
+    return found
 
 
 def _wait_for(expected: dict[str, str], wait: float = 8) -> None:

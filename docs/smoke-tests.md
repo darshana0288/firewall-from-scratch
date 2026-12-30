@@ -18,4 +18,5 @@ client VM on the LAN switch, and a Hyper-V checkpoint taken before you start.
 | 11 | Change the address of the MGMT port and apply. Do not open the new address | The old address answers again within 90 seconds |
 | 12 | On "DHCP and DNS", turn on both for the LAN port, apply, keep. Set the client to automatic addresses | The client is in the list of devices and online |
 | 13 | Add a VLAN to the LAN port with a zone, an address and DHCP, apply, keep. Put the client in that VLAN on the virtual switch | The client gets an address of the VLAN. It reaches another zone only if a rule allows it |
-| 14 | Restart the firewall VM | The confirmed version is active before the network starts |
+| 14 | On the VPN page, set up the VPN, add a device and a rule from VPN to LAN, apply, keep. Import the file on a computer on the internet side | The device shows "Connected". It reaches the LAN, and nothing else |
+| 15 | Restart the firewall VM | The confirmed version is active before the network starts |

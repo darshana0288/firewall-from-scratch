@@ -3,12 +3,16 @@
 Every value that ends up in the ruleset is checked against a narrow pattern
 or parsed into a typed value here, so the compiler never emits raw user text.
 """
+import base64
+import binascii
 import ipaddress
 import json
 import re
 from dataclasses import dataclass
 
-ZONES = ("WAN", "LAN", "DMZ", "MGMT")
+PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
+ZONES = (*PORT_ZONES, "VPN")
+VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
@@ -16,6 +20,7 @@ MAX_LEASES = 1000  # dnsmasq does not hand out more
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+_HOST_NAME = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
 
 Range = tuple[int, int]
@@ -94,6 +99,23 @@ class Vlan:
 
 
 @dataclass(frozen=True)
+class VpnDevice:
+    name: str
+    address: ipaddress.IPv4Address
+    public_key: str
+
+
+@dataclass(frozen=True)
+class Vpn:
+    """A WireGuard server for devices that are somewhere else."""
+
+    address: ipaddress.IPv4Interface  # of the firewall inside the VPN
+    port: int
+    endpoint: str  # how the devices find the firewall on the internet
+    devices: tuple[VpnDevice, ...]
+
+
+@dataclass(frozen=True)
 class NetworkService:
     """DNS for the devices behind one port, and addresses for them (DHCP) if there is a range."""
 
@@ -123,6 +145,7 @@ class Config:
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
+    vpn: Vpn | None  # None also when it is switched off
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
@@ -238,17 +261,8 @@ def _address(value, where: str) -> Range:
     return host, host
 
 
-def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
-    where = f"address of {iface}"
-    item = _fields(item, where, ("mode",), {"address": None, "gateway": None, "dns": []})
-    mode = _choice(item["mode"], f"{where}: mode", ("dhcp", "static"))
-    if zone is None:
-        raise ConfigError(f"{where}: choose a zone for {iface} first")
-    if mode == "dhcp":
-        if item["address"] or item["gateway"] or item["dns"]:
-            raise ConfigError(f"{where}: an automatic address has no other settings")
-        return InterfaceAddress(None)
-    text = item["address"]
+def _own_address(text, where: str) -> ipaddress.IPv4Interface:
+    """An address for the firewall itself, with the size of its network."""
     if not isinstance(text, str) or not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", text):
         raise ConfigError(f"{where}: enter an address with its network size, such as 192.168.50.1/24")
     try:
@@ -262,6 +276,21 @@ def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
         raise ConfigError(f"{where}: {address.ip} is the first or last address of its network, which no device can use")
     if address.ip.is_multicast or address.ip.is_loopback or address.ip.is_link_local or address.ip.is_reserved or int(address.ip) < 2**24:
         raise ConfigError(f"{where}: {address.ip} cannot be used for a network port")
+    return address
+
+
+def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
+    where = f"address of {iface}"
+    item = _fields(item, where, ("mode",), {"address": None, "gateway": None, "dns": []})
+    mode = _choice(item["mode"], f"{where}: mode", ("dhcp", "static"))
+    if zone is None:
+        raise ConfigError(f"{where}: choose a zone for {iface} first")
+    if mode == "dhcp":
+        if item["address"] or item["gateway"] or item["dns"]:
+            raise ConfigError(f"{where}: an automatic address has no other settings")
+        return InterfaceAddress(None)
+    address = _own_address(item["address"], where)
+    network = address.network
     if zone != "WAN" and (item["gateway"] is not None or item["dns"]):
         raise ConfigError(f"{where}: only a WAN port has a gateway and DNS servers")
     gateway = None
@@ -311,6 +340,40 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
         if any(entry.port == other.interface for other in found):
             raise ConfigError(f"VLANs {entry.name!r}: {entry.port} is a VLAN itself; choose a real port")
     return tuple(found)
+
+
+def _public_key(value, where: str) -> str:
+    try:
+        if isinstance(value, str) and len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32 and any(base64.b64decode(value)):
+            return base64.b64encode(base64.b64decode(value)).decode()  # one spelling, so duplicates are found
+    except (binascii.Error, ValueError):
+        pass
+    raise ConfigError(f"{where}: this is not a WireGuard public key (44 characters that end with '=')")
+
+
+def _vpn(item, devices, ports: dict[str, InterfaceAddress]) -> Vpn | None:
+    if item is None:
+        if _list(devices, "VPN devices"):
+            raise ConfigError("VPN devices: set up the VPN first")
+        return None
+    item = _fields(item, "VPN", ("address", "endpoint"), {"port": 51820, "enabled": True})
+    address, port = _own_address(item["address"], "VPN address"), _port(item["port"], "VPN port")
+    if not isinstance(item["endpoint"], str) or not _HOST_NAME.fullmatch(item["endpoint"]):
+        raise ConfigError("VPN: enter the internet address or name of this firewall, such as vpn.example.com or 203.0.113.7")
+    for iface, other in ports.items():
+        if other.address and other.address.network.overlaps(address.network):
+            raise ConfigError(f"VPN address: {address.network} overlaps the network of {iface}; the VPN needs its own network")
+    found: list[VpnDevice] = []
+    for name, entry, label in _named(devices, "VPN devices"):
+        entry = _fields(entry, label, ("name", "address", "public_key"), {})
+        device = VpnDevice(name, _usable(entry["address"], address, label), _public_key(entry["public_key"], label))
+        if device.address == address.ip:
+            raise ConfigError(f"{label}: {address.ip} is the address of the firewall itself")
+        for other in found:
+            if device.address == other.address or device.public_key == other.public_key:
+                raise ConfigError(f"{label}: {other.name!r} already has the same address or key")
+        found.append(device)
+    return Vpn(address, port, item["endpoint"], tuple(found)) if _bool(item["enabled"], "VPN enabled") else None
 
 
 def _usable(value, port: ipaddress.IPv4Interface, where: str) -> ipaddress.IPv4Address:
@@ -428,6 +491,8 @@ def parse(data) -> Config:
             "guest_networks": [],
             "interface_addresses": {},
             "vlans": [],
+            "vpn": None,
+            "vpn_devices": [],
             "network_services": {},
             "reservations": [],
             "dns_servers": [],
@@ -440,9 +505,9 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface == "lo":
+        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
-        interfaces[iface] = _choice(zone, f"interfaces {iface!r}", ZONES)
+        interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
 
     management = _fields(
         top["management"], "management", (), {"zones": ["MGMT"], "tcp_ports": [443]}
@@ -509,7 +574,7 @@ def parse(data) -> Config:
     outbound = []
     for name, item, label in _named(top["outbound_nat"], "outbound_nat"):
         item = _fields(item, label, ("name", "src_zone"), {"snat_to": None})
-        zone = _choice(item["src_zone"], f"{label}.src_zone", ("LAN", "DMZ", "MGMT"))
+        zone = _choice(item["src_zone"], f"{label}.src_zone", ("LAN", "DMZ", "MGMT", "VPN"))
         snat_to = item["snat_to"]
         outbound.append(
             OutboundNat(name, zone, None if snat_to is None else _host(snat_to, f"{label}.snat_to"))
@@ -555,6 +620,12 @@ def parse(data) -> Config:
 
     ports = _interface_addresses(top["interface_addresses"], interfaces)
     network_services = _network_services(top["network_services"], interfaces, ports)
+    vpn = _vpn(top["vpn"], top["vpn_devices"], ports)
+    if vpn:
+        if ("udp", vpn.port) in taken:
+            raise ConfigError(f"VPN port: udp port {vpn.port} is already forwarded by {taken['udp', vpn.port]!r}")
+        interfaces[VPN_INTERFACE] = "VPN"
+        network_services[VPN_INTERFACE] = NetworkService(vpn.address)  # its devices use our DNS
 
     return Config(
         interfaces=interfaces,
@@ -567,6 +638,7 @@ def parse(data) -> Config:
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),
+        vpn=vpn,
         network_services=network_services,
         reservations=_reservations(top["reservations"], network_services),
         dns_servers=_dns_servers(top["dns_servers"], ports),

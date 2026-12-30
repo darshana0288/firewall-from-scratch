@@ -22,6 +22,9 @@ The rules on the machine, the admin login, and access from one zone to another.
 - Devices on the same network talk directly. Isolation cannot stop that.
 - The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*.network` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
+- Who holds the settings file of a VPN device is that device. Delete the device on the page if a phone or laptop is lost. A device can also be added with a key it made itself, and then its private key never leaves it.
+- A backup does not hold the private key of the VPN. After a restore on a new machine, every VPN device needs new settings.
+- WireGuard does not answer strangers, so its open port shows nothing to a port scan.
 - DHCP trusts what a device says about itself. A device can copy the hardware address of another one and so get its reserved address.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.
 - Name lookups to the internet are not encrypted.

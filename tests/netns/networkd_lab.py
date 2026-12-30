@@ -6,16 +6,18 @@ and files are out of reach.
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fwcore import kernel
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
-from tests.netns.lab import needs_vlans, run
+from tests.netns.lab import needs_vlans, needs_wireguard, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth>
@@ -23,11 +25,12 @@ BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration
 UBUNTU = "[Match]\nName=eth1\n[Network]\nLinkLocalAddressing=no\nAddress=10.10.10.50/24\n"
 
 
-def config(vlans=(), **addresses):
+def config(vlans=(), more=None, **addresses):
     zones = {"eth0": "WAN", "eth1": "MGMT", "eth2": "LAN", **{f"eth2.{number}": "LAN" for number in vlans}}
     return json.dumps({
         "version": 1, "interfaces": zones, "vlans": [{"name": f"v{number}", "port": "eth2", "id": number} for number in vlans],
         "interface_addresses": {name: a if isinstance(a, dict) else {"mode": "static", "address": a} for name, a in addresses.items()},
+        **(more or {}),
     })
 
 
@@ -38,7 +41,8 @@ class NetworkdTest(unittest.TestCase):
             raise unittest.SkipTest("runs only through test_addresses.py")
         run("mount", "-t", "tmpfs", "lab", "/run")
         run("mount", "-t", "tmpfs", "lab", "/etc/systemd/network")
-        kernel.DNS_FILES = Path("/etc/systemd/network/dns")  # never the real ones of this machine
+        os.makedirs("/etc/fwcore", exist_ok=True)
+        run("mount", "-t", "tmpfs", "lab", "/etc/fwcore")  # never the real files of this machine
         run("mount", "-t", "sysfs", "lab", "/sys")
         # networkd waits until udev has seen a new port. This one has no rules, so it only takes notes.
         run("mount", "-t", "tmpfs", "lab", "/usr/lib/udev/rules.d")
@@ -79,7 +83,7 @@ class NetworkdTest(unittest.TestCase):
         self.audit = Audit(Path(folder.name) / "audit.log")
         self.store = Store(folder.name)
         self.engine = self.restarted()
-        for file in kernel.NETWORK_FILES.glob("*.*"):
+        for file in kernel.NETWORK_FILES.iterdir():
             file.unlink()
         subprocess.run(["networkctl", "reload"], capture_output=True)
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})
@@ -134,6 +138,92 @@ class NetworkdTest(unittest.TestCase):
         self.assertEqual([name for name in sorted(self.now()) if name.startswith("eth2")], ["eth2", "eth2.20", "eth2.30"])
         self.keep()
         self.assertEqual([name for name in self.now() if "." in name], [])
+
+    @needs_wireguard
+    def test_vpn(self):
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        # The phone sits on the internet side, in a network namespace of its own.
+        elsewhere = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+        self.addCleanup(elsewhere.wait)
+        self.addCleanup(elsewhere.kill)
+        phone = ["nsenter", "-t", str(elsewhere.pid), "-n"]
+        self.until("the other side", lambda: os.readlink(f"/proc/{elsewhere.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+        run("ip", "link", "set", "far0", "netns", str(elsewhere.pid))
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        self.addCleanup(run, *phone, "ip", "link", "set", "far0", "netns", str(os.getpid()))
+        run(*phone, "ip", "addr", "add", "203.0.113.2/24", "dev", "far0")
+        run(*phone, "ip", "link", "set", "far0", "up")
+
+        def device(number):
+            private = run("wg", "genkey").stdout
+            return private, {"name": f"d{number}", "address": f"10.8.0.{number}", "public_key": run("wg", "pubkey", input=private).stdout.strip()}
+
+        def vpn(*devices, **changes):
+            return {"more": {"vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.1", **changes}, "vpn_devices": list(devices),
+                             "services": [{"name": "web", "protocol": "tcp", "ports": [80]}],
+                             "rules": [{"name": "vpn-web", "src_zone": "VPN", "dst_zone": "LAN", "services": ["web"], "action": "allow"}]},
+                    "eth0": "203.0.113.1/24", "eth2": "192.168.50.1/24"}
+
+        def reaches(address, port):
+            script = f"import socket; socket.create_connection(('{address}', {port}), 1.5)"
+            done = subprocess.run([*phone, sys.executable, "-c", script], capture_output=True, text=True)
+            return done.returncode == 0
+
+        (private, first), (_, second) = device(2), device(3)
+        self.keep(**vpn(first))
+        self.assertEqual(self.now()["vpn0"], ["10.8.0.1/24"])
+        key = Path("/etc/fwcore/vpn.key")
+        self.assertEqual((key.stat().st_mode & 0o777, key.group()), (0o640, "systemd-network"))
+        self.assertNotIn(key.read_text().strip(), self.store.read(self.store.state().confirmed))
+
+        Path("/run/phone.key").write_text(private)
+        run(*phone, "ip", "link", "add", "wg0", "type", "wireguard")
+        run(*phone, "wg", "set", "wg0", "private-key", "/run/phone.key", "peer", self.engine.vpn()["public_key"],
+            "allowed-ips", "10.8.0.0/24,192.168.50.0/24", "endpoint", "203.0.113.1:51820")
+        run(*phone, "ip", "addr", "add", "10.8.0.2/24", "dev", "wg0")
+        run(*phone, "ip", "link", "set", "wg0", "up")
+        run(*phone, "ip", "route", "add", "192.168.50.0/24", "dev", "wg0")
+        # A web server in the LAN.
+        run("ip", "link", "set", "far2", "up")
+        self.addCleanup(run, "ip", "link", "set", "far2", "down")
+        inside = subprocess.Popen(["unshare", "--net", "sh", "-c", "ip link set lo up; while ! ip link show far2; do sleep .1; done; ip addr add 192.168.50.9/24 dev far2; "
+                                   "ip link set far2 up; ip route add default via 192.168.50.1; exec python3 -m http.server 80"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(inside.wait)
+        self.addCleanup(inside.kill)
+        self.until("the server", lambda: os.readlink(f"/proc/{inside.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+        run("ip", "link", "set", "far2", "netns", str(inside.pid))
+        self.addCleanup(run, "nsenter", "-t", str(inside.pid), "-n", "ip", "link", "set", "far2", "netns", str(os.getpid()))
+        self.until("the web server", lambda: reaches("192.168.50.9", 80))
+        self.assertFalse(reaches("192.168.50.9", 22))  # no rule
+        self.assertFalse(reaches("10.8.0.1", 443))  # the firewall's own page
+        seen = {d["public_key"]: d for d in self.engine.vpn()["devices"]}[first["public_key"]]
+        self.assertGreater(seen["seen"], time.time() - 60)
+        self.assertTrue(seen["from"].startswith("203.0.113.2:"))
+
+        # A second device does not disturb the first one.
+        self.keep(**vpn(first, second))
+        after = {d["public_key"]: d for d in self.engine.vpn()["devices"]}
+        self.assertEqual((len(after), after[first["public_key"]]["seen"]), (2, seen["seen"]))
+        self.assertTrue(reaches("192.168.50.9", 80))
+        # A device that is deleted is out at once. Undo brings it back.
+        self.apply(**vpn(second))
+        self.assertFalse(reaches("192.168.50.9", 80))
+        self.engine.cancel()
+        self.assertEqual({d["public_key"] for d in self.engine.vpn()["devices"]}, {first["public_key"], second["public_key"]})
+        self.until("the first device", lambda: reaches("192.168.50.9", 80))
+        # Another port and address.
+        self.keep(**vpn(first, port=5000, address="10.8.0.5/24"))
+        self.assertEqual((self.now()["vpn0"], run("wg", "show", "vpn0", "listen-port").stdout.strip()), (["10.8.0.5/24"], "5000"))
+        # Off, and undone.
+        self.apply(**vpn(first, enabled=False))
+        self.assertNotIn("vpn0", self.now())
+        self.engine.cancel()
+        self.wait_for({"vpn0": ["10.8.0.5/24"]})
+        self.assertEqual([d["public_key"] for d in self.engine.vpn()["devices"]], [first["public_key"]])
+        self.keep()
+        self.assertNotIn("vpn0", self.now())
+        self.assertTrue(key.exists())  # turning the VPN on again keeps the devices working
 
     def test_wan_and_automatic_addresses(self):
         self.keep(eth0={"mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "dns": ["1.1.1.1"]}, eth2={"mode": "dhcp"})

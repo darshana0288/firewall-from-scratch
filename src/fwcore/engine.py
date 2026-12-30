@@ -120,8 +120,8 @@ class Engine:
             moves = _settings(config) != self._kernel.setting_files()
             if moves:
                 self._check_addresses(config)
-            # The VLANs of this version do not exist yet.
-            found = self._kernel.warnings(set(config.interfaces) - {vlan.interface for vlan in config.vlans})
+            # The VLANs and the VPN of this version do not exist yet.
+            found = self._kernel.warnings(set(config.interfaces) - addresses.created(_settings(config)))
             version = self._store.add(text)
             # Written before the rules change, so a crash at any point rolls back.
             self._store.set_state(replace(state, pending=version))
@@ -207,6 +207,10 @@ class Engine:
         """Devices that got an address from this firewall."""
         return self._kernel.leases()
 
+    def vpn(self) -> dict:
+        """The public key of the VPN, and when each device was last there."""
+        return {"public_key": self._kernel.vpn_public_key(), "devices": self._kernel.vpn_devices()}
+
     def audit_read(self, limit: int = 200) -> list:
         return self._audit.read(limit) if self._audit else []
 
@@ -242,10 +246,11 @@ class Engine:
         if not self._kernel.manages_addresses():
             raise ApplyError("addresses can only be set here on a machine whose network is run by systemd-networkd, like Ubuntu Server")
         present = {item["name"]: item["addresses"] for item in self._kernel.interfaces()}
-        for name in sorted(set(config.interface_addresses) - set(present) - {vlan.interface for vlan in config.vlans}):
+        ours = addresses.created(_settings(config))
+        for name in sorted(set(config.interface_addresses) - set(present) - ours):
             raise ApplyError(f"{name} does not exist on this machine, so it cannot get an address")
-        # VLANs that this version removes make room for others.
-        for name in addresses.vlans(self._kernel.setting_files()) - {vlan.interface for vlan in config.vlans}:
+        # What this version removes makes room for others.
+        for name in addresses.created(self._kernel.setting_files()) - ours:
             present.pop(name, None)
         wanted = addresses.fixed(config)
         for name, text in wanted.items():

@@ -6,6 +6,7 @@ import re
 import secrets
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -19,6 +20,7 @@ from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError
 from .helper import SOCKET, ask
 from .model import ConfigError, parse
+from .vpn import device_file
 
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
@@ -262,6 +264,26 @@ class _Handler(BaseHTTPRequestHandler):
     def leases(self, _):
         self._json(200, self._ask("leases"))
 
+    def vpn(self, _):
+        self._json(200, self._ask("vpn"))
+
+    def vpn_device(self, data):
+        """Add a device to a draft, and answer with its settings. The private key is not kept anywhere here."""
+        key, public = "", data.get("public_key")
+        if not public:
+            key = _wg("genkey")
+            public = _wg("pubkey", key)
+        draft = data.get("config")
+        if not isinstance(draft, dict) or not isinstance(draft.get("vpn_devices"), list):
+            raise ApplyError("Set up the VPN first")
+        device = {"name": data.get("name"), "address": data.get("address"), "public_key": public}
+        config = parse({**draft, "vpn_devices": [*draft["vpn_devices"], device]})
+        if config.vpn is None:
+            raise ApplyError("Turn the VPN on first")
+        text = device_file(config, config.vpn.devices[-1], key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"], data.get("everything") is True)
+        qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None
+        self._json(200, {"device": device, "file": text, "qr": qr})
+
     def traffic(self, _):
         self._json(200, self._ask("traffic", limit=300))
 
@@ -324,6 +346,8 @@ _ROUTES = {
     ("GET", "/api/overview"): (_Handler.overview, True),
     ("GET", "/api/audit"): (_Handler.audit, True),
     ("GET", "/api/leases"): (_Handler.leases, True),
+    ("GET", "/api/vpn"): (_Handler.vpn, True),
+    ("POST", "/api/vpn/device"): (_Handler.vpn_device, True),
     ("GET", "/api/traffic"): (_Handler.traffic, True),
     ("POST", "/api/backup"): (_Handler.backup, True),
     ("POST", "/api/backup/open"): (_Handler.open_backup, True),
@@ -332,6 +356,13 @@ _ROUTES = {
     ("POST", "/api/restore"): (_Handler.restore, True),
     ("POST", "/api/cancel"): (_Handler.cancel, True),
 }
+
+
+def _wg(command: str, text: str = "") -> str:
+    try:
+        return subprocess.run(["wg", command], input=text, text=True, capture_output=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise ApplyError("Could not make a key for the device") from None
 
 
 class _Server(ThreadingHTTPServer):

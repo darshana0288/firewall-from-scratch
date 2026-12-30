@@ -29,6 +29,7 @@ _ARGUMENTS = {
     "restore": ("version", "seconds", "who"),
     "traffic": ("limit",),
     "leases": (),
+    "vpn": (),
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }

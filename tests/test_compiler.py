@@ -55,6 +55,14 @@ class CompilerTest(unittest.TestCase):
         data = lab(addresses=[{"name": "all", "value": "0.0.0.0/0"}], rules=[rule(source=["all"])])
         self.assertIn('oifname { "wan0" } counter accept comment "rule r"', text(data))
 
+    def test_vpn_is_open_on_the_internet_side_only(self):
+        vpn = {"address": "10.8.0.1/24", "endpoint": "vpn.example.com", "port": 5000}
+        out = text(lab(vpn=vpn, rules=[rule(src_zone="VPN", dst_zone="LAN")], outbound_nat=[{"name": "n", "src_zone": "VPN"}]))
+        self.assertIn('iifname { "wan0" } udp dport 5000 counter accept comment "vpn"', chain(out, "input"))
+        self.assertIn('iifname { "vpn0" } oifname { "lan0" }', chain(out, "forward"))
+        self.assertIn('iifname { "vpn0" } oifname { "wan0" } masquerade', chain(out, "postrouting"))
+        self.assertNotIn("vpn", text(lab(vpn={**vpn, "enabled": False}, rules=[rule(src_zone="VPN", dst_zone="LAN")])))
+
     def test_guest_rules_come_before_all_others(self):
         out = text(lab(guest_networks=[{"name": "visitors", "zone": "LAN", "address": "10.1.0.128/25"}]))
         for name, first in (("input", 'comment "management"'), ("forward", "rule block-pc-web")):
