@@ -9,6 +9,7 @@ import json
 import logging
 import ssl
 import struct
+import time
 from pathlib import Path
 
 from . import safesearch
@@ -28,7 +29,11 @@ def render(config: Config) -> dict[str, str]:
 
 def works() -> bool:
     """Whether the service on this machine gets answers."""
-    return any(safesearch.look_up(name, lambda question: safesearch.ask(question, ("127.0.0.1", SECURE_DNS_PORT), 5)) for name in ("www.google.com", "www.wikipedia.org"))
+    for name in ("www.google.com", "www.wikipedia.org", "www.google.com"):
+        if safesearch.look_up(name, lambda question: safesearch.ask(question, ("127.0.0.1", SECURE_DNS_PORT), 5)):
+            return True
+        time.sleep(1)
+    return False
 
 
 def room(question: bytes) -> int:

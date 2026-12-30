@@ -137,7 +137,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "page", "monitor") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "secure-dns", "monitor") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

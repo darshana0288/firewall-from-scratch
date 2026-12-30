@@ -41,7 +41,7 @@ keep() { # apply a configuration and confirm it over a new connection
         curl -sk --max-time 10 -H 'Content-Type: application/json' -H 'Origin: https://127.0.0.1' -d "{\"token\": \"$token\"}" https://127.0.0.1/api/confirm > confirm.log
         grep -q '"version"' confirm.log && return
     done
-    cat applied.log confirm.log; return 1
+    cat applied.log confirm.log; journalctl -u fwcore-helper --no-pager | tail -9; return 1
 }
 shows() {
     for _ in $(seq 40); do
@@ -62,11 +62,12 @@ answers() {  # what the device gets for a name: the page, or not the page. A tes
 undone() {
     local before; before=$(fwctl status | grep '"confirmed"')
     fwctl apply "$1" > applied.log 2>&1 || { cat applied.log; return 1; }
-    for _ in $(seq 50); do
+    for _ in $(seq 70); do
         sleep 1
         fwctl status > status.log; grep -q '"pending": null' status.log && break
     done
-    grep -qF "$before" status.log && [ ! -e /etc/fwcore/secure-dns.json ] && ! systemctl is-active fwcore-secure-dns || { cat status.log; return 1; }
+    journalctl -u fwcore-helper --no-pager | tail -9 >> status.log
+    grep -q "encrypted DNS server did not answer" status.log && grep -qF "$before" status.log && [ ! -e /etc/fwcore/secure-dns.json ] && ! systemctl is-active fwcore-secure-dns || { cat status.log; return 1; }
 }
 strict() {
     ip netns exec pc python3 -c 'import socket; print(socket.gethostbyname("www.bing.com"), socket.gethostbyname("maps.bing.com"))' > answer.log 2>&1

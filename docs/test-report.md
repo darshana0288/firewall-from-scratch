@@ -157,7 +157,7 @@ The new pages were checked in a browser with sample data, on wide and phone scre
   A device without a limit was not slowed. Not measured on a real internet connection.
 - Fixed: since 1.2.0~rc2, ticking two apps or two lists one after the other on Ad blocking kept only the second one. The browser test now ticks several.
 
-2026-12-30, 1.2.0~rc7, with encrypted DNS to the internet:
+2026-12-30, 1.2.0~rc8, with encrypted DNS to the internet:
 
 - Unit and web tests: 195 of 195 passed.
 - Network tests on the lab VM: @VM@
