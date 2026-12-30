@@ -37,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--port", type=int, default=443, help="port of the web interface (default %(default)s)")
     add("cancel", "undo the change that is waiting for a confirm")
     add("status", "show the active and pending versions")
+    add("show", "print the configuration in use, for a backup or to change it and apply it")
     recover = add("recover", "console recovery: reload the last confirmed version, even if the service is down")
     recover.add_argument("--disable", action="store_true", help="remove all rules and stop routing traffic")
     add("boot", "used at startup: load the confirmed version")
@@ -85,6 +86,8 @@ def run(args) -> None:
         print(f"Undone. Active version: {helper.ask('cancel', args.socket)['version'] or 'none'}")
     elif args.command == "status":
         print(json.dumps(helper.ask("status", args.socket), indent=2))
+    elif args.command == "show":
+        print(json.dumps(helper.ask("overview", args.socket)["config"], indent=2))
     elif args.command == "recover":
         version = _engine(args).recover(args.disable)["version"]
         print(f"Active version: {version}" if version else "No rules are active and traffic is not routed.")
