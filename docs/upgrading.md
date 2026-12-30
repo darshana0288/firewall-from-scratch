@@ -7,10 +7,10 @@
 
        sudo apt install ./fwcore_*_all.deb
 
-3. Sign in again. Updating restarts the web page, so everyone is signed out.
+3. Sign in again, and press F5 once if the page still looks like the old version. Updating restarts the web page, so everyone is signed out.
 
-The rules keep working during the update, and open connections stay open. A change that still waits for "Keep the new
-rules" is undone, so finish that first.
+The rules keep working during the update, and open connections stay open. A change that is still
+being checked is undone, so wait until the page says "Your change is in use".
 
 Your settings, versions, users and history stay. The new program reads the settings of every version since the MVP;
 nothing has to be edited.
@@ -29,7 +29,7 @@ it can get a different one at the next change. If a VPN is on, its page then say
 
 ## Go back
 
-- **To older settings:** open **History**, then **Bring back** next to the version. You have 90 seconds to confirm.
+- **To older settings:** open **History**, then **Bring back** next to the version. The page checks the connection by itself, as with every change.
 - **To an older program:** `sudo apt install --allow-downgrades ./` and the older `.deb` file. An older program refuses settings it does not know,
   so first bring back a version from before you used the new features.
 - **If the web page is out of reach:** on the console of the machine, `sudo fwctl recover` loads the last confirmed version again.
