@@ -115,6 +115,17 @@ Friction Mode, the DNS filter, activity records, and moving to the backup connec
 
 The new pages were checked in a browser with sample data, on wide and phone screens. Nobody has used them on the VM yet.
 
+2026-12-30, 1.2.0~rc1, with the page for blocked sites, the records and the internet ports:
+
+- Unit and web tests: 181 of 181 passed.
+- Network tests on the lab VM: 56 of 56 passed, and the VM's own network was unchanged. Earlier runs on the VM left out the tests of the
+  DNS filter and of the activity records, because its copy of the test files was old. They ran only in the build environment until now.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed. A device behind the firewall got the page for a blocked name, for an
+  address that no rule allows, and over https with the certificate, and both were in the records with the right reason.
+- Chromium: tiktok.com and netflix.com, typed as http, show the page. www.youtube.com, facebook.com and https://www.tiktok.com show it only
+  with https turned on and the certificate installed. Without the certificate they show an error.
+- The new pages were checked in a browser with sample data, wide and phone. This version has not been installed on the lab VM yet.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
