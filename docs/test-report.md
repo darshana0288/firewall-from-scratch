@@ -45,6 +45,13 @@ turned both off again.
 The same evening Darshana turned both on from the web page and kept the change. The Windows client, set to automatic
 addresses, got 192.168.50.194 from the firewall and appeared in the list of devices with its name.
 
+## VLANs
+
+2026-12-30, on the lab VM: all 121 tests pass, among them a simulated device that gets its address inside a VLAN over
+tagged traffic and reaches its former neighbour only after a rule allows it. The first run had 11 failures. All came
+from the tests, not from the firewall: see finding 3, and a simulated device that dropped the DHCP answer because of a
+default of Ubuntu. Still open: the Windows client in a VLAN of its own (step 13 of the smoke tests).
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
