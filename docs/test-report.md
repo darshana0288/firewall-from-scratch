@@ -126,6 +126,17 @@ The new pages were checked in a browser with sample data, on wide and phone scre
   with https turned on and the certificate installed. Without the certificate they show an error.
 - The new pages were checked in a browser with sample data, wide and phone. This version has not been installed on the lab VM yet.
 
+2026-12-30, 1.2.0~rc2, with allowed sites for some devices, groups, lists of devices and smoother pages:
+
+- Unit and web tests: 183 of 183 passed.
+- Network tests on the lab VM: 58 of 58 passed, among them a site allowed for one device and for a group by hardware address. The settings of
+  the VM changed once during the run: the contact for the block page was saved on the web page at that time.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed. In the first full run one new check failed, because it wanted a real internet address
+  for the allowed site and the test machine has no internet. It now checks that the device does not get the page, and stage 1 was repeated.
+- The changed pages were checked in a browser with sample data, wide and phone: choosing devices with check boxes, by IP and by hardware
+  address, groups, allowing and blocking again, search suggestions, the back button, reloading, and "Back to top".
+- The lab VM and the build environment built the same package file from the same source.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".
