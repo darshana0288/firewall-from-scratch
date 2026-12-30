@@ -641,6 +641,7 @@ function crossing(from, to) {
     text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
 }
 
+const countryCredit = () => h("p", { className: "soft" }, h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener" }, "IP Geolocation by DB-IP"), ", used under the license CC BY 4.0.");
 const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device", "*country": "Blocked country", "*decoy": "Decoy address" };
 
 const place = (address, iface, country) => `${address}${country ? `, ${countryName(country)}` : ""}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
@@ -829,7 +830,7 @@ const PAGES = {
         simpleTable(["Country", "Code", ""], byName(now.codes).map(([code, name]) => [name, code, button("Remove", () => set({ codes: now.codes.filter((c) => c !== code) }), "plain danger", { ariaLabel: `Remove ${name}` })]), "No country is blocked."),
         h("label", { className: "check" }, h("input", { type: "checkbox", checked: now.show, onchange: (e) => set({ show: e.target.checked }) }), "Show the country of each address in the log"),
         active().countries && h("p", { className: list.problem ? "error" : "soft" }, list.month ? `The list is from ${new Date(`${list.month}-15T12:00`).toLocaleString(undefined, { month: "long", year: "numeric" })}. It updates every month.` : list.problem ? `The list could not be downloaded: ${list.problem}. Nothing is blocked yet. The firewall tries again every hour.` : "The list is downloading. Nothing is blocked yet."),
-        h("p", { className: "soft" }, h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener" }, "IP Geolocation by DB-IP"), ", used under the license CC BY 4.0.")),
+        countryCredit()),
     ];
   },
   VPN: () => [
@@ -867,7 +868,8 @@ const PAGES = {
         h("p", { className: "soft" }, "Traffic since the last start. Blocked traffic is listed, except announcements that devices send to everyone and IPv6. To list allowed traffic, turn on “Write matches to the log” in a rule. During a flood, only some packets are listed."),
         searchBar("Log", "/api/traffic/all", shown, TRAFFIC_COLUMNS, trafficLine, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
           pick("action", "Action", [["", "Allowed and blocked"], ["allow", "Allowed"], ["deny", "Blocked"]])),
-        trafficTable(shown.slice(0, MOST_ROWS), all.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true)),
+        trafficTable(shown.slice(0, MOST_ROWS), all.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true),
+        all.some((t) => t.source_country || t.destination_country) && countryCredit()),
     ];
   },
   Backup: () => [

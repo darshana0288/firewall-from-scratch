@@ -221,7 +221,7 @@ function dashboardPage() {
       part("Ads and trackers blocked today", null, null, !dnsFilter(active()).networks.length ? [h("p", { className: "soft" }, "Ad blocking is off."), canChange() && h("div", {}, button("Set up ad blocking", () => go("Ad blocking")))]
         : !blocked ? h("p", { className: "soft" }, "The filter is starting.") : [h("p", {}, h("strong", { className: "figure" }, blocked.blocked.toLocaleString()), h("span", { className: "soft" }, ` of ${blocked.asked.toLocaleString()} names, ${share(blocked.blocked, blocked.asked)}`)),
           blocked.names.length > 0 && simpleTable(["Most blocked", "Times"], blocked.names.slice(0, 5))]),
-      part("Blocked by the rules", null, button("Open the log", () => go("Log"), "plain reading"), simpleTable(["From", "Times"], Object.entries(sources).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([source, times]) => [[nameOf(source), from[source] && [h("br", {}), h("small", {}, countryName(from[source]))]], times]), "Nothing was blocked lately."))),
+      part("Blocked by the rules", null, button("Open the log", () => go("Log"), "plain reading"), simpleTable(["From", "Times"], Object.entries(sources).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([source, times]) => [[nameOf(source), from[source] && [h("br", {}), h("small", {}, countryName(from[source]))]], times]), "Nothing was blocked lately."), Object.values(from).some(Boolean) && countryCredit())),
   ];
 }
 
