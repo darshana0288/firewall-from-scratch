@@ -118,7 +118,7 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
     const text = box.value.trim();
     return IP.test(text) || RANGE.test(text) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
   };
-  const add = (entry) => { if (entry.always) box.value = ""; toggle(entry.key); };
+  const add = (entry) => { box.value = ""; toggle(entry.key); };  // text that stays would count as one more device
   const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names })], add, (entry) => list.includes(entry.key));
   box.addEventListener("keydown", (e) => {
     const found = typed();

@@ -51,6 +51,18 @@ shows() {
     done
     cat page.log; return 1
 }
+learns() {
+    local key; key=$(PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.helper import ask; print(ask("vlans", addresses=["192.168.79.10"])["secrets"]["192.168.79.10"])') || return 1
+    ip netns exec pc python3 - "$key" <<'EOF'
+import hashlib, hmac, os, socket, struct, sys
+key, start, name = sys.argv[1].encode(), os.urandom(16), b"02-00-00-00-00-77"
+body = bytes([31, 19]) + name + bytes([1, 19]) + name
+packet = struct.pack("!BBH", 1, 9, 38 + len(body)) + start + body + bytes([80, 18])
+packet += hmac.digest(key, packet + bytes(16), "md5")
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(packet, ("192.168.79.1", 1812)); reply = s.recv(4096)
+assert reply[0] == 2 and reply[4:20] == hashlib.md5(reply[:4] + start + reply[20:] + key).digest() and bytes([81, 4]) + b"30" in reply, reply
+EOF
+}
 answers() {  # what the device gets for a name: the page, or not the page. A test machine without internet gets no address then
     for _ in $(seq 30); do
         ip netns exec pc python3 -c 'import socket, sys; print(socket.gethostbyname(sys.argv[1]))' "$1" > answer.log 2>&1
@@ -187,6 +199,16 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
     check "its service runs without a user of its own" sh -c 'systemctl is-active fwcore-secure-dns && [ "$(ps -o user= -p "$(systemctl show -P MainPID fwcore-secure-dns)")" != root ]'
     check "devices get their answers that way" strict
     kill $!; kill "$(cat /run/far.pid)"; ip netns delete far; ip route del blackhole 1.0.0.1; rm /usr/local/share/ca-certificates/far.crt; update-ca-certificates > /dev/null 2>&1
+    # The firewall moves the device into a VLAN, and answers a switch. The page and the DNS of the VLAN prove that it is there.
+    ip -n pc addr flush dev eth0; ip -n pc addr add 192.168.79.10/24 dev eth0; ip -n pc route add default via 192.168.79.1
+    echo nameserver 192.168.79.1 > /etc/netns/pc/resolv.conf
+    sed 's/"dev0": "LAN"/"dev0": "LAN", "dev0.30": "LAN"/; s/"interface_addresses": {/"interface_addresses": {"dev0.30": {"mode": "static", "address": "192.168.79.1\/24"}, /; s/"network_services": {/"network_services": {"dev0.30": {}, /; s/"networks": \["dev0"\]/"networks": ["dev0", "dev0.30"]/
+         s/"version": 1,/"version": 1, "vlans": [{"name": "guests", "port": "dev0", "id": 30}], "vlan_switches": [{"name": "switch", "address": "192.168.79.10"}], "device_vlans": {"'"$mac"'": {"vlan": "dev0.30"}, "02:00:00:00:00:77": {"vlan": "dev0.30", "by": "switch"}},/' blocked.json > vlan.json
+    check "applies a VLAN for a device" keep vlan.json
+    check "the device is in the VLAN" shows http://casino.net/
+    check "the switch learns the VLAN" learns
+    check "its service has a user of its own" is "$(ps -o user= -p "$(systemctl show -P MainPID fwcore-vlans)" | head -c 8)" "fwcore-v"
+    check "only this service can read the key" is "$(stat -c '%U %G %a' /etc/fwcore/vlans.key)" "root fwcore-vlans 640"
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running

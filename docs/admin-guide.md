@@ -63,9 +63,11 @@ lookups. **Always this address** next to a device reserves its address, which yo
 
 ## More networks
 
-- **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS. Your switch or access point must use the same numbers.
+- **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS.
+- **Which device is in which VLAN**: choose it in the panel of the device (Devices, **VLAN**), or many at once with **Choose devices** next to the VLAN (Network). The firewall remembers the device by its hardware address. The
+  device gets its new address when it connects again: turn its network off and on, or restart it. **Take out** brings it back. There are two ways it gets there; see "VLANs for devices" below.
 - **Deleting** something that other settings need, such as a VLAN, the VPN or a group: one window lists everything that changes with it, and one click does it. A rule that was only for the deleted thing is deleted too,
-  because an empty rule would count for everyone. What is set for the devices of a VLAN goes along to the main network on the same port. The devices themselves follow when you take the VLAN number away on your switch, WiFi or virtual machine.
+  because an empty rule would count for everyone. What is set for the devices of a VLAN goes along to the main network on the same port. Devices that you put into it here go back by themselves. Where a switch, WiFi or virtual machine sets the number, take it away there.
 - **Second internet connection** (Network, **Internet (WAN)**): the list shows the ports that lead to the internet. Under **Add another internet port**, choose a port to turn it into a WAN, and set its address. With two, choose the **Main internet port**. The other one is then the backup.
   The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
@@ -261,8 +263,28 @@ then stay open for 5 minutes), and a yes each time. The history shows who used t
 | The upload is very slow or fails, the download is fine, and the firewall is a Hyper-V machine | Hyper-V can lose the packets that it cuts from large blocks. From version 1.3.0~rc2 on, the firewall turns that off on internet ports by itself, within a minute after a start. To check it in Ubuntu: `ethtool -k eth0 \| grep tcp-seg`, with the name of your internet port, shows `off`. On an older version: `sudo ethtool -K eth0 tso off`, which counts until the next restart. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
-What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-secure-dns -u fwcore-monitor -u fwcore-boot`.
+What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-secure-dns -u fwcore-vlans -u fwcore-monitor -u fwcore-boot`.
 What is in use: `sudo fwctl show`, or `sudo fwctl show devices`, `dns_filter`, `dashboard` or `activity`.
+
+## VLANs for devices
+
+**The firewall moves the device itself.** This needs nothing on the switch, the WiFi or a virtual machine, and works with simple switches. The device gets an address, the rules, the limits and the filter of the VLAN, and until it is
+there it reaches nothing. Two limits: devices on the same cable or the same simple switch still reach each other directly, because that traffic never comes to the firewall, and all of them hear announcements of the VLAN. And the
+device must send without a VLAN number. If a virtual switch gives it one already, take that away there once.
+
+**The switch or access point puts it there.** Managed switches and access points can ask a server for the VLAN of each device (RADIUS with MAC authentication). This firewall can be that server. Then the devices are really apart, also
+on one cable.
+
+1. Network, **Add switch or access point**: a name and its IP address. Apply.
+2. **Set up** shows the server, the port (1812) and the shared secret. Enter them there as a RADIUS server for authentication.
+3. Turn on there: MAC authentication for the WiFi network or the ports, and VLANs from RADIUS. The cable to the firewall must carry the VLANs as tagged.
+4. Choose the VLAN of a device. With a switch in the list, the page asks who puts the device there.
+5. The status shows when the switch asked last, or what is wrong, such as a different secret.
+
+Try it with one port or one WiFi network first. If the firewall is off, such a switch lets no new device in, unless you set up a fallback there. Restoring a backup on another machine gives new secrets.
+
+In both ways the hardware address decides, and a device can fake it. So this keeps devices in order, but it does not stop an attacker who knows the address of another device. Phones use a different hardware address for each WiFi network;
+turn "private address" off for your network if a phone keeps changing it.
 
 ## What it does not do
 

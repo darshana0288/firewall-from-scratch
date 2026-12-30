@@ -3,7 +3,7 @@ from .model import SECURE_DNS_PORT, Config
 
 DNS_FILE = "dnsmasq.conf"
 LEASES = "/var/lib/fwcore-dns/leases"
-LEASE_TIME = "12h"
+LEASE_TIME = "1h"  # a device that moves to another network notices after half of it at the latest
 SCRIPT = "/usr/share/fwcore/lease-seen"
 VENDORS = "/var/lib/fwcore-dns/vendors"
 

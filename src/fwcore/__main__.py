@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel, monitor, page, securedns
+from . import __version__, filter, helper, kernel, monitor, page, securedns, vlanserver
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -46,6 +46,7 @@ def _parser() -> argparse.ArgumentParser:
     add("filter", "run the DNS filter")
     add("secure-dns", "send DNS lookups to the internet encrypted")
     add("page", "show the page for blocked sites")
+    add("vlans", "tell switches and access points the VLAN of each device")
     add("monitor", "run the measurements for the dashboard")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
     add("unlock", "clear a login lockout")
@@ -109,6 +110,8 @@ def run(args) -> None:
         sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
     elif args.command == "secure-dns":
         securedns.serve("/etc/fwcore/secure-dns.json")
+    elif args.command == "vlans":
+        vlanserver.serve("/etc/fwcore/vlans.json")
     elif args.command == "page":
         page.serve("/etc/fwcore/page.json")
     elif args.command == "monitor":
@@ -137,7 +140,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "page", "secure-dns", "monitor") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "secure-dns", "vlans", "monitor") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

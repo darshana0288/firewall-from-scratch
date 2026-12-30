@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import struct
 import subprocess
@@ -28,6 +29,7 @@ from .securedns import SECURE_DNS_FILE
 from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
+from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
 
 RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
@@ -35,7 +37,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -167,7 +169,9 @@ def country_ranges(codes) -> tuple:
 
 
 def remove() -> None:
-    """Remove our table, whether or not it exists."""
+    """Remove our table, whether or not it exists, and send no device to a VLAN."""
+    with contextlib.suppress(KernelError):
+        place_devices([])
     _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
 
 
@@ -205,6 +209,55 @@ def send_single_packets(ports) -> list[str]:
         except OSError as error:
             raise KernelError(f"could not change how {port} sends: {error}") from None
     return changed
+
+
+# The kernel keeps our filters apart from others by these numbers, and looks at the lowest first.
+_TAGGED, _ONE, _EVERYONE = 880, 881, 882
+BROADCAST = "ff:ff:ff:ff:ff:ff"
+
+
+def _filters(port: str, way: str) -> dict[tuple[int, str, str], str]:
+    """Our filters on a port: {(number, hardware address, port it goes to): handle}."""
+    found = {}
+    for item in json.loads(_tell("the VLANs of devices", "tc", "-j", "filter", "show", "dev", port, way) or "[]"):
+        options = item.get("options")
+        if options and item.get("pref") in (_TAGGED, _ONE, _EVERYONE):
+            keys, action = options.get("keys", {}), options["actions"][0]
+            found[item["pref"], keys.get("src_mac") or keys.get("dst_mac") or "", action.get("to_dev", "")] = str(options["handle"])
+    return found
+
+
+def place_devices(devices) -> bool:
+    """Treat the untagged traffic of these devices as if it had the tag of their VLAN: [(port, VLAN interface, hardware address)].
+
+    What comes in from the device goes to the VLAN interface, and what the VLAN interface sends to it leaves without a tag.
+    So everything that counts for the VLAN counts for the device. Returns False if a port does not exist yet.
+    """
+    present = {name for _, name in socket.if_nameindex()}
+    here = [entry for entry in devices if {entry[0], entry[1]} <= present]
+    wanted: dict[tuple[str, str], dict] = {}
+    for port, vlan, mac in here:
+        # What a switch tagged already is left alone.
+        wanted.setdefault((port, "ingress"), {(_TAGGED, "", ""): "protocol 802.1Q flower action pass"})[_ONE, mac, vlan] = f"protocol all flower src_mac {mac} action mirred ingress redirect dev {vlan}"
+        out = wanted.setdefault((vlan, "egress"), {(_EVERYONE, BROADCAST, port): f"protocol all flower dst_mac {BROADCAST} action mirred egress mirror dev {port}"})
+        out[_ONE, mac, port] = f"protocol all flower dst_mac {mac} action mirred egress redirect dev {port}"
+    ready = {item["dev"] for item in json.loads(_tell("the VLANs of devices", "tc", "-j", "qdisc", "show") or "[]") if item.get("kind") == "clsact"}
+    remove, add = [], []
+    for port in sorted({port for port, _ in wanted} | ready):
+        if port not in ready:
+            add.append(f"qdisc add dev {port} clsact")
+        for way in ("ingress", "egress"):
+            now, then = _filters(port, way) if port in ready else {}, wanted.get((port, way), {})
+            remove += [f"filter del dev {port} {way} pref {key[0]} handle {now[key]} flower" for key in now if key not in then]
+            add += [f"filter add dev {port} {way} pref {key[0]} {then[key]}" for key in then if key not in now]
+    if remove or add:
+        try:
+            done = subprocess.run(["tc", "-batch", "-"], input="\n".join(remove + add) + "\n", text=True, capture_output=True, timeout=RELOAD_SECONDS)  # noqa: S607
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise KernelError(f"could not move devices into their VLAN: {error}") from None
+        if done.returncode != 0:
+            raise KernelError(f"could not move devices into their VLAN: {done.stderr.strip()[:300]}")
+    return len(here) == len(devices)
 
 
 def end_connections() -> None:
@@ -265,6 +318,8 @@ def save_settings(files: dict[str, str]) -> None:
     try:
         if VPN_FILE in files:
             vpn_public_key()  # the file only names the key
+        if VLANS_FILE in files:
+            _vlans_key()
         for name, text in files.items():
             for path in re.findall(r"^(?:PrivateKeyFile|PresharedKeyFile)=(\S+)$", text, re.M) if name.startswith(PREFIX + SERVICE_PREFIX) else ():
                 if not Path(path).exists():
@@ -348,6 +403,33 @@ def vpn_public_key() -> str:
     if done.returncode != 0:
         raise KernelError(f"the key of the VPN in {path} is damaged")
     return done.stdout.strip()
+
+
+def _vlans_key() -> str:
+    """What the secrets for the switches are made from. Makes it the first time."""
+    path = Path(VLANS_KEY)
+    try:
+        if not path.exists():
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            write_file(path, secrets.token_hex(32) + "\n", 0o600)
+        if path.stat().st_mode & 0o777 != 0o640:
+            os.chown(path, 0, grp.getgrnam("fwcore-vlans").gr_gid)  # only its service reads it
+            path.chmod(0o640)
+        return path.read_text(encoding="ascii").strip()
+    except (OSError, KeyError, UnicodeDecodeError) as error:
+        raise KernelError(f"could not prepare the key for the switches: {error}") from None
+
+
+def vlan_answers(addresses) -> dict:
+    """The secret for each switch, and what the switches asked last."""
+    found = {"switches": {}, "devices": {}}
+    with contextlib.suppress(OSError, ValueError):
+        found |= json.loads(Path(ASKED).read_text(encoding="utf-8"))
+    key = _vlans_key() if addresses else ""
+    try:
+        return {**found, "secrets": {address: secret(key, address) for address in addresses}}
+    except ValueError:
+        raise KernelError("that is not an IP address") from None
 
 
 def save_vpn_key(private: str, preshared: str = "") -> str:

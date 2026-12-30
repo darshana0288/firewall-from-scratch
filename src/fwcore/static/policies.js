@@ -68,6 +68,8 @@ function policyBadges(d) {
   if (slowFor(d.address).length) add("Friction Mode", "wait");
   if (template) add(template.template.name, "act");
   if (limitsFor(d.address).length || draft.limits.some((l) => (l.networks || []).includes(d.interface))) add("Speed limit");
+  const placed = placedVlan(d);
+  if (placed && placed.vlan !== d.interface) add(`Moves to ${(vlanAt(placed.vlan) || { name: placed.vlan }).name}`, "act");
   if (draft.reservations.some((r) => r.address === d.address)) add("Fixed IP");
   if (own(dnsFilter().skip, d.address).length) add("No ad filter");
   return found;
@@ -93,6 +95,8 @@ function deviceSettings(d) {
     ? [small("Change", () => edit("reservations", draft.reservations.findIndex((r) => r.name === kept.name)), `Change the fixed address of ${name}`), small("Release", () => { draft.reservations = draft.reservations.filter((r) => r.name !== kept.name); save(); }, `Release the fixed address of ${name}`, "danger")]
     : d.mac && small("Always this address", () => edit("reservations", null, { name: safeName(address), mac: d.mac, address }), `Always give ${name} this address`),
   { on: Boolean(kept), note: notYet("reservations", (list) => list.filter((r) => r.address === address || d.mac && plainMac(r.mac) === plainMac(d.mac))) || (kept ? "Release lets it get any free address again" : dhcp ? "The firewall gave it out, and it can change" : "") }));
+
+  rows.push(vlanSetting(d));
 
   const slow = slowFor(address), slowNote = notYet("friction", mineOf("friction", slowDevices));
   if (!slow.length) rows.push(setting("Friction Mode", "Off", small("Turn on", () => edit("friction", null, { name: safeName(address), devices: [address] }), `Turn on Friction Mode for ${name}`), { note: slowNote || "Interrupts it, or some of its apps, again and again" }));
@@ -132,7 +136,7 @@ function deviceSettings(d) {
 
   const rules = draft.rules.filter((r) => refsFor([...(r.source || []), ...(r.destination || [])], address).length);
   if (rules.length) rows.push(setting("Rules that name it", rules.map((r) => r.name).join(", "), small("Open", () => goTo("Rules", `rules:${rules[0].name}`), "Open the rules")));
-  return rows;
+  return rows.filter(Boolean);
 }
 
 function describeDevice(d) {

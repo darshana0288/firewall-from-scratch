@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services, terminal
+from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
@@ -35,7 +35,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -65,6 +65,7 @@ class Engine:
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
+        self._placed: tuple = (None, None, 0)  # the version whose devices are in their VLAN, these devices, and when to look again
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
         self._macs: tuple[dict[str, str], float] = ({}, 0)  # the hardware address of each device, and until when to believe that
@@ -169,6 +170,23 @@ class Engine:
                 if changed:
                     log.info("Linux now cuts large blocks into packets on %s, not Hyper-V", ", ".join(changed))
             return 60
+
+    def follow_devices(self) -> float | None:
+        """Keep devices in the VLAN that was chosen for them. Return the seconds until the next look."""
+        with self._mutex, self._store.lock():
+            version, devices = (self._timed[0], [(p.vlan.port, p.vlan.interface, p.mac) for p in self._timed[1].placed if not p.by_switch]) if self._in_use() else (None, [])
+            if not devices and self._placed[1] == []:
+                return None
+            left = self._placed[2] - self._clock()
+            if (version, devices) == self._placed[:2] and left > 0:
+                return left
+            try:
+                wait = 30 if self._kernel.place_devices(devices) else 1  # a VLAN that is new appears in a moment
+            except real_kernel.KernelError as error:
+                log.warning("%s", error)  # the rules block these devices until it works
+                wait = 5
+            self._placed = (version, devices, self._clock() + wait)
+            return wait
 
     def follow_internet(self) -> float | None:
         """Use the backup connection while the first one has no internet. Return the seconds until the next look."""
@@ -401,6 +419,12 @@ class Engine:
     def vpn(self) -> dict:
         """The public key of the VPN, and when each device was last there."""
         return {"public_key": self._kernel.vpn_public_key(), "devices": self._kernel.vpn_devices(), "services": self._kernel.vpn_services()}
+
+    def vlans(self, addresses: list) -> dict:
+        """The secrets for these switches, and what the switches asked last."""
+        if not isinstance(addresses, list) or len(addresses) > 100 or not all(isinstance(address, str) for address in addresses):
+            raise ApplyError("bad request")
+        return self._kernel.vlan_answers(addresses)
 
     def vpn_key(self, private: str, preshared: str, who: dict) -> dict:
         """Keep the key of a VPN service. It works only once a version names it."""

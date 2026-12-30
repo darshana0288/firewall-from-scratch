@@ -28,6 +28,8 @@ The rules on the machine, the logins, and access from one zone to another.
 - The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
 - The helper also has the right to send pings, for the terminal.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
+- The VLAN of a device that was chosen on the page follows its hardware address, which a device can fake. When the firewall itself moves the devices, those on one cable still reach each other directly.
+- RADIUS is an old protocol with weak encryption (MD5). Keep the switches and the firewall on a network that others cannot listen to, such as MGMT. The service knows hardware addresses only, no passwords of people.
 - Who holds the settings file of a VPN device is that device. Delete the device on the page if a phone or laptop is lost. A device can also be added with a key it made itself, and then its private key never leaves it.
 - The certificate for the page for blocked sites is off by default. Its key could sign for any site, and a device that trusts it would believe that. A constraint to blocked names is not possible, because the names change. So only the service `fwcore-page` can read the key, no backup holds it, and it should be installed only on your own devices.
 - The records of what was blocked show what people tried to open. They are off by default, only admins see them, and they are deleted after the chosen time.

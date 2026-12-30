@@ -15,7 +15,7 @@ from fwcore.compiler import compile_config
 from fwcore.engine import Engine
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, SCRIPT, render
-from tests.netns.lab import LAN, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, needs_vlans, run
+from tests.netns.lab import DMZ, LAN, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, needs_vlans, run
 from tests.test_model import LAB, lab
 
 ROOT = Path(__file__).parents[2]
@@ -80,7 +80,7 @@ class ServiceTest(NetLab):
         with mock.patch.object(kernel, "LEASES", str(self.folder / "leases")):
             found = {item["mac"]: item for item in kernel.leases()}
         self.assertEqual((found[PC]["address"], found[PC]["name"], found[PRINTER]["name"]), (address, "my-pc", "printer"))
-        self.assertGreater(found[PC]["expires"], time.time() + 11 * 3600)
+        self.assertGreater(found[PC]["expires"], time.time() + 3000)
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "my-pc.lan"), address)
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "printer.lan"), "10.1.0.40")
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "unknown.lan"), "error 3")
@@ -124,6 +124,65 @@ class ServiceTest(NetLab):
         self.assertBlocked("vlan", LAN, 443)
         self.load(rules=[{"name": "inside", "src_zone": "LAN", "dst_zone": "LAN", "action": "allow"}])
         self.assertOpen("vlan", LAN, 443, seen=address)
+
+    @needs_vlans
+    def test_the_firewall_moves_a_device_into_a_vlan(self):
+        """The device sends without a tag, as behind a switch that knows no VLANs."""
+        if type(self) is not ServiceTest:
+            self.skipTest("the other services change nothing here")
+        mac = run(*inside("lan", "cat", "/sys/class/net/eth0/address")).stdout.strip()
+        run(*inside("fw", "ip", "link", "add", "link", "lan0", "name", "lan0.20", "type", "vlan", "id", "20"))
+        self.addCleanup(run, *inside("fw", "ip", "link", "delete", "lan0.20"))
+        run(*inside("fw", "ip", "addr", "add", "10.5.0.1/24", "dev", "lan0.20"))
+        run(*inside("fw", "ip", "link", "set", "lan0.20", "up"))
+        move = lambda *devices: run(*inside("fw", sys.executable, "-c", f"from fwcore.kernel import place_devices; print(place_devices({list(devices)!r}))"), env={**os.environ, "PYTHONPATH": str(ROOT / "src")}).stdout.strip()  # noqa: E731
+        chosen = {"device_vlans": {mac: {"vlan": "lan0.20"}}}
+        self.addCleanup(self.load)
+        self.addCleanup(move)
+
+        # Until the kernel moves it, it reaches nothing, rather than the main network.
+        self.load(**chosen)
+        self.assertBlocked("lan", "10.1.0.1", 443)
+        self.assertEqual(move(("lan0", "lan0.99", mac)), "False")
+        for _ in range(2):  # doing it again changes nothing
+            self.assertEqual(move(("lan0", "lan0.20", mac), ("lan0", "lan0.20", PRINTER)), "True")
+        filters = run(*inside("fw", "tc", "filter", "show", "dev", "lan0", "ingress")).stdout
+        self.assertEqual((filters.count(f"src_mac {mac}"), filters.count("mirred")), (1, 2), filters)
+
+        address, gateway, *_ = self.ask("lan", "dhcp", PC).split()
+        self.assertRegex(address, r"10\.5\.0\.10[0-9]|10\.5\.0\.110")
+        self.assertEqual(gateway, "10.5.0.1")
+        run(*inside("lan", "ip", "addr", "flush", "dev", "eth0"))
+        self.addCleanup(self.back)
+        run(*inside("lan", "ip", "addr", "add", f"{address}/24", "dev", "eth0"))
+        run(*inside("lan", "ip", "route", "add", "default", "via", gateway))
+        self.assertOpen("lan", gateway, 443)
+        self.assertEqual(self.ask("lan", "dns", gateway, "example.org"), "203.0.113.5")
+        self.load(**chosen, rules=[])
+        self.assertBlocked("lan", DMZ, 443)
+        self.load(**chosen, rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "DMZ", "action": "allow"}])
+        self.assertOpen("lan", DMZ, 443, seen=address)
+        near = run(*inside("fw", "ip", "neigh")).stdout
+        self.assertIn(f"{address} dev lan0.20 lladdr {mac}", near)
+        # The firewall finds it by itself too, though that question goes to everyone.
+        run(*inside("fw", "ip", "neigh", "flush", "dev", "lan0.20"))
+        self.load(**chosen, rules=[{"name": "in", "src_zone": "DMZ", "dst_zone": "LAN", "action": "allow"}])
+        self.assertOpen("dmz", address, 443)
+        # The address of the main network does not help it.
+        run(*inside("lan", "ip", "addr", "add", f"{SECOND_PC}/24", "dev", "eth0"))
+        self.assertBlocked("lan", "10.2.0.1", 443, source=SECOND_PC)
+
+        # And back.
+        self.assertEqual(move(), "True")
+        self.assertNotIn("src_mac", run(*inside("fw", "tc", "filter", "show", "dev", "lan0", "ingress")).stdout)
+        self.load()
+        self.assertRegex(self.ask("lan", "dhcp", PC).split()[0], r"10\.1\.0\.1[01][0-9]")
+
+    def back(self):
+        run(*inside("lan", "ip", "addr", "flush", "dev", "eth0"))
+        for address in (LAN, SECOND_PC):
+            run(*inside("lan", "ip", "addr", "add", f"{address}/24", "dev", "eth0"))
+        run(*inside("lan", "ip", "route", "add", "default", "via", "10.1.0.1"))
 
     def test_guests_may_use_it_and_isolated_devices_may_not(self):
         self.load(guest_networks=[{"name": "visitors", "zone": "LAN", "address": SECOND_PC}])

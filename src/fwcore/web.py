@@ -39,6 +39,7 @@ FILES = {
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/policies.js": ("policies.js", "text/javascript; charset=utf-8"),
     "/removing.js": ("removing.js", "text/javascript; charset=utf-8"),
+    "/vlans.js": ("vlans.js", "text/javascript; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
@@ -394,6 +395,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._ask("vpn_key", private=private, preshared=preshared, who=self._who())
         self._json(200, {"service": service})
 
+    def vlans(self, data):
+        # The secrets are for those who set up the switches.
+        self._json(200, self._ask("vlans", addresses=data.get("addresses") if self.role != "Auditor" else []))
+
     @staticmethod
     def _wg_public(private: str) -> str:
         return _wg("pubkey", private)
@@ -522,6 +527,7 @@ _ROUTES = {
     ("GET", "/api/countries"): (_Handler.countries, "Auditor"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
+    ("POST", "/api/vlans"): (_Handler.vlans, "Auditor"),
     ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),
     ("GET", "/api/traffic/all"): (_Handler.all_traffic, "Auditor"),
     ("GET", "/api/audit/all"): (_Handler.all_audit, "Auditor"),

@@ -16,7 +16,7 @@ from .compiler import TABLE
 
 ADMIN_SECONDS = 5 * 60  # after the password and phone code
 MOST_TEXT = 60_000
-SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service"}
+SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service", "vlans": "fwcore-vlans.service"}
 _HOST = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)*")
 
 

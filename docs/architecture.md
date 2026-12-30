@@ -76,6 +76,19 @@ VLANs. systemd-networkd creates VLANs from our `.netdev` files but does not remo
 The rules look at the interface, so two VLANs in the same zone are still separate: traffic between them needs a rule
 from that zone to itself.
 
+`device_vlans` names the VLAN of a device by its hardware address. With `by: firewall`, the helper adds traffic control
+filters (`tc`, flower and mirred): what the port receives from this address without a tag goes on as if the VLAN
+interface had received it, and what the VLAN interface sends to it leaves without a tag. Announcements of the VLAN leave
+both ways. So rules, DHCP, limits and templates need nothing special. `follow_devices` checks the filters every
+30 seconds and after each change. If they are missing, nftables drops the traffic of these devices on the port, so they
+never end up in the main network. An address of another network is dropped too, except to ask for a new one.
+
+With `by: switch`, `fwcore-vlans` answers the switches in `vlan_switches` (RADIUS over UDP, `vlanserver.py`). It is a
+service and a user of its own, without rights. The rules let in only the addresses of the switches. Their secrets are
+made from `/etc/fwcore/vlans.key` and the address of the switch, so versions and backups do not hold them. Every answer
+is signed, with the signature first, and unsigned questions are refused unless the admin allows them for a switch
+(Blast-RADIUS, CVE-2024-3596). It understands PAP, CHAP and EAP-MD5, which is what switches use for MAC authentication.
+
 ## Users and roles
 
 The web app keeps the users in `/var/lib/fwcore-web/users.json`, with a role for each: Admin, Operator or Auditor. The

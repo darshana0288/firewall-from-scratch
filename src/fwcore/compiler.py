@@ -2,7 +2,7 @@
 import ipaddress
 import itertools
 
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -329,6 +329,18 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     to_isolated = _emit(["ip daddr @isolated"], "drop", "isolated destination", "deny *isolated")
     stateful = ["ct state invalid counter drop", "ct state established,related accept"]
 
+    # The kernel hands us the traffic of these devices as if it came from their VLAN. If it ever does not, it stops here.
+    for port in sorted({p.vlan.port for p in config.placed if not p.by_switch}):
+        macs = ", ".join(p.mac for p in config.placed if not p.by_switch and p.vlan.port == port)
+        from_isolated.append(f'iifname "{port}" ether saddr {{ {macs} }} counter drop comment "belongs in a vlan"')
+    for name in sorted({p.vlan.interface for p in config.placed if not p.by_switch}):
+        address = config.interface_addresses[name].address if name in config.interface_addresses else None
+        if address:
+            # An old address would get its answers past the VLAN. It may only ask for a new one.
+            fits = ", ".join(map(str, ("0.0.0.0", address.network, *(route.destination for route in config.routes if route.interface == name))))
+            macs = ", ".join(p.mac for p in config.placed if not p.by_switch and p.vlan.interface == name)
+            from_isolated += [f'iifname "{name}" ether saddr {{ {macs} }} ip saddr != {{ {fits} }} {what} counter drop comment "address of another network"' for what in ("meta l4proto != udp", "udp dport != 67")]
+
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
     inbound = ['iifname "lo" accept', block_ipv6, *from_isolated]
@@ -399,6 +411,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         to_firewall, through = _guest(config, guest)
         inbound += to_firewall
         forward += through
+    asking = [name for zone in ("LAN", "DMZ", "MGMT") for name in config.zone_interfaces(zone)]
+    if config.switches and asking:
+        inbound.append(f'iifname {_names(asking)} ip saddr {{ {", ".join(str(s.address) for s in config.switches)} }} udp dport {VLAN_PORT} counter accept comment "vlan questions"')
     management = [i for zone in config.management_zones for i in config.zone_interfaces(zone)]
     if management:
         where = f"iifname {_names(sorted(management))}"

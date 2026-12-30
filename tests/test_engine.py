@@ -20,7 +20,7 @@ A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 
 class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
-        self.list_date, self.works, self.through = None, None, None
+        self.list_date, self.works, self.through, self.vlan_there = None, None, None, True
         self.sites, self.near, self.answers = {}, [], True
         self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
 
@@ -41,6 +41,13 @@ class FakeKernel:
         if "ports" in self.refuse:
             raise KernelError("refused")
         return self.single
+
+    def place_devices(self, devices):
+        self.placed = [*getattr(self, "placed", []), list(devices)]
+        return self.vlan_there
+
+    def vlan_answers(self, addresses):
+        return {"switches": {}, "devices": {}, "secrets": {address: f"secret-{address}" for address in addresses}}
 
     def internet_works(self):
         return self.works
@@ -135,6 +142,23 @@ class EngineTest(unittest.TestCase):
         token = self.engine.apply(text)["token"]
         self.now += 5
         return self.engine.confirm(token, self.now - 1)["version"]
+
+    def test_devices_stay_in_their_vlan(self):
+        text = lab(interfaces={**lab()["interfaces"], "lan0.20": "LAN"}, vlans=[{"name": "guests", "port": "lan0", "id": 20}], device_vlans={"02:00:00:00:00:01": {"vlan": "lan0.20"}},
+                   interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}, "lan0.20": {"mode": "static", "address": "10.5.0.1/24"}})
+        self.assertEqual(self.engine.follow_devices(), 30)
+        self.assertEqual(self.kernel.placed, [[]])  # what an earlier start left behind
+        self.assertIsNone(self.engine.follow_devices())
+        self.kernel.vlan_there = False
+        self.engine.apply(json.dumps(text), 30)
+        self.assertEqual(self.engine.follow_devices(), 1)
+        self.kernel.vlan_there = True
+        self.now += 1
+        self.assertEqual(self.engine.follow_devices(), 30)
+        self.assertEqual(self.kernel.placed, [[], *[[("lan0", "lan0.20", "02:00:00:00:00:01")]] * 2])
+        self.engine.cancel()
+        self.assertEqual(self.engine.follow_devices(), 30)
+        self.assertEqual((self.kernel.placed[-1], self.engine.follow_devices()), ([], None))
 
     def test_internet_ports_send_single_packets(self):
         self.assertIsNone(self.engine.follow_ports())  # without a version nobody knows which port that is

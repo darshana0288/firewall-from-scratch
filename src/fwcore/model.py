@@ -31,6 +31,8 @@ PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
 EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
 MOST_VPN_SERVICES = 5
+MOST_PLACED = 500  # devices with a VLAN of their own
+VLAN_PORT = 1812  # where switches and access points ask for the VLAN of a device (RADIUS)
 MOST_EXCEPTIONS = 10  # different sets of allowed sites; each one is a filter with all the names in memory
 TEMPLATE_PORT = 5320  # and the ones after it: the filter for each network template
 MOST_TEMPLATES = 10  # with rules about names; each one is a filter with all the names in memory
@@ -124,6 +126,24 @@ class Vlan:
     @property
     def interface(self) -> str:
         return f"{self.port}.{self.number}"
+
+
+@dataclass(frozen=True)
+class Placed:
+    """A device that belongs in a VLAN, by its hardware address."""
+
+    mac: str
+    vlan: Vlan
+    by_switch: bool  # its switch or access point asks us and tags its traffic; otherwise we move untagged traffic ourselves
+
+
+@dataclass(frozen=True)
+class Switch:
+    """A switch or access point that asks us for the VLAN of each device (RADIUS)."""
+
+    name: str
+    address: ipaddress.IPv4Address
+    unsigned: bool  # it cannot sign its questions, as old ones
 
 
 @dataclass(frozen=True)
@@ -357,6 +377,9 @@ class Config:
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
+    placed: tuple[Placed, ...]
+    switches: tuple[Switch, ...]
+    refuse_others: bool  # whether a switch hears "no" about a device without a VLAN
     routes: tuple[Route, ...]
     vpn: Vpn | None  # None also when it is switched off
     network_services: dict[str, NetworkService]
@@ -595,6 +618,41 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
     for entry in found:
         if any(entry.port == other.interface for other in found):
             raise ConfigError(f"VLANs {entry.name!r}: {entry.port} is a VLAN itself; choose a real port")
+    return tuple(found)
+
+
+def _placed(items, vlans: tuple[Vlan, ...], interfaces: dict[str, str], switches: tuple[Switch, ...]) -> tuple[Placed, ...]:
+    if not isinstance(items, dict):
+        raise ConfigError("device_vlans: expected an object of hardware address: settings")
+    if len(items) > MOST_PLACED:
+        raise ConfigError(f"VLANs of devices: at most {MOST_PLACED} devices")
+    known, found = {vlan.interface: vlan for vlan in vlans}, {}
+    for key, item in items.items():
+        where = f"VLAN of the device {key}"
+        item, mac = _fields(item, where, ("vlan",), {"by": "firewall"}), _mac(key, where)
+        if mac in found:
+            raise ConfigError(f"{where}: this device has a VLAN already")
+        if not isinstance(item["vlan"], str) or item["vlan"] not in known:
+            raise ConfigError(f"{where}: {item['vlan']!r} is not a VLAN of this firewall")
+        vlan, by_switch = known[item["vlan"]], _choice(item["by"], where, ("firewall", "switch")) == "switch"
+        if interfaces.get(vlan.interface) in (None, "WAN"):
+            raise ConfigError(f"{where}: put {vlan.interface} in LAN, DMZ or MGMT first")
+        if by_switch and not switches:
+            raise ConfigError(f"{where}: add the switch or access point first, or let the firewall move the device")
+        if not by_switch and interfaces.get(vlan.port) == "WAN":
+            raise ConfigError(f"{where}: {vlan.port} leads to the internet, so the firewall cannot move devices there")
+        found[mac] = Placed(mac, vlan, by_switch)
+    return tuple(found[mac] for mac in sorted(found))
+
+
+def _switches(items) -> tuple[Switch, ...]:
+    found: list[Switch] = []
+    for name, item, label in _named(items, "switches and access points"):
+        item = _fields(item, label, ("name", "address"), {"unsigned": False})
+        address = ipaddress.IPv4Address(_host(item["address"], label))
+        if any(address == other.address for other in found):
+            raise ConfigError(f"{label}: {address} is in the list already")
+        found.append(Switch(name, address, _bool(item["unsigned"], f"{label}: unsigned")))
     return tuple(found)
 
 
@@ -1068,6 +1126,9 @@ SECTIONS = {
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
+    "device_vlans": {},
+    "vlan_switches": [],
+    "vlan_others": "main",
     "vpn": None,
     "vpn_devices": [],
     "network_services": {},
@@ -1233,6 +1294,7 @@ def parse(data) -> Config:
 
     vpn_services = _vpn_services(top["vpn_services"])
     templates = _templates(top["network_templates"], addresses, single, interfaces, network_services, vpn_services)
+    vlans, switches = _vlans(top["vlans"], ports), _switches(top["vlan_switches"])
     limits = _limits(top["limits"], addresses, interfaces)
     _device_info(top["device_info"])
     interfaces |= {service.interface: "WAN" for service in vpn_services}  # the same rules count for the internet behind it
@@ -1258,7 +1320,10 @@ def parse(data) -> Config:
         vpn_services=vpn_services,
         guests=tuple(guests),
         interface_addresses=ports,
-        vlans=_vlans(top["vlans"], ports),
+        vlans=vlans,
+        placed=_placed(top["device_vlans"], vlans, interfaces, switches),
+        switches=switches,
+        refuse_others=_choice(top["vlan_others"], "devices without a VLAN", ("main", "refuse")) == "refuse",
         routes=_routes(top["routes"], ports),
         vpn=vpn,
         network_services=network_services,

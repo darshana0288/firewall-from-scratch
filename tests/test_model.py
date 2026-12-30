@@ -77,7 +77,7 @@ class ModelTest(unittest.TestCase):
 
         self.assertEqual(render_services(parse(LAB)), {})
         text = render_services(parse(with_(reservations=[device()], dns_servers=["1.1.1.1"])))[DNS_FILE]
-        for line in ("interface=lan0", "dhcp-range=10.1.0.100,10.1.0.199,255.255.255.0,12h", "dhcp-host=00:15:5d:01:02:03,10.1.0.20,tv", "server=1.1.1.1", "no-resolv"):
+        for line in ("interface=lan0", "dhcp-range=10.1.0.100,10.1.0.199,255.255.255.0,1h", "dhcp-host=00:15:5d:01:02:03,10.1.0.20,tv", "server=1.1.1.1", "no-resolv"):
             self.assertIn(line, text.splitlines())
         text = render_services(parse(with_(network_services={"lan0": {}})))[DNS_FILE]
         self.assertIn("resolv-file", text)

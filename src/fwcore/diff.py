@@ -18,7 +18,7 @@ def _items(section: str, value) -> dict[str, dict]:
     """Every section as {name: fields}."""
     if isinstance(value, list) and value and isinstance(value[0], dict):
         return {item["name"]: item for item in value}
-    if section in ("interfaces", "interface_addresses", "network_services"):
+    if section in ("interfaces", "interface_addresses", "network_services", "device_vlans"):
         return {name: item if isinstance(item, dict) else {"zone": item} for name, item in (value or {}).items()}
     return {"": value if isinstance(value, dict) else {"value": value}} if value else {}
 

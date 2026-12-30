@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -198,6 +198,10 @@ function moveVlan(from, to = null) {
     if (to && from !== to && settings[from] !== undefined) settings[to] = settings[from];
     if (from !== to) delete settings[from];
   }
+  for (const [mac, item] of Object.entries(draft.device_vlans)) {
+    if (item.vlan === from && to) item.vlan = to;
+    else if (item.vlan === from) delete draft.device_vlans[mac];
+  }
   for (const kind of ["limits", "network_templates"]) {
     for (const item of draft[kind]) if ((item.networks || []).includes(from)) item.networks = item.networks.flatMap((name) => name !== from ? name : to || []);
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
@@ -208,7 +212,7 @@ function moveVlan(from, to = null) {
 }
 
 function rename(kind, from, to) {
-  if (kind === "vlans") return;
+  if (!["addresses", "address_groups", "services"].includes(kind)) return;
   const swap = (list) => (list || []).map((name) => name === from ? to : name);
   for (const rule of [...draft.rules, ...draft.wan_choices]) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
@@ -295,6 +299,11 @@ const KINDS = {
     title: "VLAN", fields: [{ ...NAME, hint: "For example guests or cameras" },
       { key: "port", label: "On port", type: "select", options: () => Object.keys(draft.interface_addresses).filter((p) => !draft.vlans.some((v) => vlanPort(v) === p)).sort().map((p) => [p, p]) },
       { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" }],
+  },
+  vlan_switches: {
+    title: "switch or access point", fields: [{ ...NAME, hint: "Of your choice, for example office-switch. Letters, digits, - and _" },
+      { key: "address", label: "Its IP address", type: "device", names: false, hint: "For example 192.168.50.5. Give it a fixed address, so that it stays the same" },
+      { key: "unsigned", label: "Old device: it cannot sign its questions. Tick this only if its status says so", type: "bool" }],
   },
   routes: {
     title: "static route", fields: [NAME, { key: "destination", label: "Network to reach", hint: "For example 10.20.0.0/16" },
@@ -485,7 +494,7 @@ function addVlan() {
   const range = h("div", { className: "stack" }, field("First address to give out", from), field("Last address to give out", to));
   dialog("Add VLAN", (close) => form([
     field("Name", input("name"), "For example guests or cameras"),
-    field("VLAN number", input("id", { inputMode: "numeric", oninput: (e) => { suggest(address, networkFor(Number(e.target.value))); suggestRange(); } }), "1 to 4094. Set the same number on your switch, WiFi network or virtual machine"),
+    field("VLAN number", input("id", { inputMode: "numeric", oninput: (e) => { suggest(address, networkFor(Number(e.target.value))); suggestRange(); } }), "1 to 4094. Afterwards you choose its devices here, or your switch or WiFi uses the same number"),
     field("On port", h("select", { name: "port" }, choices.map((port) => h("option", { value: port }, draft.interfaces[port] ? `${port} (${draft.interfaces[port]})` : port)))),
     field("Zone", h("select", { name: "zone" }, ["LAN", "DMZ", "MGMT"].map((zone) => h("option", { value: zone }, `${zone}: ${ZONE_HELP[zone]}`))), "The rules of this zone count for the VLAN"),
     field("Address of the firewall in this VLAN", address, "Every VLAN needs its own network. The suggestion is free"),
@@ -863,10 +872,11 @@ const PAGES = {
               } },
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
-      part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
+      part("VLANs", "A VLAN is a separate network on the same cable. Choose its devices here, and the firewall puts them there. A switch or access point that sets the number itself works too. The firewall lets devices in different VLANs reach each other only if a rule allows it, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", addVlan),
-        table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
+        table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort], ["Devices", vlanCell]],
           Object.keys(draft.interface_addresses).length ? "No VLANs." : "To add one, first give a port a fixed or automatic address above.")),
+      draft.vlans.length + draft.vlan_switches.length > 0 && switchPart(),
       part("Static routes", "Needed only if another router in your network leads to more networks. A rule must still allow the traffic, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add route", () => edit("routes")),
         table("routes", [["Name", (r) => r.name], ["Network", (r) => r.destination], ["Router", (r) => r.gateway]],
@@ -1087,13 +1097,13 @@ function readOnly(main) {
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
-  interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
 };
-const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
+const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : SECURE_DNS[item] || item;
-const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
+const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || { main: "They join the main network", refuse: "They are not let in" }[value] || String(value);
 
 function labelOf(section, key) {
   if (section === "network_templates" && key === "allow") return "Allowed sites";
@@ -1103,12 +1113,12 @@ function labelOf(section, key) {
 }
 
 // The names of ports and pictures as a person knows them.
-const inWords = (key, value) => key === "networks" && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? kindName(value) : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
+const inWords = (key, value) => key === "networks" && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? kindName(value) : key === "vlan" && value ? networkName(value) : key === "by" && value ? { switch: "Switch or access point", firewall: "This firewall" }[value] : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
 
 function changeList(changes, undo = null) {
   if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");
   return h("ul", { className: "changes" }, changes.map((c) => h("li", { className: c.what },
-    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
+    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${MAC.test(c.name) ? shownDevice(c.name) : c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
     c.what !== "removed" && c.fields.map(({ key, before, after }) => {
       const label = labelOf(c.section, key);
       return h("div", {}, label && `${label}: `, c.what !== "added" && [h("del", {}, shownValue(inWords(key, before), after)), " "], h("ins", {}, shownValue(inWords(key, after), before)));
@@ -1400,7 +1410,8 @@ async function refresh(background = false) {
   }
   if (canChange() || ["Dashboard", "Devices"].includes(page)) network = await call("/api/devices", undefined, background).catch(() => network);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
-  if (["DHCP and DNS", "Devices", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
+  if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);
+  if (["DHCP and DNS", "Network", "Devices", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && (live.config.vpn || (live.config.vpn_services || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
@@ -1426,7 +1437,7 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });

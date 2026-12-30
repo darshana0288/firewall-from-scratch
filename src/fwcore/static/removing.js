@@ -150,10 +150,13 @@ const someNames = (devices) => devices.length > 5 ? `${devices.slice(0, 5).map((
 
 const REMOVALS = {
   vlans(item, notes) {
-    const name = vlanPort(item), home = mainNetwork(name), there = takeNetworkAway(name, (planned(draft, name) || {}).address, notes, home);
+    const name = vlanPort(item), chosen = devicesOf(name), home = mainNetwork(name), there = takeNetworkAway(name, (planned(draft, name) || {}).address, notes, home);
     const target = home ? `your main network, ${draft.interfaces[home]} (${home})` : "another network";
     if (there.length) notes.unshift(`${there.length === 1 ? "1 device is" : `${there.length} devices are`} in it now: ${someNames(there)}. ${home ? `What is set for them goes along to ${draft.interfaces[home]} (${home}).` : ""}`.trim());
-    return `The firewall cannot change the VLAN number of a device. To put the devices into ${target}, take the number ${item.id} away on your switch, your WiFi network or the virtual machine. Until then they have no network.`;
+    const others = chosen.filter((mac) => !there.some((d) => d.mac === mac));
+    if (others.length) notes.push(`${others.map(shownDevice).join(", ")} ${others.length === 1 ? "does" : "do"} not move into it any more.`);
+    if (there.length + others.length && there.every((d) => chosen.includes(d.mac))) return `The firewall puts them back into ${target}. ${RECONNECT}`;
+    return `The devices that your switch, your WiFi network or a virtual machine puts into it have no network then. Take the number ${item.id} away there to put them into ${target}.`;
   },
   vpn_devices(item, notes) {
     takeAway(item.address, null, notes);
