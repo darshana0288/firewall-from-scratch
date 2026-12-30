@@ -148,8 +148,8 @@ The new pages were checked in a browser with sample data, on wide and phone scre
 2026-12-30, 1.2.0~rc6, with traffic for a chosen internet port (rc4), safe search (rc5) and speed limits:
 
 - Unit and web tests: 189 of 189 passed.
-- Network tests on the lab VM: @VM@
-- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: Friction Mode for one site, safe search and a speed limit, through the installed services and their real rights.
+- Network tests on the lab VM: 69 of 69 passed, and the VM's own network was unchanged.
+- Package test on clean Ubuntu 24.04 and 26.04: all checks passed on both. New in it: Friction Mode for one site, safe search and a speed limit, through the installed services and their real rights.
 - With two simulated internet connections, a chosen device used the second one, moved to the first when the second had no internet, and moved back.
   Another device stayed on the first one all the time. Not tried with a second real provider: the lab VM has one internet connection.
 - On the lab VM, the real strict servers of Google, Bing, DuckDuckGo, Brave and YouTube were found. What a browser then shows was not checked.
