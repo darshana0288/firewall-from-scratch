@@ -5,6 +5,7 @@ or parsed into a typed value here, so the compiler never emits raw user text.
 """
 import base64
 import binascii
+import functools
 import ipaddress
 import json
 import re
@@ -25,10 +26,13 @@ FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups t
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
+EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
+MOST_EXCEPTIONS = 10  # different sets of allowed sites; each one is a filter with all the names in memory
 WATCH_PORT = 5301  # the same without block lists, for networks whose activity is recorded
 LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
+_DASHED_MAC = re.compile(r"[0-9A-Fa-f]{2}(-[0-9A-Fa-f]{2}){5}")
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 _HOST_NAME = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
@@ -58,6 +62,7 @@ class Rule:
     log: bool
     enabled: bool
     schedule: Schedule | None = None  # always on
+    source_macs: tuple[str, ...] = ()  # a device matches by either one
 
 
 @dataclass(frozen=True)
@@ -164,6 +169,27 @@ class DnsFilter:
     block: tuple[str, ...]
     apps: tuple[str, ...]  # blocked too, by the names of their servers
     skip: tuple[Range, ...]  # devices without the filter
+    skip_macs: tuple[str, ...] = ()
+    allow_for: tuple[tuple[tuple[Range, ...], tuple[str, ...], str], ...] = ()  # (addresses, hardware addresses, site): only these devices may open it
+
+    @functools.cached_property
+    def exceptions(self) -> list[tuple[int, tuple[Range, ...], tuple[str, ...], tuple[str, ...]]]:
+        """(port, addresses, hardware addresses, sites) for the devices with allowed sites of their own; the first match counts.
+        One with both kinds of addresses is for a device that matches both. The same sites have the same port."""
+        # Between two of these points, every address has the same sites.
+        points = sorted({point for ranges, _, _ in self.allow_for for low, high in ranges for point in (low, high + 1)})
+        by_ip: dict[tuple[str, ...], list[Range]] = {}
+        for low, end in zip(points, points[1:], strict=False):
+            sites = {site for ranges, _, site in self.allow_for if any(first <= low <= last for first, last in ranges)}
+            if sites:
+                by_ip.setdefault(tuple(sorted(sites)), []).append((low, end - 1))
+        by_mac: dict[tuple[str, ...], list[str]] = {}
+        for mac in sorted({mac for _, macs, _ in self.allow_for for mac in macs}):
+            by_mac.setdefault(tuple(sorted({site for _, macs, site in self.allow_for if mac in macs})), []).append(mac)
+        found = [(merge(ranges), tuple(macs), tuple(sorted({*some, *more}))) for some, ranges in by_ip.items() for more, macs in by_mac.items() if some != more]
+        found += [((), tuple(macs), sites) for sites, macs in by_mac.items()] + [(merge(ranges), (), sites) for sites, ranges in by_ip.items()]
+        ports = {sites: EXCEPTION_PORT + n for n, sites in enumerate(sorted({sites for *_, sites in found}))}
+        return [(ports[sites], ranges, macs, sites) for ranges, macs, sites in found]
 
 
 @dataclass(frozen=True)
@@ -228,6 +254,7 @@ class Config:
     outbound_nat: tuple[OutboundNat, ...]
     port_forwards: tuple[PortForward, ...]
     isolated: tuple[Range, ...]
+    isolated_macs: tuple[str, ...]
     friction: tuple[Friction, ...]
     countries: Countries | None
     block_page: BlockPage | None
@@ -554,9 +581,7 @@ def _reservations(items, services: dict[str, NetworkService]) -> tuple[Reservati
         item = _fields(item, label, ("name", "mac", "address"), {})
         if "_" in name or name.endswith("-"):
             raise ConfigError(f"{label}: a device name can have letters, digits and '-', and ends with a letter or digit")
-        mac = item["mac"].lower().replace("-", ":") if isinstance(item["mac"], str) else ""
-        if not _MAC.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
-            raise ConfigError(f"{label}: {item['mac']!r} is not a hardware (MAC) address such as 00:15:5d:01:02:03")
+        mac = _mac(item["mac"], label)
         address = _host(item["address"], label)
         port = next((s.address for s in services.values() if s.first and ipaddress.IPv4Address(address) in s.address.network), None)
         if port is None:
@@ -594,22 +619,31 @@ def _domains(items, where: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _dns_filter(item, services: dict[str, NetworkService]) -> DnsFilter | None:
+def _dns_filter(item, services: dict[str, NetworkService], known: dict) -> DnsFilter | None:
     if item is None:
         return None
     where = "ad blocking"
-    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "apps": [], "skip": []})
+    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "apps": [], "skip": [], "allow_for": []})
     networks, lists = _list(item["networks"], where), _list(item["lists"], where)
     for name in networks:
         if not isinstance(name, str) or name not in services:
             raise ConfigError(f"{where}: {name!r} does not use DNS from this firewall; turn that on first, on the page DHCP and DNS")
     lists = tuple(_choice(name, f"{where}: lists", LISTS) for name in lists)
     allow, block = _domains(item["allow"], f"{where}: always allowed"), _domains(item["block"], f"{where}: always blocked")
-    if set(allow) & set(block):
-        raise ConfigError(f"{where}: {min(set(allow) & set(block))} is both always allowed and always blocked")
     apps = tuple(dict.fromkeys(_choice(name, f"{where}: apps", APPS) for name in _list(item["apps"], where)))
-    skip = merge(_address(device, f"{where}: devices without it") for device in _list(item["skip"], f"{where}: devices without it"))
-    return DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, apps, skip) if networks else None
+    skip, skip_macs = _devices(item["skip"], known, f"{where}: devices without it")
+    allow_for = []
+    for entry in _list(item["allow_for"], f"{where}: allowed sites"):
+        entry = _fields(entry, f"{where}: allowed sites", ("site", "devices"), {})
+        site, = _domains([entry["site"]], f"{where}: allowed sites")
+        found = _devices(entry["devices"], known, f"{where}: {site}")
+        if not any(found):
+            raise ConfigError(f"{where}: choose the devices that may open {site}")
+        allow_for.append((*found, site))
+    chosen = DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, apps, skip, skip_macs, tuple(allow_for))
+    if len({port for port, *_ in chosen.exceptions}) > MOST_EXCEPTIONS:
+        raise ConfigError(f"{where}: more than {MOST_EXCEPTIONS} different mixes of allowed sites; put devices in a group and allow the same sites for all of them, or allow some sites for every device")
+    return chosen if networks else None
 
 
 def _activity(item, services: dict[str, NetworkService]) -> Activity | None:
@@ -737,6 +771,39 @@ def _resolve(names, known: dict, where: str) -> tuple:
     return tuple(found)
 
 
+def _mac(value, where: str) -> str:
+    mac = value.strip().lower().replace("-", ":") if isinstance(value, str) else ""
+    if not _MAC.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
+        raise ConfigError(f"{where}: {value!r} is not a hardware (MAC) address such as 00:15:5d:01:02:03")
+    return mac
+
+
+def _device(value, where: str) -> Range | str:
+    """An address, a network, a range, or a hardware address."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}", value.strip()):
+        return _mac(value, where)
+    return _address(value, where)
+
+
+def _members(values, known: dict, where: str) -> tuple[Range | str, ...]:
+    """Devices by the name of an address or a group, or typed in."""
+    found = []
+    for value in _list(values, where):
+        if isinstance(value, str) and value in known:
+            found.extend(known[value])
+        elif isinstance(value, str) and _NAME.fullmatch(value) and not _DASHED_MAC.fullmatch(value):
+            raise ConfigError(f"{where}: {value!r} does not exist")
+        else:
+            found.append(_device(value, where))
+    return tuple(found)
+
+
+def _devices(values, known: dict, where: str) -> tuple[tuple[Range, ...], tuple[str, ...]]:
+    """The same as (addresses, hardware addresses)."""
+    found = _members(values, known, where)
+    return merge(entry for entry in found if not isinstance(entry, str)), tuple(sorted({entry for entry in found if isinstance(entry, str)}))
+
+
 # Everything a configuration can hold besides its version and the zones of the interfaces, with what a missing one means.
 SECTIONS = {
     "management": {},
@@ -801,16 +868,16 @@ def parse(data) -> Config:
         for p in _list(management["tcp_ports"], "management.tcp_ports")
     )
 
-    addresses: dict[str, tuple[Range, ...]] = {}
+    addresses: dict[str, tuple[Range | str, ...]] = {}
     for name, item, label in _named(top["addresses"], "addresses"):
         item = _fields(item, label, ("name", "value"), {})
-        addresses[name] = (_address(item["value"], label),)
+        addresses[name] = (_device(item["value"], label),)
     groups = {}
     for name, item, label in _named(top["address_groups"], "address_groups"):
         item = _fields(item, label, ("name", "members"), {})
         if name in addresses:
             raise ConfigError(f"{label}: an address already uses this name")
-        groups[name] = _resolve(item["members"], addresses, f"{label}.members")
+        groups[name] = _members(item["members"], addresses, f"{label}: members")
         if not groups[name]:
             # An empty group must not silently turn into "any".
             raise ConfigError(f"{label}: a group needs at least one member")
@@ -835,13 +902,18 @@ def parse(data) -> Config:
             ("name", "src_zone", "dst_zone", "action"),
             {"source": [], "destination": [], "services": [], "log": False, "enabled": True, "schedule": None},
         )
+        source, source_macs = _devices(item["source"], addresses, f"{label}: source")
+        destination, macs = _devices(item["destination"], addresses, f"{label}: destination")
+        if macs:
+            raise ConfigError(f"{label}: a hardware (MAC) address only works for source devices; use the IP address {macs[0]} has, or an address or group without hardware addresses, as the destination")
         rules.append(
             Rule(
                 name=name,
                 src_zone=_choice(item["src_zone"], f"{label}.src_zone", ZONES),
                 dst_zone=_choice(item["dst_zone"], f"{label}.dst_zone", ZONES),
-                source=merge(_resolve(item["source"], addresses, f"{label}.source")),
-                destination=merge(_resolve(item["destination"], addresses, f"{label}.destination")),
+                source=source,
+                source_macs=source_macs,
+                destination=destination,
                 services=_resolve(item["services"], services, f"{label}.services"),
                 action=_choice(item["action"], f"{label}.action", ACTIONS),
                 log=_bool(item["log"], f"{label}.log"),
@@ -887,10 +959,12 @@ def parse(data) -> Config:
         )
 
     # Templates are their own entries, so removing one removes exactly what it added.
-    isolated = list(_resolve(top["isolated"], addresses, "isolated"))
+    isolated = list(top["isolated"]) if isinstance(top["isolated"], list) else top["isolated"]
     for name, item, label in _named(top["isolated_devices"], "isolated_devices"):
         item = _fields(item, label, ("name", "address"), {})
-        isolated.append(_address(item["address"], label))
+        _device(item["address"], label)
+        isolated.append(item["address"])
+    isolated, isolated_macs = _devices(isolated, addresses, "isolated")
     guests = []
     for name, item, label in _named(top["guest_networks"], "guest_networks"):
         item = _fields(item, label, ("name", "zone", "address"), {})
@@ -918,7 +992,8 @@ def parse(data) -> Config:
         rules=tuple(rules),
         outbound_nat=tuple(outbound),
         port_forwards=tuple(forwards),
-        isolated=merge(isolated),
+        isolated=isolated,
+        isolated_macs=isolated_macs,
         friction=_friction(top["friction"]),
         countries=_countries(top["countries"]),
         block_page=_block_page(top["block_page"]),
@@ -933,7 +1008,7 @@ def parse(data) -> Config:
         network_services=network_services,
         reservations=reservations,
         dns_servers=_dns_servers(top["dns_servers"], ports),
-        dns_filter=_dns_filter(top["dns_filter"], network_services),
+        dns_filter=_dns_filter(top["dns_filter"], network_services, addresses),
         activity=_activity(top["activity"], network_services),
     )
 

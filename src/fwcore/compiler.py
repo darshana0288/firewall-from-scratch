@@ -1,7 +1,8 @@
 """Compile a Config into one nftables script that replaces our table atomically."""
 import ipaddress
+import itertools
 
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -28,6 +29,13 @@ def _match_ip(field: str, ranges: tuple[Range, ...]) -> list[str]:
     if not ranges or ranges == ((0, MAX_IP),):
         return []
     return [f"ip {field} {{ {_elements(ranges, _ip)} }}"]
+
+
+def _match_source(ranges: tuple[Range, ...], macs: tuple[str, ...]) -> list[list[str]]:
+    """One match for each kind of address. Any one of them is enough, so each needs a rule of its own."""
+    if not macs:
+        return [_match_ip("saddr", ranges)]
+    return [[f"ether saddr {{ {', '.join(macs)} }}"], *([_match_ip("saddr", ranges)] if ranges else [])]
 
 
 def _match_service(service: Service | None) -> list[str]:
@@ -58,10 +66,10 @@ def _filter_rule(config: Config, rule: Rule) -> list[str]:
     if not rule.enabled or not inside or not outside:
         return []
     lines = []
-    for service in rule.services or (None,):
+    for service, source in itertools.product(rule.services or (None,), _match_source(rule.source, rule.source_macs)):
         match = [
             f"iifname {_names(inside)} oifname {_names(outside)}",
-            *_match_ip("saddr", rule.source),
+            *source,
             *_match_ip("daddr", rule.destination),
             *_match_service(service),
         ]
@@ -100,10 +108,16 @@ def _guest(config: Config, guest: Guest) -> tuple[list[str], list[str]]:
     return _emit([source], "drop", comment, None), through
 
 
-def _filtered(config: Config) -> str:
-    """What matches the devices whose DNS lookups go through the filter."""
-    skip = f"ip saddr != {{ {_elements(config.dns_filter.skip, _ip)} }} " if config.dns_filter.skip else ""
-    return f"iifname {_names(list(config.dns_filter.networks))} {skip}".strip()
+def _filtered(config: Config) -> list[str]:
+    """What matches the devices whose DNS lookups go through the filter. Any one of these is enough."""
+    chosen = config.dns_filter
+    skip = f" ip saddr != {{ {_elements(chosen.skip, _ip)} }}" if chosen.skip else ""
+    if not chosen.skip_macs:
+        return [f"iifname {_names(list(chosen.networks))}{skip}"]
+    # The VPN has no hardware addresses, and nothing there would match a rule that asks for one.
+    cable = [name for name in chosen.networks if name != VPN_INTERFACE]
+    found = [f"iifname {_names(cable)}{skip} ether saddr != {{ {', '.join(chosen.skip_macs)} }}"] if cable else []
+    return found + ([f'iifname {{ "{VPN_INTERFACE}" }}{skip}'] if VPN_INTERFACE in chosen.networks else [])
 
 
 def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
@@ -117,7 +131,8 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
         # PAGE=1 tells the reader of the log that this was on its way to somewhere else.
         return [line.replace(': "', ': PAGE=1 "') for line in _emit([*match, f"tcp dport {port}"], f"redirect to :{page_port}", "block page", log)]
 
-    lines = ["fib daddr type local return", "ip saddr @isolated return", "ip daddr @isolated return"]
+    macs = [f"ether saddr {{ {', '.join(config.isolated_macs)} }} return"] if config.isolated_macs else []
+    lines = ["fib daddr type local return", "ip saddr @isolated return", *macs, "ip daddr @isolated return"]
     if config.countries and config.countries.codes and config.countries.outgoing and wan:
         lines += page([f"{out(wan)} ip daddr @countries"], "deny *country")
     for guest in config.guests:
@@ -132,11 +147,12 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
             continue
         if rule.services and not any(service.protocol == "tcp" and any(low <= port <= high for low, high in service.ports) for service in rule.services):
             continue
-        match = [f"iifname {_names(zone)} {out(to)}", *_match_ip("saddr", rule.source), *_match_ip("daddr", rule.destination)]
-        if rule.action == "allow":
-            lines.append(" ".join([*match, "return"]))
-        else:
-            lines += page(match, f"{rule.action} {rule.name}" if rule.log or config.blocked else None)
+        for source in _match_source(rule.source, rule.source_macs):
+            match = [f"iifname {_names(zone)} {out(to)}", *source, *_match_ip("daddr", rule.destination)]
+            if rule.action == "allow":
+                lines.append(" ".join([*match, "return"]))
+            else:
+                lines += page(match, f"{rule.action} {rule.name}" if rule.log or config.blocked else None)
     return lines + page([], "deny *default")
 
 
@@ -162,6 +178,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     block_ipv6 = 'meta nfproto ipv6 counter drop comment "ipv6 blocked"'
     # "*" cannot start a rule name, so these log lines are never mistaken for a rule's.
     from_isolated = _emit(["ip saddr @isolated"], "drop", "isolated source", "deny *isolated")
+    if config.isolated_macs:
+        # What others send to it still arrives, but no answer comes back.
+        from_isolated += _emit([f"ether saddr {{ {', '.join(config.isolated_macs)} }}"], "drop", "isolated source", "deny *isolated")
     to_isolated = _emit(["ip daddr @isolated"], "drop", "isolated destination", "deny *isolated")
     stateful = ["ct state invalid counter drop", "ct state established,related accept"]
 
@@ -193,8 +212,10 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         inbound.append(f'{source} meta l4proto {{ tcp, udp }} th dport 53 counter accept comment "dns {name}"')
 
     if config.dns_filter:
-        # Only what the rule below sent there.
-        inbound.append(f'{_filtered(config)} ct status dnat meta l4proto {{ tcp, udp }} th dport {FILTER_PORT} counter accept comment "dns filter"')
+        # Only what the rules below sent there.
+        found = sorted({FILTER_PORT, *(port for port, *_ in config.dns_filter.exceptions)})
+        ports = f"{{ {', '.join(map(str, found))} }}" if len(found) > 1 else FILTER_PORT
+        inbound += [f'{devices} ct status dnat meta l4proto {{ tcp, udp }} th dport {ports} counter accept comment "dns filter"' for devices in _filtered(config)]
 
     if config.watched:
         inbound.append(f'iifname {_names(list(config.watched))} ct status dnat meta l4proto {{ tcp, udp }} th dport {WATCH_PORT} counter accept comment "dns names"')
@@ -219,7 +240,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         note = f'{_LOG_LIMIT} log prefix "{TABLE} reject *dns: "' if config.blocked else None
         refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
         for match in ("meta l4proto { tcp, udp } th dport 853", f"ip daddr {{ {', '.join(_PUBLIC_DNS)} }} meta l4proto {{ tcp, udp }} th dport 443"):
-            forward += [f"{_filtered(config)} {match} {end}" for end in (note, refuse) if end]
+            forward += [f"{devices} {match} {end}" for devices in _filtered(config) for end in (note, refuse) if end]
     # Before the admin's rules, so no other rule can widen what a guest reaches.
     for guest in config.guests:
         to_firewall, through = _guest(config, guest)
@@ -250,7 +271,11 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         dnat.append(f'{to_decoy} accept comment "decoy"')  # also when it is asked for a name
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
-        dnat.append(f'{_filtered(config)} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
+        for devices in _filtered(config):
+            for port, ranges, macs, _ in config.dns_filter.exceptions:
+                who = " ".join([*_match_ip("saddr", ranges), *([f"ether saddr {{ {', '.join(macs)} }}"] if macs else [])])
+                dnat.append(" ".join(f'{devices} {who} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{port} comment "dns filter, own exceptions"'.split()))
+            dnat.append(f'{devices} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
     if config.watched:
         # The devices that the rule above left out.
         dnat.append(f'iifname {_names(list(config.watched))} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{WATCH_PORT} comment "dns names"')

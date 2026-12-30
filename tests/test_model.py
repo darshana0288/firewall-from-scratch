@@ -113,11 +113,33 @@ class ModelTest(unittest.TestCase):
         self.rejects(with_(networks=["wan0"]), "turn that on first")
         self.rejects(with_(networks=[["lan0"]]), "turn that on first")
         self.rejects(with_(lists=["everything"]), "is not one of")
-        self.rejects(with_(skip=["tv"]), "not an IPv4 address")
+        self.rejects(with_(skip=["tv"]), "'tv' does not exist")
         for bad in ("com", "a b.com", "x.com/", "x.com\nserver=/y.com/", "1.2.3.4", "", None, "-x.com"):
             with self.subTest(bad=bad):
                 self.rejects(with_(allow=[bad]), "not the name of a site")
-        self.rejects(with_(allow=["a.com"], block=["A.com"]), "both always allowed")
+        self.assertEqual(parse(with_(allow=["a.com"], block=["A.com"])).dns_filter.block, ("a.com",))  # the exception wins
+        allow = lambda *entries: with_(allow_for=[{"site": site, "devices": list(devices)} for site, *devices in entries])
+        host = lambda n: (0x0A010000 + n, 0x0A010000 + n)
+        found = parse(allow(("www.TikTok.com", "10.1.0.8/31"), ("x.com", "10.1.0.9"))).dns_filter.exceptions
+        self.assertEqual(found, [(5310, (host(8),), (), ("www.tiktok.com",)), (5311, (host(9),), (), ("www.tiktok.com", "x.com"))])
+        # A device can match by its address and by its hardware address, and then may open the sites of both.
+        found = parse(allow(("a.com", "10.1.0.9"), ("b.com", "00-15-5D-01-02-03"))).dns_filter.exceptions
+        mac = ("00:15:5d:01:02:03",)
+        self.assertEqual(found, [(5311, (host(9),), mac, ("a.com", "b.com")), (5312, (), mac, ("b.com",)), (5310, (host(9),), (), ("a.com",))])
+        self.rejects(allow(("tiktok", "10.1.0.8")), "not the name of a site")
+        self.rejects(allow(("x.com", "tv")), "'tv' does not exist")
+        self.rejects(allow(("x.com",)), "choose the devices")
+        self.rejects(allow(*((f"x{n}.com", f"10.1.0.{n}") for n in range(1, 12))), "more than 10 different")
+
+    def test_a_group_can_hold_devices_of_every_kind(self):
+        kids = {"address_groups": [{"name": "kids", "members": ["tv", "10.1.0.10-10.1.0.12", "00:15:5D:01:02:03"]}], "addresses": [{"name": "tv", "value": "10.1.0.5"}]}
+        rule = {"name": "r", "src_zone": "LAN", "dst_zone": "WAN", "action": "deny"}
+        config = parse(lab(**kids, rules=[{**rule, "source": ["kids"], "destination": ["9.9.9.9"]}], isolated=["kids"]))
+        self.assertEqual((config.rules[0].source, config.rules[0].source_macs), (config.isolated, config.isolated_macs))
+        self.assertEqual((len(config.isolated), config.isolated_macs), (2, ("00:15:5d:01:02:03",)))
+        self.rejects(lab(**kids, rules=[{**rule, "destination": ["kids"]}]), "only works for source devices")
+        self.rejects(lab(**kids, rules=[{**rule, "source": ["nobody"]}]), "'nobody' does not exist")
+        self.assertEqual(parse(lab(isolated_devices=[{"name": "pc", "address": "00:15:5d:01:02:03"}])).isolated_macs, ("00:15:5d:01:02:03",))
 
     def test_activity(self):
         def with_(**more):

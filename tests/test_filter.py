@@ -20,6 +20,10 @@ class NamesTest(unittest.TestCase):
         self.assertEqual([x for x in lines if "shop" in x or "tracker" in x],
                          ["server=/a.tracker.net/", "server=/tracker.net/", "server=/good.tracker.net/#", "server=/shop.com/#"])
 
+    def test_an_allowed_name_wins_over_the_same_blocked_name(self):
+        lines = servers({"tiktok.com"}, ["tiktok.com", "a.net"], ["a.net", "www.tiktok.com"]).splitlines()
+        self.assertEqual([x for x in lines if "tiktok" in x or "a.net" in x], ["server=/www.tiktok.com/", "server=/a.net/#", "server=/tiktok.com/#"])
+
     def test_own_names_and_canaries_are_always_blocked(self):
         text = servers(set(), [], ["casino.example"])
         for name in ("casino.example", *CANARIES):
@@ -110,7 +114,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(filter.render(parse(lab(**port))), {})
         self.assertEqual(filter.render(parse(lab(**port, dns_filter={"allow": ["a.example.com"]}))), {})  # no network uses it
         text = filter.render(parse(lab(**port, dns_filter={"networks": ["lan0"], "block": ["*.Bad.example."]})))[filter.FILTER_FILE]
-        self.assertEqual(json.loads(text), {"networks": ["lan0"], "lists": ["ads"], "allow": [], "block": ["bad.example"]})
+        self.assertEqual(json.loads(text), {"networks": ["lan0"], "lists": ["ads"], "allow": [], "block": ["bad.example"], "apps": [], "own": ["bad.example"]})
 
 
 if __name__ == "__main__":

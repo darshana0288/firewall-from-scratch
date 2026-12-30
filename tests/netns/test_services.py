@@ -142,12 +142,16 @@ class FilterTest(ServiceTest):
         state.mkdir()
         for name in ("ads", "bypass"):  # fresh, so nothing is fetched
             (state / f"{name}.txt").write_text("ads.example.com\n" if name == "ads" else "dns.example.net\n")
-        code = f"import sys; from fwcore import filter; sys.exit(filter.serve({str(cls.settings)!r}, {str(state)!r}, {str(cls.folder)!r}))"
-        process = subprocess.Popen(inside("fw", sys.executable, "-c", code))
+        cls.serve(cls.settings, cls.folder, ":5300 ")
+
+    @classmethod
+    def serve(cls, settings, run_folder, port):
+        code = f"import sys; from fwcore import filter; sys.exit(filter.serve({str(settings)!r}, {str(cls.folder / 'state')!r}, {str(run_folder)!r}))"
+        cls.process = process = subprocess.Popen(inside("fw", sys.executable, "-c", code))
         cls.addClassCleanup(process.wait)
         cls.addClassCleanup(process.terminate)
         end = time.monotonic() + 8
-        while ":5300 " not in run(*inside("fw", "ss", "-Hlnu")).stdout:
+        while port not in run(*inside("fw", "ss", "-Hlnu")).stdout:
             assert time.monotonic() < end, "the filter did not start"
             time.sleep(0.05)
 
@@ -179,6 +183,42 @@ class FilterTest(ServiceTest):
             time.sleep(0.2)
         self.assertIn(["ads.example.com", 2], shown["names"])
         self.assertEqual([d[0] for d in shown["devices"]], [LAN])
+
+    def test_a_site_allowed_for_one_device(self):
+        """SECOND_PC and LAN are two devices here, and only one has the exception."""
+
+        def back():
+            type(self).process.terminate()
+            type(self).process.wait()
+            self.serve(self.settings, self.folder, ":5300 ")
+        self.addCleanup(back)
+        self.load()
+        chosen = {**self.FILTER, "skip": [], "allow_for": [{"site": "casino.example.org", "devices": [SECOND_PC]}]}
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "casino.example.org", LAN), "error 3")
+        run_folder = self.folder / "own"
+        run_folder.mkdir()
+        (run_folder / "filter.json").write_text(filter.render(parse(lab(**SERVICES, dns_filter=chosen)))[filter.FILTER_FILE])
+        type(self).process.terminate()
+        type(self).process.wait()
+        self.serve(run_folder / "filter.json", run_folder, ":5310 ")
+        self.load(dns_filter=chosen)
+        for device, site, answer in ((SECOND_PC, "casino.example.org", "203.0.113.5"), (LAN, "casino.example.org", "error 3"),
+                                     (SECOND_PC, "ads.example.com", "error 3"), (SECOND_PC, "good.ads.example.com", "203.0.113.6")):
+            self.assertEqual(self.ask("lan", "dns", "10.1.0.1", site, device), answer, (device, site))
+        end = time.monotonic() + 8
+        while (shown := json.loads((run_folder / "status.json").read_text()) if (run_folder / "status.json").exists() else {}).get("blocked", 0) < 2:
+            assert time.monotonic() < end, shown
+            time.sleep(0.2)
+        self.assertEqual({device[0] for device in shown["devices"]}, {LAN, SECOND_PC})  # both filters count
+        self.assertEqual(shown["allowed"], {"good.ads.example.com": "list:ads", "casino.example.org": "own"})
+        self.assertBlocked("lan", "10.1.0.1", 5310, source=LAN)
+        # By hardware address, inside a group. Both addresses are on the same network card.
+        mac = run(*inside("lan", "cat", "/sys/class/net/eth0/address")).stdout.strip()
+        kids = [{"name": "kids", "members": [mac]}]
+        self.load(address_groups=kids, dns_filter={**chosen, "allow_for": [{"site": "casino.example.org", "devices": ["kids"]}]})
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "casino.example.org", LAN), "203.0.113.5")
+        self.load(address_groups=kids, dns_filter={**chosen, "allow_for": [], "skip": ["kids"]})
+        self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "ads.example.com", LAN), "203.0.113.6")
 
     def test_encrypted_dns_is_refused(self):
         self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])

@@ -63,12 +63,15 @@ def render(config: Config) -> dict[str, str]:
         return {}
     wanted = {}
     if chosen:
-        apps = {name for app in chosen.apps for name in APPS[app].split()} - set(chosen.allow)
+        apps = {name for app in chosen.apps for name in APPS[app].split()}
         wanted = {"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": sorted(apps | set(chosen.block))}
+        if chosen.exceptions:
+            wanted["exceptions"] = [{"port": port, "allow": sites} for port, sites in sorted({port: sites for port, *_, sites in chosen.exceptions}.items())]
         if config.block_page and VPN_INTERFACE not in chosen.networks:  # a VPN device sends that address elsewhere
             wanted["page"] = True
+        wanted |= {"apps": chosen.apps, "own": chosen.block}
         if config.blocked:
-            wanted |= {"record": True, "apps": chosen.apps, "own": chosen.block}
+            wanted["record"] = True
     if watch:  # the monitor needs the names that these devices look up
         wanted |= {"watch": watch, "watch_addresses": [str(config.network_services[name].address.network) for name in watch]}
     return {FILTER_FILE: json.dumps(wanted, indent=2) + "\n"}
@@ -91,9 +94,10 @@ def _under(name: str, domains: set[str]) -> bool:
 
 def servers(blocked: set[str], allow, block, page=frozenset()) -> str:
     """The names as settings for dnsmasq. The longest match counts there, so an allowed name can be under a blocked one.
+    In block are the names that the admin typed, which stay blocked also under an allowed one.
     Names in page lead to the page for blocked sites; the others do not exist."""
     allowed = set(allow)
-    names = {name for name in blocked if not _under(name, allowed)} | set(block)
+    names = {name for name in blocked if not _under(name, allowed)} | (set(block) - allowed)
     lines = [f"server=/{name}/{PAGE_DNS if name in page else ''}" for name in sorted(names | set(CANARIES))]
     return "\n".join([*lines, *(f"server=/{name}/#" for name in sorted(allowed - names))]) + "\n"
 
@@ -299,7 +303,7 @@ def _tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
     lists, names_of = Lists(Path(state), wanted["lists"]), Names([])
     reason = functools.lru_cache(4096)(lambda name: why(name, wanted, lists))
 
@@ -309,16 +313,24 @@ def serve(settings: str, state: str, run: str) -> int:
             names_of.send(client, name, None, by)
 
     counter = Counter(tell=tell) if wanted["record"] else Counter()
-    names, status = Path(run) / "names.conf", Path(run) / "status.json"
-    size = 0
+    status = Path(run) / "status.json"
+    # One dnsmasq for each: its port, its names, and what it allows.
+    filters = [(FILTER_PORT, Path(run) / "names.conf", wanted["allow"])] if wanted["networks"] else []
+    filters += [(each["port"], Path(run) / f"names-{each['port']}.conf", [*wanted["allow"], *each["allow"]]) for each in wanted["exceptions"]]
+    size, allowed = 0, {}
 
     def write_names() -> None:
-        nonlocal size
+        nonlocal size, allowed
         reason.cache_clear()
         page_names = lists.names(NO_PAGE) | set(wanted["block"]) if wanted["page"] else set()
-        text = servers(lists.names(), wanted["allow"], wanted["block"], page_names)
-        size = text.count("\n")
-        write_file(names, text, 0o640)
+        blocked = lists.names() | set(wanted["block"]) - set(wanted["own"])
+        for port, file, allow in filters:
+            text = servers(blocked, allow, wanted["own"], page_names)
+            if port == FILTER_PORT:
+                size = text.count("\n")
+            write_file(file, text, 0o640)
+        # What would block each allowed name without its exception.
+        allowed = {name: reason(name) for _, _, allow in filters for name in allow}
 
     commands = []
     if wanted["page"]:
@@ -328,7 +340,7 @@ def serve(settings: str, state: str, run: str) -> int:
         threading.Thread(target=_answer_for_page, args=(s,), daemon=True).start()
     if wanted["networks"]:
         write_names()
-        commands.append(_command(wanted["networks"], FILTER_PORT, f"--servers-file={names}"))
+        commands += [_command(wanted["networks"], port, f"--servers-file={file}") for port, file, _ in filters]
     if wanted["watch"]:
         commands.append(_command(wanted["watch"], WATCH_PORT))
     running = [subprocess.Popen(command, stderr=subprocess.PIPE, text=True, errors="replace") for command in commands]
@@ -345,14 +357,15 @@ def serve(settings: str, state: str, run: str) -> int:
             try:
                 if lists.update():
                     write_names()
-                    running[0].send_signal(signal.SIGHUP)  # reads the names again, without a gap
+                    for dnsmasq in running[:len(filters)]:
+                        dnsmasq.send_signal(signal.SIGHUP)  # reads the names again, without a gap
             except Exception:
                 log.exception("updating the lists failed")
             time.sleep(60)
 
     def show() -> None:
         while True:
-            write_file(status, json.dumps({**counter.show(), "lists": lists.show(), "size": size}), 0o640)
+            write_file(status, json.dumps({**counter.show(), "lists": lists.show(), "size": size, "allowed": allowed}), 0o640)
             time.sleep(SHOW_SECONDS)
 
     def read(dnsmasq, use) -> None:
@@ -368,7 +381,7 @@ def serve(settings: str, state: str, run: str) -> int:
 
     readers = []
     for number, dnsmasq in enumerate(running):
-        use = [counter.line] if wanted["networks"] and number == 0 else []
+        use = [counter.line] if number < len(filters) else []
         if wanted["watch"]:
             use.append(Names(wanted["watch_addresses"]).line)
         readers.append(threading.Thread(target=read, args=(dnsmasq, use)))

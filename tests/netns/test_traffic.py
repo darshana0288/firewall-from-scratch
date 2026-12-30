@@ -65,6 +65,19 @@ class TrafficTest(NetLab):
         self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
         self.assertOpen("lan", "10.1.0.1", 443, source=LAN)
 
+    def test_a_device_by_its_hardware_address(self):
+        mac = run(*inside("lan", "cat", "/sys/class/net/eth0/address")).stdout.strip()
+        rule = {"name": "web", "src_zone": "LAN", "dst_zone": "DMZ", "action": "allow"}
+        self.load(lab(rules=[{**rule, "source": [mac, "10.1.0.77"]}]))  # either one
+        self.assertOpen("lan", DMZ, 80, source=LAN)
+        self.load(lab(rules=[{**rule, "source": ["02:00:00:00:00:77", "10.1.0.77"]}]))
+        self.assertBlocked("lan", DMZ, 80, source=LAN)
+        self.load()
+        connection = self.hold("lan", DMZ, 80, LAN)
+        self.load(lab(isolated_devices=[{"name": "pc", "address": mac}]))
+        self.assertEqual(connection(), "blocked")
+        self.assertBlocked("lan", "10.1.0.1", 443, source=LAN)
+
     def test_a_blocked_country_reaches_nothing_and_is_not_reached(self):
         there = ((3325256714, 3325256714),)  # the host on the WAN side
         for way, comes_in, goes_out in (({}, False, False), ({"outgoing": False}, False, True), ({"incoming": False}, True, False)):

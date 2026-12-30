@@ -106,7 +106,12 @@ class CompilerTest(unittest.TestCase):
         filtered = lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}}, dns_filter={"networks": ["lan0"], "skip": ["10.1.0.7"]})
         both = {**filtered, "activity": {"networks": ["lan0"]}}
         self.assertLess(chain(text(both), "prerouting").index(":5300"), chain(text(both), "prerouting").index(":5301"))
-        for data in [LAB, many, filtered, both, {**both, "dns_filter": None}, {"version": 1, "interfaces": {}}]:
+        own = {**both, "dns_filter": {**filtered["dns_filter"], "skip": ["10.1.0.7", "00:15:5d:01:02:04"], "allow_for": [{"site": "x.com", "devices": ["10.1.0.8"]}, {"site": "y.com", "devices": ["00:15:5d:01:02:03"]}]},
+               "isolated": ["00:15:5d:01:02:05"], "block_page": {}, "rules": [{"name": "r", "src_zone": "LAN", "dst_zone": "WAN", "action": "deny", "source": ["10.1.0.9", "00:15:5d:01:02:06"]}]}
+        rules = chain(text(own), "prerouting")
+        self.assertLess(rules.index("ip saddr { 10.1.0.8 } ether saddr { 00:15:5d:01:02:03 }"), rules.index(":5300"))
+        self.assertIn("th dport { 5300, 5310, 5311, 5312 }", text(own))
+        for data in [LAB, many, filtered, both, own, {**both, "dns_filter": None}, {"version": 1, "interfaces": {}}]:
             # A new network namespace keeps this away from the machine's rules.
             done = subprocess.run(["unshare", "-n", "nft", "-f", "-"], input=text(data), text=True, capture_output=True)
             self.assertEqual(done.returncode, 0, done.stderr)

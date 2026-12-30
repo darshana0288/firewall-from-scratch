@@ -39,7 +39,7 @@ class AppsTest(unittest.TestCase):
     def test_an_app_is_blocked_by_the_names_of_its_servers(self):
         chosen = {"networks": ["lan0"], "apps": ["YouTube"], "allow": ["youtu.be"], "block": ["tiktok.com"]}
         wanted = json.loads(filter.render(parse(lab(**PORTS, dns_filter=chosen)))[filter.FILTER_FILE])
-        self.assertEqual(set(wanted["block"]), set(APPS["YouTube"].split()) - {"youtu.be"} | {"tiktok.com"})
+        self.assertEqual(set(wanted["block"]), set(APPS["YouTube"].split()) | {"tiktok.com"})
         with self.assertRaisesRegex(ConfigError, "apps"):
             parse(lab(**PORTS, dns_filter={**chosen, "apps": ["Nothing"]}))
         page = (Path(filter.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
