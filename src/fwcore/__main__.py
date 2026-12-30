@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel, monitor, page
+from . import __version__, filter, helper, kernel, monitor, page, securedns
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -44,6 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
     add("web", "run the web interface").add_argument("--port", type=int, default=443)
     add("filter", "run the DNS filter")
+    add("secure-dns", "send DNS lookups to the internet encrypted")
     add("page", "show the page for blocked sites")
     add("monitor", "run the measurements for the dashboard")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
@@ -106,6 +107,8 @@ def run(args) -> None:
         web.make_server(args.web_state, args.port, args.socket).serve_forever()
     elif args.command == "filter":
         sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
+    elif args.command == "secure-dns":
+        securedns.serve("/etc/fwcore/secure-dns.json")
     elif args.command == "page":
         page.serve("/etc/fwcore/page.json")
     elif args.command == "monitor":

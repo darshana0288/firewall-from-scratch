@@ -70,10 +70,10 @@ def addresses_in(packet: bytes) -> list[str]:
     return found
 
 
-def ask(question: bytes, server=("127.0.0.1", 53)) -> bytes | None:
+def ask(question: bytes, server=("127.0.0.1", 53), seconds=1.5) -> bytes | None:
     """The answer of the DNS server of the firewall, because it knows the servers that the admin chose."""
     with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(1.5)
+        s.settimeout(seconds)
         s.connect(server)
         for _ in range(2):
             s.send(question)

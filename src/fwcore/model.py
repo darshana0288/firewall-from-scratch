@@ -30,6 +30,9 @@ PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobod
 EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
 MOST_EXCEPTIONS = 10  # different sets of allowed sites; each one is a filter with all the names in memory
 WATCH_PORT = 5301  # the same without block lists, for networks whose activity is recorded
+SECURE_DNS_PORT = 5304  # where dnsmasq asks when lookups go to the internet encrypted
+# The providers for that: the name in their certificate, and their addresses.
+SECURE_DNS = {"cloudflare": ("cloudflare-dns.com", "1.1.1.1", "1.0.0.1"), "quad9": ("dns.quad9.net", "9.9.9.9", "149.112.112.112"), "google": ("dns.google", "8.8.8.8", "8.8.4.4")}
 LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
@@ -299,6 +302,7 @@ class Config:
     vpn: Vpn | None  # None also when it is switched off
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
+    secure_dns: str | None  # the provider, instead of dns_servers
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
     dns_filter: DnsFilter | None  # None also when no network uses it
     activity: Activity | None
@@ -909,6 +913,7 @@ SECTIONS = {
     "network_services": {},
     "reservations": [],
     "dns_servers": [],
+    "secure_dns": None,
     "dns_filter": None,
     "activity": None,
     "routes": [],
@@ -1089,6 +1094,7 @@ def parse(data) -> Config:
         vpn=vpn,
         network_services=network_services,
         reservations=reservations,
+        secure_dns=None if top["secure_dns"] is None else _choice(top["secure_dns"], "encrypted DNS", SECURE_DNS),
         dns_servers=_dns_servers(top["dns_servers"], ports),
         dns_filter=_dns_filter(top["dns_filter"], network_services, addresses),
         activity=_activity(top["activity"], network_services),

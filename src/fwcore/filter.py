@@ -350,7 +350,7 @@ def _command(networks, port: int, *more: str) -> list[str]:
             "--log-queries=extra", "--log-facility=-"]
 
 
-def _tell_systemd(message: str) -> None:
+def tell_systemd(message: str) -> None:
     address = os.environ.get("NOTIFY_SOCKET")
     if address:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
@@ -461,7 +461,7 @@ def serve(settings: str, state: str, run: str) -> int:
         for work in (update, show) if wanted["networks"] else ():
             threading.Thread(target=work, daemon=True).start()
         threading.Thread(target=save, daemon=True).start()
-        _tell_systemd("READY=1")
+        tell_systemd("READY=1")
     for reader in readers:
         reader.join()
     return max(abs(dnsmasq.wait()) for dnsmasq in running)

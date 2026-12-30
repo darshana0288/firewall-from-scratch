@@ -1,5 +1,5 @@
 """DHCP and DNS for the inside networks, as a configuration file for dnsmasq."""
-from .model import Config
+from .model import SECURE_DNS_PORT, Config
 
 DNS_FILE = "dnsmasq.conf"
 LEASES = "/var/lib/fwcore-dns/leases"
@@ -25,7 +25,9 @@ def render(config: Config) -> dict[str, str]:
         "local=/lan/",
         "cache-size=2000",
     ]
-    if config.dns_servers:
+    if config.secure_dns:
+        lines += ["no-resolv", f"server=127.0.0.1#{SECURE_DNS_PORT}"]
+    elif config.dns_servers:
         lines += ["no-resolv", *(f"server={server}" for server in config.dns_servers)]
     else:
         lines.append("resolv-file=/run/systemd/resolve/resolv.conf")  # what the internet side gave to Ubuntu

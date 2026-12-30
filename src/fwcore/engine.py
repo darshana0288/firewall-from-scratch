@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, monitor, page, services
+from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
@@ -35,7 +35,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -45,7 +45,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns"}
 
 
 @dataclass(frozen=True)
@@ -444,7 +444,10 @@ class Engine:
             try:
                 before, after = self._kernel.setting_files(), _settings(config)
                 self._kernel.save_settings(after)
-                self._kernel.use_settings(_changed(before, after), addresses.fixed(config))
+                changed = _changed(before, after)
+                self._kernel.use_settings(changed, addresses.fixed(config))
+                if securedns.SECURE_DNS_FILE in changed and securedns.SECURE_DNS_FILE in after and not self._kernel.secure_dns_works():
+                    raise real_kernel.KernelError("the encrypted DNS server did not answer; the internet provider or a router in front may block it (TCP port 853)")
             except real_kernel.KernelError as error:
                 log.warning("the new network settings did not work: %s", error)
                 self._roll_back(f"the new network settings did not work: {error}")

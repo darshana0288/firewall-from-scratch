@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null,
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -546,6 +546,7 @@ const LISTS = {
 };
 const SAFE = { search: ["Safe search", "Google, Bing, DuckDuckGo and Brave Search leave out adult results. Other search engines are not covered"],
   youtube: ["YouTube Restricted Mode", "Hides videos that are not for children, and all comments"] };
+const SECURE_DNS = { cloudflare: "Cloudflare", quad9: "Quad9, also blocks known dangerous sites", google: "Google" };
 const BLOCKABLE = ["YouTube", "Netflix", "Disney+", "Prime Video", "Twitch", "Spotify", "Facebook", "Instagram", "WhatsApp", "TikTok", "Snapchat", "X", "Reddit", "Discord", "Telegram", "Steam", "Xbox", "PlayStation", "ChatGPT"];
 const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], allow_for: [], safe: [], ...config.dns_filter });
 const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
@@ -872,7 +873,9 @@ const PAGES = {
       part("Devices with an address from the firewall", null, null, leaseTable()),
       part("Devices that always get the same address", "Use this for printers, servers and devices you make rules for. A device takes its new address when it reconnects.", button("Add device", () => edit("reservations"), "main"),
         table("reservations", [["Name", (r) => r.name], ["Hardware address", (r) => r.mac], ["Address", (r) => r.address]], "None yet.")),
-      part("Where the firewall looks up names", null, null,
+      part("Where the firewall looks up names", "With encryption, your internet provider can't read or change the lookups. It still sees which servers your devices connect to, and the company you choose here sees the lookups instead. When you apply, the firewall tests it and goes back if it gets no answer.", null,
+        field("Encrypted DNS", h("select", { ariaLabel: "Encrypted DNS", onchange: (e) => { draft.secure_dns = e.target.value || null; save(); } }, Object.entries({ "": "Off", ...SECURE_DNS }).map(([value, text]) => h("option", { value, selected: value === (draft.secure_dns || "") }, text)))),
+        !draft.secure_dns &&
         field("DNS servers", input("dns_servers", { value: draft.dns_servers.join(", "), onchange: (e) => { draft.dns_servers = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); save(); } }),
           "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives")),
     ];
@@ -1034,11 +1037,11 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", limits: "Speed limit", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
+  dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
 };
 const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Blocked apps", safe: "Safe search", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
-const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : item;
+const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : SECURE_DNS[item] || item;
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
 function labelOf(section, key) {
@@ -1170,7 +1173,7 @@ async function waiting(result, config, move = null) {
 
 // The firewall decides this by itself; here it is only for the text.
 function harmless() {
-  const [now, before] = [clone(draft), active()].map((config) => { for (const key of ["dns_filter", "activity", "blocked", "block_page"]) delete config[key]; return config; });
+  const [now, before] = [clone(draft), active()].map((config) => { for (const key of ["dns_filter", "activity", "blocked", "block_page", "secure_dns"]) delete config[key]; return config; });
   return Boolean(live.confirmed) && same(now, before);
 }
 

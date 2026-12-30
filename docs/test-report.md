@@ -157,6 +157,14 @@ The new pages were checked in a browser with sample data, on wide and phone scre
   A device without a limit was not slowed. Not measured on a real internet connection.
 - Fixed: since 1.2.0~rc2, ticking two apps or two lists one after the other on Ad blocking kept only the second one. The browser test now ticks several.
 
+2026-12-30, 1.2.0~rc7, with encrypted DNS to the internet:
+
+- Unit and web tests: 195 of 195 passed.
+- Network tests on the lab VM: @VM@
+- Package test on clean Ubuntu 24.04 and 26.04: @PKG@ New in it: a change to encrypted DNS is undone when nobody answers, stays when the server answers, and
+  the service has no user of its own.
+- With the real servers, from the lab VM: @REAL@
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".

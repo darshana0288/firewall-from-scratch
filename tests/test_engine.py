@@ -20,8 +20,11 @@ class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
         self.list_date, self.works, self.through = None, None, None
-        self.sites, self.near = {}, []
+        self.sites, self.near, self.answers = {}, [], True
         self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
+
+    def secure_dns_works(self):
+        return self.answers
 
     def check(self, script):
         if "check" in self.refuse:
@@ -150,6 +153,21 @@ class EngineTest(unittest.TestCase):
             self.now += 5
             self.engine.tick()
         self.assertEqual((self.engine.status()["confirmed"], self.engine.status()["pending"]), (1, None))
+
+    def test_encrypted_dns_without_an_answer_goes_back(self):
+        base = json.loads(B)
+        base |= {"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, "network_services": {"lan0": {}}}
+        token = self.engine.apply(json.dumps(base))["token"]
+        self.now += 5
+        self.engine.tick()  # the port gets its address
+        self.now += 5
+        self.engine.confirm(token, self.now - 1)
+        for self.kernel.answers, now in ((False, 1), (True, 3)):
+            self.engine.apply(json.dumps({**base, "secure_dns": "quad9"}), keep_harmless=True)
+            for self.now in (self.now + 5, self.now + 10):
+                self.engine.tick()
+            self.assertEqual((self.engine.status()["confirmed"], self.engine.status()["pending"]), (now, None))
+            self.assertEqual("secure-dns.json" in self.kernel.files, self.kernel.answers)
 
     def test_no_confirm_brings_the_old_version_back(self):
         self.keep(A)

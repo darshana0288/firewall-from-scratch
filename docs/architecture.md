@@ -22,6 +22,7 @@ flowchart LR
 | DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
 | DNS filter | `filter.py`, `apps.py`, `safesearch.py` | Blocks names, knows which names belong to which app, and leads search engines to their strict servers. |
 | Countries | `countries.py` | Reads the list of countries and their addresses. |
+| Encrypted DNS | `securedns.py` | Sends the lookups to the internet over TLS. |
 | Measurements | `monitor.py` | Counts, pings, and keeps the figures, activity and alerts. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
 | Helper | `helper.py` | Offers the engine to the web app over a Unix socket. |
@@ -145,6 +146,12 @@ The lists come from the HaGeZi project. A failed download keeps the previous lis
 For safe search, dnsmasq asks a small DNS server in the same service (127.0.0.1, port 5303) about these names. It answers with the address of the strict server,
 such as `forcesafesearch.google.com`, and with a failure if it can't find that one, never with the normal address.
 Port 853 and the well-known public DNS servers on port 443 are refused for these networks.
+
+## Encrypted DNS to the internet
+
+dnsmasq cannot encrypt its lookups. With this on, its only server is `fwcore-secure-dns.service` on 127.0.0.1, port 5304, which keeps one TLS connection to port 853 of the
+chosen company, checks the certificate, and sends all lookups through it. It has two addresses for each company and takes the other one when the first does not answer. It has no rights and
+no fixed user. The engine asks it for a name after a change that turns it on, and undoes the change without an answer. It gives "server failure" when nothing works, never an unencrypted lookup.
 
 ## Measurements and activity
 

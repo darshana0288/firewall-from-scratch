@@ -59,6 +59,15 @@ answers() {  # what the device gets for a name: the page, or not the page. A tes
     done
     cat answer.log; return 1
 }
+undone() {
+    local before; before=$(fwctl status | grep '"confirmed"')
+    fwctl apply "$1" > applied.log 2>&1 || { cat applied.log; return 1; }
+    for _ in $(seq 50); do
+        sleep 1
+        fwctl status > status.log; grep -q '"pending": null' status.log && break
+    done
+    grep -qF "$before" status.log && [ ! -e /etc/fwcore/secure-dns.json ] && ! systemctl is-active fwcore-secure-dns || { cat status.log; return 1; }
+}
 strict() {
     ip netns exec pc python3 -c 'import socket; print(socket.gethostbyname("www.bing.com"), socket.gethostbyname("maps.bing.com"))' > answer.log 2>&1
     grep -q "^151.101.1.2 151.101.1.1$" answer.log || { cat answer.log; return 1; }
@@ -137,7 +146,27 @@ EOF
     check "it holds back this site for this device" slowed
     check "safe search leads to the strict server" strict
     nft list table inet fwcore > set.log; check "the speed limit is there" grep -q 'limit rate over 312500 bytes/second' set.log
-    kill "$(cat /run/far.pid)"; ip netns delete far
+    # The same server, reached as an encrypted one. First nobody answers there.
+    ip -n far addr add 1.1.1.1/32 dev lo; ip route add 1.1.1.1 via 100.64.9.2; ip route add blackhole 1.0.0.1
+    sed 's/"version": 1,/"version": 1, "secure_dns": "cloudflare",/' friction.json > secure.json
+    check "encrypted DNS without an answer is undone" undone secure.json
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 9 -subj /CN=far -addext subjectAltName=DNS:cloudflare-dns.com -keyout far.key -out /usr/local/share/ca-certificates/far.crt 2> /dev/null
+    update-ca-certificates > /dev/null 2>&1
+    ip netns exec far python3 -c '
+import socket, ssl, threading
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain("/usr/local/share/ca-certificates/far.crt", "far.key")
+def copy(a, b):
+    while data := a.recv(9999): b.sendall(data)
+    b.close()
+def serve(c):
+    s = context.wrap_socket(c, server_side=True); d = socket.create_connection(("127.0.0.1", 53))
+    threading.Thread(target=copy, args=(d, s), daemon=True).start(); copy(s, d)
+listen = socket.create_server(("1.1.1.1", 853))
+while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=True).start()' 2> tls.log &
+    check "encrypted DNS with an answer stays" keep secure.json
+    check "its service runs without a user of its own" sh -c 'systemctl is-active fwcore-secure-dns && [ "$(ps -o user= -p "$(systemctl show -P MainPID fwcore-secure-dns)")" != root ]'
+    check "devices get their answers that way" strict
+    kill $!; kill "$(cat /run/far.pid)"; ip netns delete far; ip route del blackhole 1.0.0.1; rm /usr/local/share/ca-certificates/far.crt; update-ca-certificates > /dev/null 2>&1
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP, DNS and its filter run" running

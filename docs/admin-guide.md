@@ -142,6 +142,14 @@ services are refused, so that the browser goes back to the normal way. A device 
 YouTube, Facebook and Instagram send ads from the same servers as their videos and posts. No firewall can block those by name. For a Windows PC,
 the page has a file that installs the free blocker uBlock Origin Lite in Chrome and Edge, and one that removes it. It does not work in the apps on phones and TVs.
 
+## Encrypted DNS
+
+Normally your internet provider can read which names your devices look up. On **DHCP and DNS**, under **Where the firewall looks up names**, choose Cloudflare,
+Quad9 or Google, and the firewall asks that company over an encrypted connection. It replaces the DNS servers that you typed. The provider still sees which servers your devices
+connect to, and often their names. It covers the networks with DNS from the firewall, and not the lookups of the firewall machine itself, for example for its updates.
+When you apply it, the firewall asks for a name as a test, and goes back if no answer comes, for example because TCP port 853 is blocked. If the encrypted way fails later,
+names are not looked up at all until it works again or you turn it off here: the firewall never goes back to the open way by itself.
+
 ## Activity of devices
 
 On **Activity**, an admin can turn on, for each network, a record of which sites each device uses, when, and how much data. It is off until you turn it on.
@@ -210,7 +218,7 @@ You cannot change your own role or delete yourself, so one admin always remains.
 | A site abroad does not open | Look in the **Log** for a blocked country, and take that country off the page **Countries**. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
-What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-monitor -u fwcore-boot`.
+What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-page -u fwcore-secure-dns -u fwcore-monitor -u fwcore-boot`.
 What is in use: `sudo fwctl show`, or `sudo fwctl show devices`, `dns_filter`, `dashboard` or `activity`.
 
 ## What it does not do
