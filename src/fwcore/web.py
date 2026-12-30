@@ -15,7 +15,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, speedtest
+from . import __version__, countries, speedtest
 from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
 from .diff import compare
@@ -341,6 +341,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Refused(400, "Bad request")
         self._json(200, {**self.server.reader.activity(hours, device), "devices_known": self._ask("devices")})
 
+    def countries(self, _):
+        self._json(200, countries.state())
+
     def dns_filter(self, _):
         self._json(200, self._ask("dns_filter"))
 
@@ -436,6 +439,7 @@ _ROUTES = {
     **{("GET", f"/api/dashboard/{name}"): (_Handler.dashboard, "Auditor") for name in RANGES},
     ("POST", "/api/speedtest"): (_Handler.speed_test, "Operator"),
     ("POST", "/api/activity"): (_Handler.activity, "Admin"),
+    ("GET", "/api/countries"): (_Handler.countries, "Auditor"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
     ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),

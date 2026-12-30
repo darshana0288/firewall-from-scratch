@@ -115,10 +115,11 @@ def rules_on(config: Config, now) -> tuple[str, ...]:
     return tuple(rule.name for rule in config.rules if rule.enabled and rule.schedule and is_on(rule.schedule, now))
 
 
-def compile_config(config: Config, now=None) -> str:
+def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) -> str:
     """Return a script for ``nft -f``. Only our own table is ever touched.
 
     Rules whose schedule is off at the local time now are left out. Without a time, all are in it.
+    countries holds the addresses of the blocked countries, which are not part of the configuration.
     """
     default_drop = [
         f'{_LOG_LIMIT} log prefix "{TABLE} deny *default: "',
@@ -133,6 +134,11 @@ def compile_config(config: Config, now=None) -> str:
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
     inbound = ['iifname "lo" accept', block_ipv6, *from_isolated, *stateful]
+
+    wan = config.zone_interfaces("WAN")
+    incoming = config.countries and config.countries.incoming and wan
+    if incoming:
+        inbound += _emit([f"iifname {_names(wan)} ip saddr @countries"], "drop", "country", "deny *country")
 
     # Before the guest rules, because guests may use these two as well.
     for name, service in sorted(config.network_services.items()):
@@ -155,6 +161,10 @@ def compile_config(config: Config, now=None) -> str:
     # Also before established traffic. fwcore-helper puts a device in and out of the set.
     friction = [f'ip {way} @friction counter drop comment "friction"' for way in ("saddr", "daddr")] if config.friction else []
     forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *stateful]
+    if incoming:
+        forward += _emit([f"iifname {_names(wan)} ip saddr @countries"], "drop", "country", "deny *country")
+    if config.countries and config.countries.outgoing and wan:
+        forward += _emit([f"oifname {_names(wan)} ip daddr @countries"], "drop", "country", "deny *country")
     if config.dns_filter:
         # Encrypted DNS goes around the filter. An answer makes devices fall back to normal DNS at once.
         refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
@@ -185,7 +195,6 @@ def compile_config(config: Config, now=None) -> str:
         forward += _forward_accept(config, item)
     forward += default_drop
 
-    wan = config.zone_interfaces("WAN")
     dnat, snat = [], []
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
@@ -220,6 +229,8 @@ def compile_config(config: Config, now=None) -> str:
     if config.isolated:
         isolated.append(f"\t\telements = {{ {_elements(config.isolated, _ip)} }}")
     isolated.append("\t}")
+    if config.countries:
+        isolated += ["\tset countries {", "\t\ttype ipv4_addr", "\t\tflags interval", *([f"\t\telements = {{ {_elements(countries, _ip)} }}"] if countries else []), "\t}"]
     if config.friction:
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t}"]
 

@@ -10,6 +10,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import countries
+from .countries import COUNTRIES_FILE
 from . import addresses
 from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
 from .compiler import TABLE
@@ -25,7 +27,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None}
+UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
@@ -73,6 +75,15 @@ def hold(addresses: set[str]) -> None:
     """Drop everything of these devices, and of no others in Friction Mode."""
     add = f"add element inet {TABLE} friction {{ {', '.join(sorted(addresses))} }}\n" if addresses else ""
     _nft("-f", "-", script=f"flush set inet {TABLE} friction\n{add}")
+
+
+def country_list() -> int | None:
+    """When the list of countries was updated."""
+    return countries.state()["updated"]
+
+
+def country_ranges(codes) -> tuple:
+    return countries.ranges(codes)
 
 
 def remove() -> None:

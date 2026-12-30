@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import countries
 from .model import Config
 from .store import write_file
 
@@ -422,9 +423,11 @@ def _listen_names(activity: Activity, run: Path) -> None:
                 activity.learn(*json.loads(s.recv(4096)))
 
 
-def serve(settings: str, folder: Path = FOLDER, run: Path = RUN) -> None:
+def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
     database, activity, pinger = Database(folder), Activity(), _Pinger()
     pinger.start()
+    if places:
+        threading.Thread(target=countries.keep_current, args=(places, folder / "countries"), daemon=True).start()
     threading.Thread(target=_listen_names, args=(activity, run), daemon=True).start()
     threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
     speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None

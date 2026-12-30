@@ -161,6 +161,15 @@ class DnsFilter:
 
 
 @dataclass(frozen=True)
+class Countries:
+    """Countries whose addresses are blocked."""
+
+    codes: tuple[str, ...]
+    incoming: bool  # connections that start there
+    outgoing: bool  # connections that go there
+
+
+@dataclass(frozen=True)
 class Friction:
     """A device whose connection keeps dropping."""
 
@@ -189,6 +198,7 @@ class Config:
     port_forwards: tuple[PortForward, ...]
     isolated: tuple[Range, ...]
     friction: tuple[Friction, ...]
+    countries: Countries | None
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -590,6 +600,21 @@ def _friction(items) -> tuple[Friction, ...]:
     return tuple(found)
 
 
+def _countries(item) -> Countries | None:
+    if item is None:
+        return None
+    where = "countries"
+    item = _fields(item, where, ("codes",), {"incoming": True, "outgoing": True})
+    codes = _list(item["codes"], where)
+    for code in codes:
+        if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code):
+            raise ConfigError(f"{where}: {code!r} is not a country code, such as NL")
+    incoming, outgoing = (_bool(item[key], f"{where}: {key}") for key in ("incoming", "outgoing"))
+    if codes and not incoming and not outgoing:
+        raise ConfigError(f"{where}: choose at least one direction")
+    return Countries(tuple(sorted(set(codes))), incoming, outgoing) if codes else None
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -627,6 +652,7 @@ SECTIONS = {
     "isolated": [],
     "isolated_devices": [],
     "friction": [],
+    "countries": None,
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -788,6 +814,7 @@ def parse(data) -> Config:
         port_forwards=tuple(forwards),
         isolated=merge(isolated),
         friction=_friction(top["friction"]),
+        countries=_countries(top["countries"]),
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),

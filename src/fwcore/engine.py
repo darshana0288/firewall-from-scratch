@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, diff, filter, monitor, services
+from . import addresses, countries, diff, filter, monitor, services
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on
 from .model import Config, loads
@@ -35,7 +35,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config)}
+    return {**addresses.render(config), **services.render(config), **filter.render(config), **monitor.render(config), **countries.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -55,6 +55,7 @@ class Engine:
     def __init__(self, store: Store, kernel=real_kernel, clock=time.monotonic, audit=None, wall=time.time):
         self._wall = wall
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
+        self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: set[str] | None = None  # the addresses that nftables drops for it
         self._audit = audit
@@ -135,6 +136,16 @@ class Engine:
                     self._note("schedule", {"user": "firewall", "source": "local"}, ", ".join(words))
             return 60 - self._wall() % 60
 
+    def follow_countries(self) -> float | None:
+        """Use a new list of countries when there is one. Return the seconds until the next look."""
+        with self._mutex, self._store.lock():
+            if not self._in_use() or not self._timed[1].countries:
+                return None
+            if self._places[1] != self._kernel.country_list():
+                self._load(self._timed[0], self._timed[1])
+                log.info("the list of countries is loaded: %d address ranges", len(self._places[2]))
+            return 10
+
     def follow_friction(self) -> float | None:
         """Friction Mode: cut its devices off and let them back at irregular times. Return the seconds until the next step."""
         with self._mutex, self._store.lock():
@@ -163,7 +174,7 @@ class Engine:
             raise ApplyError(f"the time limit must be {MIN_SECONDS} to {MAX_SECONDS} seconds")
         config = loads(text)
         now = self._local()
-        script = compile_config(config, now)
+        script = self._script(config, now)
         with self._mutex, self._store.lock():
             state = self._store.state()
             if state.pending is not None:
@@ -232,9 +243,9 @@ class Engine:
         return self.apply(self._store.read(version), seconds, end_connections=True, who=who)
 
     def status(self) -> dict:
-        left = self.tick()
+        self.tick()
         with self._mutex:
-            state = self._store.state()
+            state, left = self._store.state(), self._pending and max(0, self._pending.deadline - self._clock())
             return {
                 "confirmed": state.confirmed,
                 "previous": state.previous,
@@ -396,9 +407,16 @@ class Engine:
         time.tzset()  # the admin may have changed the time zone of the machine
         return time.localtime(self._wall())
 
+    def _script(self, config: Config, now) -> str:
+        if config.countries:
+            wanted = config.countries.codes, self._kernel.country_list()
+            if self._places[:2] != wanted:
+                self._places = (*wanted, self._kernel.country_ranges(wanted[0]))
+        return compile_config(config, now, self._places[2] if config.countries else ())
+
     def _load(self, version: int, config: Config) -> None:
         now = self._local()
-        self._kernel.load(compile_config(config, now))
+        self._kernel.load(self._script(config, now))
         self._timed, self._held = (version, config, rules_on(config, now)), None
 
     def _activate(self, version: int) -> None:

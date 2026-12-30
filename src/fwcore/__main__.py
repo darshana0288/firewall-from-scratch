@@ -106,7 +106,7 @@ def run(args) -> None:
     elif args.command == "filter":
         sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
     elif args.command == "monitor":
-        monitor.serve("/etc/fwcore/activity.json")
+        monitor.serve("/etc/fwcore/activity.json", "/etc/fwcore/countries.json")
     elif args.command in ("setup-code", "unlock"):
         from .auth import Auth
 
