@@ -1,0 +1,29 @@
+[Unit]
+Description=Firewall: DNS filter against ads and trackers
+After=fwcore-dns.service network.target
+ConditionPathExists=/etc/fwcore/filter.json
+StartLimitIntervalSec=0
+
+[Service]
+# Ready once its dnsmasq runs, so a failed start is noticed.
+Type=notify
+ExecStart=/usr/sbin/fwctl filter
+User=fwcore-filter
+Restart=always
+RestartSec=2
+RuntimeDirectory=fwcore-filter
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+StateDirectory=fwcore-filter
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

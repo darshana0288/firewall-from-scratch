@@ -308,6 +308,9 @@ class _Handler(BaseHTTPRequestHandler):
     def leases(self, _):
         self._json(200, self._ask("leases"))
 
+    def dns_filter(self, _):
+        self._json(200, self._ask("dns_filter"))
+
     def vpn(self, _):
         self._json(200, self._ask("vpn"))
 
@@ -397,6 +400,7 @@ _ROUTES = {
     ("GET", "/api/overview"): (_Handler.overview, "Auditor"),
     ("GET", "/api/audit"): (_Handler.audit, "Auditor"),
     ("GET", "/api/leases"): (_Handler.leases, "Auditor"),
+    ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
     ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),
     ("GET", "/api/traffic/all"): (_Handler.all_traffic, "Auditor"),

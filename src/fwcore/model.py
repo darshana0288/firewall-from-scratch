@@ -17,6 +17,8 @@ MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
 MAX_LEASES = 1000  # dnsmasq does not hand out more
+FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
+LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
@@ -144,6 +146,17 @@ class Reservation:
 
 
 @dataclass(frozen=True)
+class DnsFilter:
+    """Names that do not exist for the devices of these networks."""
+
+    networks: tuple[str, ...]
+    lists: tuple[str, ...]
+    allow: tuple[str, ...]  # each with everything under it
+    block: tuple[str, ...]
+    skip: tuple[Range, ...]  # devices without the filter
+
+
+@dataclass(frozen=True)
 class Config:
     interfaces: dict[str, str]
     management_zones: tuple[str, ...]
@@ -160,6 +173,7 @@ class Config:
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
+    dns_filter: DnsFilter | None  # None also when no network uses it
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
@@ -483,6 +497,34 @@ def _dns_servers(items, ports: dict[str, InterfaceAddress]) -> tuple[ipaddress.I
     return tuple(found)
 
 
+def _domains(items, where: str) -> tuple[str, ...]:
+    found = []
+    for item in _list(items, where):
+        name = item.strip().rstrip(".").lower().removeprefix("*.") if isinstance(item, str) else ""
+        if not _HOST_NAME.fullmatch(name) or "." not in name or name.replace(".", "").isdigit():
+            raise ConfigError(f"{where}: {item!r} is not the name of a site, such as news.google.com")
+        if name not in found:
+            found.append(name)
+    return tuple(found)
+
+
+def _dns_filter(item, services: dict[str, NetworkService]) -> DnsFilter | None:
+    if item is None:
+        return None
+    where = "ad blocking"
+    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "skip": []})
+    networks, lists = _list(item["networks"], where), _list(item["lists"], where)
+    for name in networks:
+        if not isinstance(name, str) or name not in services:
+            raise ConfigError(f"{where}: {name!r} does not use DNS from this firewall; turn that on first, on the page DHCP and DNS")
+    lists = tuple(_choice(name, f"{where}: lists", LISTS) for name in lists)
+    allow, block = _domains(item["allow"], f"{where}: always allowed"), _domains(item["block"], f"{where}: always blocked")
+    if set(allow) & set(block):
+        raise ConfigError(f"{where}: {min(set(allow) & set(block))} is both always allowed and always blocked")
+    skip = merge(_address(device, f"{where}: devices without it") for device in _list(item["skip"], f"{where}: devices without it"))
+    return DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, skip) if networks else None
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -527,6 +569,7 @@ SECTIONS = {
     "network_services": {},
     "reservations": [],
     "dns_servers": [],
+    "dns_filter": None,
     "routes": [],
 }
 
@@ -684,6 +727,7 @@ def parse(data) -> Config:
         network_services=network_services,
         reservations=_reservations(top["reservations"], network_services),
         dns_servers=_dns_servers(top["dns_servers"], ports),
+        dns_filter=_dns_filter(top["dns_filter"], network_services),
     )
 
 

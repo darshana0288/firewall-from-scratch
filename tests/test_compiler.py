@@ -63,6 +63,19 @@ class CompilerTest(unittest.TestCase):
         self.assertIn('iifname { "vpn0" } oifname { "wan0" } masquerade', chain(out, "postrouting"))
         self.assertNotIn("vpn", text(lab(vpn={**vpn, "enabled": False}, rules=[rule(src_zone="VPN", dst_zone="LAN")])))
 
+    def test_dns_filter_catches_every_lookup(self):
+        def with_(**more):
+            return text(lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}},
+                            guest_networks=[{"name": "visitors", "zone": "LAN", "address": "10.1.0.128/25"}], dns_filter={"networks": ["lan0"], **more}))
+
+        out = with_()
+        self.assertIn('iifname { "lan0" } meta l4proto { tcp, udp } th dport 53 counter redirect to :5300', chain(out, "prerouting"))
+        self.assertIn('iifname { "lan0" } ct status dnat meta l4proto { tcp, udp } th dport 5300 counter accept', chain(out, "input"))
+        self.assertIn("th dport 853 counter reject", chain(out, "forward"))
+        self.assertLess(chain(out, "forward").index("encrypted dns"), chain(out, "forward").index("guest visitors"))
+        self.assertEqual(with_(skip=["10.1.0.7"]).count("ip saddr != { 10.1.0.7 }"), 4)
+        self.assertNotIn("5300", with_(networks=[]))
+
     def test_guest_rules_come_before_all_others(self):
         out = text(lab(guest_networks=[{"name": "visitors", "zone": "LAN", "address": "10.1.0.128/25"}]))
         for name, first in (("input", 'comment "management"'), ("forward", "rule block-pc-web")):
@@ -90,7 +103,8 @@ class CompilerTest(unittest.TestCase):
         many["services"].append({"name": "mix", "protocol": "udp", "ports": [53, "50-60", "1000-2000"]})
         many["rules"].append(rule(name="N" * 32, source=["g"], services=["mix", "web", "ping"], action="reject", log=True))
         many["outbound_nat"].append({"name": "d", "src_zone": "DMZ", "snat_to": "198.51.100.1"})
-        for data in [LAB, many, {"version": 1, "interfaces": {}}]:
+        filtered = lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}}, dns_filter={"networks": ["lan0"], "skip": ["10.1.0.7"]})
+        for data in [LAB, many, filtered, {"version": 1, "interfaces": {}}]:
             # A new network namespace keeps this away from the machine's rules.
             done = subprocess.run(["unshare", "-n", "nft", "-f", "-"], input=text(data), text=True, capture_output=True)
             self.assertEqual(done.returncode, 0, done.stderr)

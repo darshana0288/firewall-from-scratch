@@ -10,6 +10,8 @@ RestartSec=1
 RuntimeDirectory=fwcore
 StateDirectory=fwcore
 StateDirectoryMode=0700
+# To read what the DNS filter counted.
+SupplementaryGroups=fwcore-filter
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET

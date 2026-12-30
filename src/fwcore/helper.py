@@ -32,6 +32,7 @@ _ARGUMENTS = {
     "traffic": ("limit", "older"),
     "leases": (),
     "vpn": (),
+    "dns_filter": (),
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }

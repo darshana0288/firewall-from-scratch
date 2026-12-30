@@ -100,6 +100,25 @@ class ModelTest(unittest.TestCase):
         self.rejects(with_(dns_servers=["10.1.0.1"]), "this firewall")
         self.rejects(with_(dns_servers=["::1"]), "IPv6")
 
+    def test_dns_filter(self):
+        def with_(services=("lan0",), **more):
+            return lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={name: {} for name in services},
+                       dns_filter={"networks": ["lan0"], **more})
+
+        config = parse(with_(allow=["*.Shop.example.com.", "shop.example.com"], skip=["10.1.0.5", "10.1.0.6"]))
+        self.assertEqual((config.dns_filter.lists, config.dns_filter.allow, config.dns_filter.skip), (("ads",), ("shop.example.com",), ((167837701, 167837702),)))
+        self.assertNotIn("except-interface=lo", render_services(config)[DNS_FILE])  # the filter asks there
+        self.assertIsNone(parse(with_(networks=[])).dns_filter)
+        self.rejects(with_(services=()), "turn that on first")
+        self.rejects(with_(networks=["wan0"]), "turn that on first")
+        self.rejects(with_(networks=[["lan0"]]), "turn that on first")
+        self.rejects(with_(lists=["everything"]), "is not one of")
+        self.rejects(with_(skip=["tv"]), "not an IPv4 address")
+        for bad in ("com", "a b.com", "x.com/", "x.com\nserver=/y.com/", "1.2.3.4", "", None, "-x.com"):
+            with self.subTest(bad=bad):
+                self.rejects(with_(allow=[bad]), "not the name of a site")
+        self.rejects(with_(allow=["a.com"], block=["A.com"]), "both always allowed")
+
     def test_vlans(self):
         def with_(*vlans, **more):
             return lab(**{"interface_addresses": {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, "vlans": list(vlans), **more})

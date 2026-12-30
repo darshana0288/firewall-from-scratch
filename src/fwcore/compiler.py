@@ -1,10 +1,13 @@
 """Compile a Config into one nftables script that replaces our table atomically."""
 import ipaddress
 
-from .model import MAX_IP, Config, Guest, PortForward, Range, Rule, Service
+from .model import FILTER_PORT, MAX_IP, Config, Guest, PortForward, Range, Rule, Service
 
 TABLE = "fwcore"
 _LOG_LIMIT = "limit rate 10/second burst 20 packets"
+# Public DNS servers that also answer over HTTPS. A device could use them to go around the DNS filter.
+_PUBLIC_DNS = ("1.0.0.1-1.0.0.3", "1.1.1.1-1.1.1.3", "8.8.4.4", "8.8.8.8", "9.9.9.9-9.9.9.12", "94.140.14.14-94.140.14.15",
+               "94.140.15.15-94.140.15.16", "149.112.112.9-149.112.112.12", "149.112.112.112", "208.67.220.220", "208.67.222.222")
 _VERDICTS = {
     "allow": "accept",
     "deny": "drop",
@@ -96,6 +99,12 @@ def _guest(config: Config, guest: Guest) -> tuple[list[str], list[str]]:
     return _emit([source], "drop", comment, None), through
 
 
+def _filtered(config: Config) -> str:
+    """What matches the devices whose DNS lookups go through the filter."""
+    skip = f"ip saddr != {{ {_elements(config.dns_filter.skip, _ip)} }} " if config.dns_filter.skip else ""
+    return f"iifname {_names(list(config.dns_filter.networks))} {skip}".strip()
+
+
 def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
     return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
 
@@ -123,11 +132,20 @@ def compile_config(config: Config) -> str:
         source = f'iifname "{name}" ip saddr {service.address.network} ip daddr {service.address.ip}'
         inbound.append(f'{source} meta l4proto {{ tcp, udp }} th dport 53 counter accept comment "dns {name}"')
 
+    if config.dns_filter:
+        # Only what the rule below sent there.
+        inbound.append(f'{_filtered(config)} ct status dnat meta l4proto {{ tcp, udp }} th dport {FILTER_PORT} counter accept comment "dns filter"')
+
     if config.vpn and config.zone_interfaces("WAN"):
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
 
     forward = [block_ipv6, *from_isolated, *to_isolated, *stateful]
+    if config.dns_filter:
+        # Encrypted DNS goes around the filter. An answer makes devices fall back to normal DNS at once.
+        refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
+        forward.append(f"{_filtered(config)} meta l4proto {{ tcp, udp }} th dport 853 {refuse}")
+        forward.append(f"{_filtered(config)} ip daddr {{ {', '.join(_PUBLIC_DNS)} }} meta l4proto {{ tcp, udp }} th dport 443 {refuse}")
     # Before the admin's rules, so no other rule can widen what a guest reaches.
     for guest in config.guests:
         to_firewall, through = _guest(config, guest)
@@ -153,6 +171,9 @@ def compile_config(config: Config) -> str:
 
     wan = config.zone_interfaces("WAN")
     dnat, snat = [], []
+    if config.dns_filter:
+        # Whichever DNS server a device asks, this one answers.
+        dnat.append(f'{_filtered(config)} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
     if wan:
         for item in config.port_forwards:
             if config.zone_interfaces(item.to_zone):

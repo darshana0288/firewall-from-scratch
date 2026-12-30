@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, helper, kernel
+from . import __version__, filter, helper, kernel
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -42,6 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     add("boot", "used at startup: load the confirmed version")
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
     add("web", "run the web interface").add_argument("--port", type=int, default=443)
+    add("filter", "run the DNS filter")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
     add("unlock", "clear a login lockout")
     return parser
@@ -95,6 +96,8 @@ def run(args) -> None:
         from . import web  # needs packages that recovery and boot must not depend on
 
         web.make_server(args.web_state, args.port, args.socket).serve_forever()
+    elif args.command == "filter":
+        sys.exit(filter.serve("/etc/fwcore/filter.json", "/var/lib/fwcore-filter", "/run/fwcore-filter"))
     elif args.command in ("setup-code", "unlock"):
         from .auth import Auth
 
@@ -119,7 +122,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command != "preview" and args.command != "web" and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

@@ -9,10 +9,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null,
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -170,7 +170,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn", "dns_filter"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -202,6 +202,7 @@ function moveVlan(from, to = null) {
     if (to && from !== to && settings[from] !== undefined) settings[to] = settings[from];
     if (from !== to) delete settings[from];
   }
+  if (from !== to && filterOff(from) && to) draft.dns_filter.networks.push(to);
 }
 
 function rename(kind, from, to) {
@@ -413,7 +414,10 @@ function editService(name) {
       range,
     ], "Save to draft", async (data) => {
       const before = clone(draft), text = (key) => data.get(key).trim();
-      if (!data.get("mode")) delete draft.network_services[name];
+      if (!data.get("mode")) {
+        delete draft.network_services[name];
+        filterOff(name);
+      }
       else draft.network_services[name] = data.get("mode") === "dhcp" ? { dhcp: { from: text("from"), to: text("to") } } : {};
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
       close();
@@ -439,6 +443,62 @@ function movesTo(config) {
   return address === location.hostname ? null : { port: mine.name, address: address || null };
 }
 const newPage = (address) => `https://${address}${location.port && ":" + location.port}/`;
+
+/* ---------- ad blocking ---------- */
+
+const LISTS = {
+  ads: ["Ads and trackers", "Rarely breaks a site"], ads_strict: ["More ads and trackers", "Can break some sites and apps"],
+  threats: ["Dangerous sites", "Malware, phishing and scams"], adult: ["Adult sites"], gambling: ["Gambling"], social: ["Social networks", "Facebook, Instagram, TikTok and others stop working"],
+};
+const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], skip: [], ...config.dns_filter });
+const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
+const toggled = (list, item, on) => on ? [...list, item] : list.filter((other) => other !== item);
+
+function filterOff(name) {
+  const on = dnsFilter().networks.includes(name);
+  if (on) draft.dns_filter = { ...dnsFilter(), networks: dnsFilter().networks.filter((other) => other !== name) };
+  return on;
+}
+
+// A list of names or addresses as one text field. The firewall checks it at once.
+function listField(key, label, hint) {
+  const problem = h("p", { className: "error", role: "alert" });
+  return h("div", {}, field(label, input(key, { value: dnsFilter()[key].join(", "), onchange: async (e) => {
+    const changes = { [key]: e.target.value.split(/[\s,]+/).filter(Boolean) };
+    try {
+      await call("/api/preview", { config: { ...draft, dns_filter: { ...dnsFilter(), ...changes } } });
+      setFilter(changes);
+    } catch (error) { problem.textContent = error.message; }
+  } }), hint), problem);
+}
+
+const deviceName = (address) => { const found = [...draft.reservations, ...leases].find((d) => d.address === address); return found && found.name ? `${found.name} (${address})` : address; };
+const share = (part, all) => all ? `${Math.round(part / all * 100)}%` : "0%";
+
+function listState(name) {
+  const state = blocked && blocked.lists[name];
+  if (!state) return "";
+  if (!state.updated) return state.problem ? `Could not be downloaded: ${state.problem}. The firewall tries again every 15 minutes` : "Downloading now";
+  return `Updated ${new Date(state.updated * 1000).toLocaleString()}${state.problem ? `. The last update failed: ${state.problem}` : ""}`;
+}
+
+function simpleTable(titles, rows, empty) {
+  if (!rows.length) return h("p", { className: "soft" }, empty);
+  return h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, titles.map((t) => h("th", {}, t)))),
+    h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell, n) => h("td", { className: titles[n] ? "" : "tools" }, cell)))))));
+}
+
+// Both browsers install extensions of their own store by policy, also on a PC at home.
+const BLOCKERS = [["Google\\Chrome", "ddkjiahejlhfcafbddmgiahcphecmpfh", "https://clients2.google.com/service/update2/crx"],
+  ["Microsoft\\Edge", "cimighlppcgcoapaliogpjjdehbnofhn", "https://edge.microsoft.com/extensionwebstorebase/v1/crx"]];
+function browserFile(install) {
+  const key = (browser, rest, off = "") => `[${off}HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\${browser}\\${rest}]`;
+  const lines = BLOCKERS.flatMap(([browser, id, url]) => install
+    ? [key(browser, `ExtensionSettings\\${id}`), '"installation_mode"="normal_installed"', `"update_url"="${url}"`, "",
+      key(browser, `3rdparty\\extensions\\${id}\\policy`), '"defaultFiltering"="optimal"', '"disableFirstRunPage"=dword:00000001', ""]
+    : [key(browser, `ExtensionSettings\\${id}`, "-"), "", key(browser, `3rdparty\\extensions\\${id}`, "-"), ""]);
+  saveFile(new Blob([["Windows Registry Editor Version 5.00", "", ...lines].join("\r\n")], { type: "text/plain" }), install ? "block-ads-in-browser.reg" : "remove-ad-blocker.reg");
+}
 
 /* ---------- VPN ---------- */
 
@@ -675,6 +735,38 @@ const PAGES = {
           "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives")),
     ];
   },
+  "Ad blocking": () => {
+    const now = dnsFilter(), before = dnsFilter(active()), names = Object.keys(draft.network_services).concat(vpnOn() ? [VPN] : []).sort(), on = before.networks.length > 0;
+    const vlan = (name) => draft.vlans.find((v) => vlanPort(v) === name);
+    return [
+      h("h1", {}, "Ad blocking"),
+      h("div", { className: "columns" },
+        part("Today", null, null, !on ? h("p", { className: "soft" }, "Ad blocking is off.") : !blocked ? h("p", { className: "soft" }, "The filter is starting.") : h("dl", {}, [
+          ["Names looked up", blocked.asked.toLocaleString()], ["Blocked", blocked.blocked.toLocaleString()], ["Share", share(blocked.blocked, blocked.asked)], ["Names on the lists", blocked.size.toLocaleString()],
+        ].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
+        part("Networks", "Every device in a network that is on gets no answer when it looks up an ad server, so the ad does not load. Nothing is installed on the devices.", null,
+          names.length ? simpleTable(["Network", "Zone", "Block ads and trackers"], names.map((name) => [
+            [name === VPN ? "VPN" : name, vlan(name) && [h("br", {}), h("small", {}, `VLAN ${vlan(name).name}`)]], zoneOf(name),
+            h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ads on ${name}`, checked: now.networks.includes(name), onchange: (e) => setFilter({ networks: toggled(now.networks, name, e.target.checked) }) }),
+              now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet")),
+          ])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."))),
+      part("What to block", null, null, h("div", { className: "options" }, Object.entries(LISTS).map(([name, [title, note]]) => h("label", { className: "check" },
+        h("input", { type: "checkbox", checked: now.lists.includes(name), onchange: (e) => setFilter({ lists: toggled(now.lists, name, e.target.checked) }) }),
+        h("span", {}, title, h("br", {}), h("small", { className: "soft" }, [note, listState(name)].filter(Boolean).join(". ")))))),
+      h("p", { className: "soft" }, "The lists come from the ", h("a", { href: "https://github.com/hagezi/dns-blocklists", target: "_blank", rel: "noopener" }, "HaGeZi project"), " and update themselves every day.")),
+      part("Exceptions", null, null,
+        listField("allow", "Always allowed sites", "If a site or app breaks, allow it here, with everything under it. For example news.google.com"),
+        listField("block", "Always blocked sites", "For example tiktok.com"),
+        listField("skip", "Devices without the filter", "Their IP addresses, for example 192.168.60.194. Give them a fixed address on the page DHCP and DNS")),
+      on && blocked && part("Last blocked", "If something stopped working on a device, look here for what it needed.", null, simpleTable(["Time", "Device", "Name", ""], blocked.recent.slice(0, 15).map((b) => [
+        new Date(b.time * 1000).toLocaleTimeString(), deviceName(b.device), b.name,
+        now.allow.includes(b.name) ? "Allowed" : button("Allow", () => setFilter({ allow: [...now.allow, b.name], block: now.block.filter((n) => n !== b.name) }), "plain", { ariaLabel: `Allow ${b.name}` })]), "Nothing was blocked yet.")),
+      on && blocked && blocked.names.length > 0 && part("Most blocked today", null, null, simpleTable(["Name", "Times"], blocked.names)),
+      part("YouTube ads", "YouTube, Facebook and Instagram send their ads from the same servers as the videos and posts, so no firewall can block them by name. A blocker inside the browser can. This file installs uBlock Origin Lite, a free ad blocker, in Chrome and Edge on a Windows PC.", null,
+        h("p", {}, "Open the downloaded file on the PC, agree to the change, and restart the browser. The browser then shows “Managed by your organization”, because the blocker came from a file. The second file removes it again. It does not work in the YouTube app on phones and TVs."),
+        h("div", { className: "choices reading" }, button("Download for Chrome and Edge", () => browserFile(true)), button("Download the file that removes it", () => browserFile(false), "plain"))),
+    ];
+  },
   VPN: () => [
     h("h1", {}, "VPN"),
     part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main"),
@@ -764,9 +856,9 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking",
 };
-const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", value: "" };
+const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
@@ -954,6 +1046,7 @@ function clockText() {
 const ICONS = {
   Overview: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
   Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+  "Ad blocking": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M5.7 5.7l12.6 12.6",
   VPN: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", Templates: "M13 3 5 14h6l-1 7 8-11h-6z", Log: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
   Backup: "M12 4v11M7.5 11 12 15.5 16.5 11M4 20h16", History: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
   Users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3.5 2.6 3.5 5.5",
@@ -968,7 +1061,7 @@ function icon(name) {
   return svg;
 }
 
-function go(name) { page = name; everything = { Log: null, History: null }; if (["History", "Log", "Overview", "DHCP and DNS", "VPN", "Users"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name) { page = name; everything = { Log: null, History: null }; refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
   const typing = document.activeElement, focused = typing && typing.getAttribute("aria-label"), caret = typing && typing.type === "search" ? typing.selectionStart : null;
@@ -985,10 +1078,11 @@ function render() {
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic, leases, users, versions, vpn]);
+  const before = live && JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked]);
   live = await call("/api/overview", undefined, background);
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
-  if (page === "DHCP and DNS") leases = await call("/api/leases", undefined, background).catch(() => leases);
+  if (page === "Ad blocking") blocked = await call("/api/filter", undefined, background).catch(() => blocked);
+  if (page === "DHCP and DNS" || page === "Ad blocking") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
@@ -1000,7 +1094,9 @@ async function refresh(background = false) {
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, versions, vpn])) render();
+  const typing = document.activeElement, busy = background && !live.pending && typing.closest("main") && (typing.tagName === "SELECT" || (typing.tagName === "INPUT" && !["checkbox", "search"].includes(typing.type)));
+  if (busy) return;
+  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked])) render();
 }
 
 let starts = 0;

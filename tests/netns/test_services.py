@@ -1,4 +1,5 @@
 """DHCP and DNS with the real dnsmasq, the real rules and real packets."""
+import json
 import shutil
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import kernel
+from fwcore import filter, kernel
 from fwcore.compiler import compile_config
 from fwcore.model import parse
 from fwcore.services import DNS_FILE, LEASES, render
@@ -123,6 +124,69 @@ class ServiceTest(NetLab):
         self.load(isolated_devices=[{"name": "pc", "address": SECOND_PC}])
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "example.org", SECOND_PC), "nothing")
         self.assertEqual(self.ask("lan", "dns", "10.1.0.1", "example.org", LAN), "203.0.113.5")
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class FilterTest(ServiceTest):
+    """The same, with the DNS filter in front, as the service runs it."""
+
+    FILTER = {"networks": ["lan0"], "lists": ["ads"], "allow": ["good.ads.example.com"], "block": ["casino.example.org"], "skip": [SECOND_PC]}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        config = parse(lab(**SERVICES, dns_filter=cls.FILTER))
+        cls.settings, state = cls.folder / filter.FILTER_FILE, cls.folder / "state"
+        cls.settings.write_text(filter.render(config)[filter.FILTER_FILE])
+        state.mkdir()
+        for name in ("ads", "bypass"):  # fresh, so nothing is fetched
+            (state / f"{name}.txt").write_text("ads.example.com\n" if name == "ads" else "dns.example.net\n")
+        code = f"import sys; from fwcore import filter; sys.exit(filter.serve({str(cls.settings)!r}, {str(state)!r}, {str(cls.folder)!r}))"
+        process = subprocess.Popen(inside("fw", sys.executable, "-c", code))
+        cls.addClassCleanup(process.wait)
+        cls.addClassCleanup(process.terminate)
+        end = time.monotonic() + 8
+        while ":5300 " not in run(*inside("fw", "ss", "-Hlnu")).stdout:
+            assert time.monotonic() < end, "the filter did not start"
+            time.sleep(0.05)
+
+    @classmethod
+    def start(cls, ns, text):
+        super().start(ns, text.replace("except-interface=lo\n", "") + ("address=/example.com/203.0.113.6\n" if ns == "wan" else ""))
+
+    def load(self, **more):
+        super().load(**{"dns_filter": self.FILTER, **more})
+
+    def test_blocked_names_do_not_exist(self):
+        self.load()
+        ask = lambda name, server="10.1.0.1", source=LAN: self.ask("lan", "dns", server, name, source)  # noqa: E731
+        for name in ("ads.example.com", "x.y.ads.example.com", "casino.example.org", "dns.example.net", "use-application-dns.net"):
+            self.assertEqual(ask(name), "error 3", name)
+        self.assertEqual(ask("www.example.com"), "203.0.113.6")
+        self.assertEqual(ask("a.good.ads.example.com"), "203.0.113.6")
+        # Another DNS server does not help, because the same filter answers. This one is off in the lab.
+        self.assertEqual(ask("ads.example.com", "9.9.9.9"), "error 3")
+        self.assertEqual(ask("www.example.com", "9.9.9.9"), "203.0.113.6")
+        # A device without the filter, and a network without it.
+        self.assertEqual(ask("ads.example.com", source=SECOND_PC), "203.0.113.6")
+        self.assertEqual(self.ask("dmz", "dns", "10.2.0.1", "ads.example.com"), "203.0.113.6")
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            shown = json.loads((self.folder / "status.json").read_text())
+            if shown["blocked"] >= 6:
+                break
+            time.sleep(0.2)
+        self.assertIn(["ads.example.com", 2], shown["names"])
+        self.assertEqual([d[0] for d in shown["devices"]], [LAN])
+
+    def test_encrypted_dns_is_refused(self):
+        self.load(rules=[{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}])
+        for host, port in ((WAN, 853), ("8.8.8.8", 443)):
+            self.assertBlocked("lan", host, port, reason="OSError", source=LAN)
+        self.assertOpen("lan", WAN, 443, source=LAN)
+        # The port of the filter itself is not open to anyone.
+        self.assertBlocked("lan", "10.1.0.1", 5300, source=LAN)
 
 
 if __name__ == "__main__":

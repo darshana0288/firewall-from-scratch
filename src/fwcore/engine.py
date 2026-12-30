@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, diff, services
+from . import addresses, diff, filter, services
 from . import kernel as real_kernel
 from .compiler import compile_config
 from .model import Config, loads
@@ -34,7 +34,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config)}
+    return {**addresses.render(config), **services.render(config), **filter.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -230,6 +230,10 @@ class Engine:
     def leases(self) -> list:
         """Devices that got an address from this firewall."""
         return self._kernel.leases()
+
+    def dns_filter(self) -> dict | None:
+        """What the DNS filter blocked today, and the state of its lists. None when it does not run."""
+        return self._kernel.filter_status()
 
     def vpn(self) -> dict:
         """The public key of the VPN, and when each device was last there."""

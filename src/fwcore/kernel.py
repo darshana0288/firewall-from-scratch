@@ -12,6 +12,7 @@ from pathlib import Path
 from . import addresses
 from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY
 from .compiler import TABLE
+from .filter import FILTER_FILE
 from .model import VPN_INTERFACE
 from .services import DNS_FILE, LEASES
 from .store import write_file
@@ -20,7 +21,9 @@ RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
-DNS_UNIT = "fwcore-dns.service"
+# These files each belong to one service. The filter asks the first one, so it comes second.
+UNITS = {DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service"}
+FILTER_STATUS = "/run/fwcore-filter/status.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
 
 # Used at boot when the confirmed version cannot be loaded: let nothing in or through.
@@ -117,13 +120,13 @@ def manages_addresses() -> bool:
 
 
 def _place(name: str) -> Path:
-    return (DNS_FILES if name == DNS_FILE else NETWORK_FILES) / name
+    return (DNS_FILES if name in UNITS else NETWORK_FILES) / name
 
 
 def setting_files() -> dict[str, str]:
     """Our files with addresses, VLANs, the VPN, DHCP and DNS, as {name: content}."""
     try:
-        found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *NETWORK_FILES.glob(f"{PREFIX}*{DEVICE}"), *DNS_FILES.glob(DNS_FILE)]
+        found = [*NETWORK_FILES.glob(f"{PREFIX}*{SUFFIX}"), *NETWORK_FILES.glob(f"{PREFIX}*{DEVICE}"), *(DNS_FILES / name for name in UNITS if (DNS_FILES / name).exists())]
         return {p.name: p.read_text(encoding="utf-8") for p in found}
     except (OSError, UnicodeDecodeError) as error:
         raise KernelError(f"could not read the network settings: {error}") from None
@@ -158,7 +161,7 @@ def _tell(what: str, *command: str) -> str:
 def use_settings(changed: set[str], expected: dict[str, str]) -> None:
     """Let the services read the changed files. Expected are the fixed addresses the ports must have then."""
     try:
-        if changed - {DNS_FILE}:
+        if changed - set(UNITS):
             for name in sorted(addresses.created(changed)):
                 if not _place(f"{PREFIX}{name}{DEVICE}").exists():
                     _remove_device(name)  # networkd would leave it behind
@@ -167,8 +170,9 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
             _tell("the addresses", "networkctl", "reload")
             _wait_for(expected)
     finally:
-        if DNS_FILE in changed:
-            _tell("DHCP and DNS", "systemctl", "restart" if _place(DNS_FILE).exists() else "stop", DNS_UNIT)
+        for name, unit in UNITS.items():
+            if name in changed:
+                _tell("DHCP and DNS", "systemctl", "restart" if _place(name).exists() else "stop", unit)
 
 
 def _exists(name: str) -> bool:
@@ -255,6 +259,15 @@ def leases() -> list[dict]:
             expires, mac, address, name = parts[:4]
             found.append({"expires": int(expires), "mac": mac, "address": address, "name": "" if name == "*" else name})
     return found
+
+
+def filter_status() -> dict | None:
+    if not _place(FILTER_FILE).exists():
+        return None
+    try:
+        return json.loads(Path(FILTER_STATUS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # it is just starting
 
 
 _LINE = re.compile(rf"{TABLE} (allow|deny|reject) (\*?[A-Za-z][A-Za-z0-9_-]*): (.*)")

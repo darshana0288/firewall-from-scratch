@@ -60,6 +60,8 @@ label.check { display: flex; gap: .5rem; align-items: center; }
 .filters .tools { display: flex; flex-wrap: wrap; gap: .75rem; }
 .filters .field { min-width: 13rem; }
 .choices { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; }
+.options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr)); gap: 1rem 1.5rem; }
+.options .check { align-items: start; color: var(--ink); }
 
 /* Signed-in frame */
 .frame { display: grid; grid-template-columns: 14rem minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh; }
