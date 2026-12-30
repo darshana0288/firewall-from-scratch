@@ -133,10 +133,17 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
 
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
-    inbound = ['iifname "lo" accept', block_ipv6, *from_isolated, *stateful]
+    inbound = ['iifname "lo" accept', block_ipv6, *from_isolated]
+    if config.decoys:
+        to_decoy = f"ip daddr {{ {', '.join(str(decoy.address) for decoy in config.decoys)} }}"
+        # It answers a ping, so that it looks like a device, and nothing else.
+        inbound += [f'{to_decoy} {_LOG_LIMIT} log prefix "{TABLE} deny *decoy: "', f'{to_decoy} icmp type echo-request counter accept comment "decoy ping"',
+                    f'{to_decoy} counter drop comment "decoy"']
+    inbound += stateful
 
     wan = config.zone_interfaces("WAN")
-    incoming = config.countries and config.countries.incoming and wan
+    places = config.countries if config.countries and config.countries.codes else None
+    incoming = places and places.incoming and wan
     if incoming:
         inbound += _emit([f"iifname {_names(wan)} ip saddr @countries"], "drop", "country", "deny *country")
 
@@ -163,7 +170,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *stateful]
     if incoming:
         forward += _emit([f"iifname {_names(wan)} ip saddr @countries"], "drop", "country", "deny *country")
-    if config.countries and config.countries.outgoing and wan:
+    if places and places.outgoing and wan:
         forward += _emit([f"oifname {_names(wan)} ip daddr @countries"], "drop", "country", "deny *country")
     if config.dns_filter:
         # Encrypted DNS goes around the filter. An answer makes devices fall back to normal DNS at once.
@@ -196,6 +203,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     forward += default_drop
 
     dnat, snat = [], []
+    if config.decoys:
+        dnat.append(f'{to_decoy} accept comment "decoy"')  # also when it is asked for a name
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
         dnat.append(f'{_filtered(config)} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{FILTER_PORT} comment "dns filter"')
@@ -229,7 +238,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     if config.isolated:
         isolated.append(f"\t\telements = {{ {_elements(config.isolated, _ip)} }}")
     isolated.append("\t}")
-    if config.countries:
+    if places:
         isolated += ["\tset countries {", "\t\ttype ipv4_addr", "\t\tflags interval", *([f"\t\telements = {{ {_elements(countries, _ip)} }}"] if countries else []), "\t}"]
     if config.friction:
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t}"]

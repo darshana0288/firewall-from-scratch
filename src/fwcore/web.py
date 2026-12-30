@@ -368,10 +368,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"device": device, "file": text, "qr": qr})
 
     def traffic(self, _):
-        self._json(200, self._ask("traffic", limit=300))
+        self._json(200, self._with_countries(self._ask("traffic", limit=300)))
 
     def all_traffic(self, _):
-        self._json(200, self._ask("traffic", limit=MAX_ENTRIES, older=True))
+        self._json(200, self._with_countries(self._ask("traffic", limit=MAX_ENTRIES, older=True)))
+
+    def _with_countries(self, entries):
+        found = self.server.places.countries(entry[key] for entry in entries for key in ("source", "destination"))
+        return [{**entry, "source_country": found.get(entry["source"]), "destination_country": found.get(entry["destination"])} for entry in entries] if found else entries
+
+    def events(self, _):
+        self._json(200, self.server.reader.events())
 
     def all_audit(self, _):
         self._json(200, self._ask("audit_read", limit=MAX_ENTRIES))
@@ -439,6 +446,7 @@ _ROUTES = {
     **{("GET", f"/api/dashboard/{name}"): (_Handler.dashboard, "Auditor") for name in RANGES},
     ("POST", "/api/speedtest"): (_Handler.speed_test, "Operator"),
     ("POST", "/api/activity"): (_Handler.activity, "Admin"),
+    ("GET", "/api/events"): (_Handler.events, "Auditor"),
     ("GET", "/api/countries"): (_Handler.countries, "Auditor"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
@@ -500,6 +508,7 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     server = _Server((host, port), _Handler)
     server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
     server.folder, server.reader, server.testing = folder, Reader(), threading.Lock()
+    server.places = countries.Lookup()
     server.open_connections = set()
     server.fresh_until = 0.0  # while a change waits for a confirm
     server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)

@@ -139,7 +139,7 @@ class Engine:
     def follow_countries(self) -> float | None:
         """Use a new list of countries when there is one. Return the seconds until the next look."""
         with self._mutex, self._store.lock():
-            if not self._in_use() or not self._timed[1].countries:
+            if not self._in_use() or not self._timed[1].countries or not self._timed[1].countries.codes:
                 return None
             if self._places[1] != self._kernel.country_list():
                 self._load(self._timed[0], self._timed[1])
@@ -408,11 +408,11 @@ class Engine:
         return time.localtime(self._wall())
 
     def _script(self, config: Config, now) -> str:
-        if config.countries:
+        if config.countries and config.countries.codes:
             wanted = config.countries.codes, self._kernel.country_list()
             if self._places[:2] != wanted:
                 self._places = (*wanted, self._kernel.country_ranges(wanted[0]))
-        return compile_config(config, now, self._places[2] if config.countries else ())
+        return compile_config(config, now, self._places[2] if config.countries and config.countries.codes else ())
 
     def _load(self, version: int, config: Config) -> None:
         now = self._local()

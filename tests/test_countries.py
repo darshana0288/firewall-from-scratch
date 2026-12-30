@@ -50,6 +50,12 @@ class CountriesTest(unittest.TestCase):
         self.assertTrue(countries.ranges(["AA"], self.folder))
         self.assertEqual(countries.update(self.folder, lambda url: fetch(url, ("2027-02",)), JAN + 31 * 86400)["month"], "2027-02")
 
+    def test_finds_the_country_of_an_address(self):
+        found = countries.Lookup(self.folder)
+        self.assertEqual(found.countries(["11.0.0.1"]), {})
+        countries.update(self.folder, lambda url: LIST, JAN)
+        self.assertEqual(found.countries(["11.0.0.1", "11.0.1.255", "11.0.2.0", "10.1.0.7", "192.168.1.1", "0.0.0.0", "fe80::1", ""]), {"11.0.0.1": "AA", "11.0.1.255": "AA", "10.1.0.7": "AB"})
+
     def test_a_damaged_file_is_harmless(self):
         self.folder.mkdir()
         (self.folder / "AA.txt").write_text("5-1\n1-2; drop\n99999999999-1\n7-9\n4294967295-4294967296\n")
@@ -61,8 +67,11 @@ class CountriesTest(unittest.TestCase):
             inbound, forward = script.split("chain forward")
             self.assertEqual((inbound.count("counter drop comment \"country\""), forward.count("counter drop comment \"country\"")), chains)
             self.assertIn("elements = { 0.0.0.1-0.0.0.2 }", script)
-        self.assertNotIn("countries", compile_config(parse(lab(countries={"codes": []}))))
-        for wrong, message in (({"codes": ["nl"]}, "country code"), ({"codes": ["NL"], "incoming": False, "outgoing": False}, "one direction"), ({}, "missing")):
+        self.assertIsNone(parse(lab(countries={"codes": []})).countries)
+        only_shown = parse(lab(countries={"show": True}))
+        self.assertNotIn("countries", compile_config(only_shown))
+        self.assertIn(countries.COUNTRIES_FILE, countries.render(only_shown))
+        for wrong, message in (({"codes": ["nl"]}, "country code"), ({"codes": ["NL"], "incoming": False, "outgoing": False}, "one direction"), ({"show": 1}, "true or false")):
             with self.assertRaisesRegex(ConfigError, message):
                 parse(lab(countries=wrong))
 

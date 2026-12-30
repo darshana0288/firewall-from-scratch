@@ -2,11 +2,14 @@
 
 An unprivileged service downloads it and writes one small file for each country. The privileged side reads numbers only.
 """
+import array
+import bisect
 import gzip
 import ipaddress
 import json
 import logging
 import re
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -62,6 +65,37 @@ def ranges(codes, folder: Path = FOLDER) -> tuple[tuple[int, int], ...]:
             if match and int(match[1]) <= int(match[2]) <= MAX_IP:
                 found.append((int(match[1]), int(match[2])))
     return merge(found)
+
+
+class Lookup:
+    """Finds the country of an address. Reads the lists when they are first needed, and again when they are new."""
+
+    def __init__(self, folder: Path = FOLDER):
+        self._folder, self._mutex, self._from, self._table = folder, threading.Lock(), None, None
+
+    def _read(self) -> None:
+        now = state(self._folder)
+        if now["updated"] == self._from:
+            return
+        rows = sorted((start, end, code) for code in now["codes"] if re.fullmatch("[A-Z]{2}", code) for start, end in ranges([code], self._folder))
+        self._from = now["updated"]
+        self._table = array.array("L", (row[0] for row in rows)), array.array("L", (row[1] for row in rows)), [row[2] for row in rows]
+
+    def countries(self, addresses) -> dict[str, str]:
+        """{address: country} for the ones that are known."""
+        with self._mutex:
+            self._read()
+            table = self._table
+        found = {}
+        for address in set(addresses) if table else ():
+            try:
+                number = int(ipaddress.IPv4Address(address))
+            except ValueError:
+                continue
+            place = bisect.bisect_right(table[0], number) - 1
+            if place >= 0 and number <= table[1][place]:
+                found[address] = table[2][place]
+        return found
 
 
 def _fetch(url: str) -> str:

@@ -20,6 +20,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .apps import APPS
 from .model import FILTER_PORT, WATCH_PORT, Config
 from .store import write_file
 
@@ -55,7 +56,10 @@ def render(config: Config) -> dict[str, str]:
     chosen, watch = config.dns_filter, config.activity
     if not chosen and not watch:
         return {}
-    wanted = {"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": chosen.block} if chosen else {}
+    wanted = {}
+    if chosen:
+        apps = {name for app in chosen.apps for name in APPS[app].split()} - set(chosen.allow)
+        wanted = {"networks": chosen.networks, "lists": chosen.lists, "allow": chosen.allow, "block": sorted(apps | set(chosen.block))}
     if watch:  # the monitor needs the names that these devices look up
         wanted |= {"watch": watch.networks, "watch_addresses": [str(config.network_services[name].address.network) for name in watch.networks]}
     return {FILTER_FILE: json.dumps(wanted, indent=2) + "\n"}

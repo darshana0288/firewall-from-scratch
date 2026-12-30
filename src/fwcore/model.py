@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from .schedule import DAYS, Schedule, minutes
 
+from .apps import APPS
+
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
@@ -157,6 +159,7 @@ class DnsFilter:
     lists: tuple[str, ...]
     allow: tuple[str, ...]  # each with everything under it
     block: tuple[str, ...]
+    apps: tuple[str, ...]  # blocked too, by the names of their servers
     skip: tuple[Range, ...]  # devices without the filter
 
 
@@ -167,6 +170,16 @@ class Countries:
     codes: tuple[str, ...]
     incoming: bool  # connections that start there
     outgoing: bool  # connections that go there
+    show: bool  # the country of addresses in the log
+
+
+@dataclass(frozen=True)
+class Decoy:
+    """An address without a device. Whoever tries it is looking around in the network."""
+
+    name: str
+    address: ipaddress.IPv4Address
+    interface: str
 
 
 @dataclass(frozen=True)
@@ -199,6 +212,7 @@ class Config:
     isolated: tuple[Range, ...]
     friction: tuple[Friction, ...]
     countries: Countries | None
+    decoys: tuple[Decoy, ...]
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
@@ -547,7 +561,7 @@ def _dns_filter(item, services: dict[str, NetworkService]) -> DnsFilter | None:
     if item is None:
         return None
     where = "ad blocking"
-    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "skip": []})
+    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "apps": [], "skip": []})
     networks, lists = _list(item["networks"], where), _list(item["lists"], where)
     for name in networks:
         if not isinstance(name, str) or name not in services:
@@ -556,8 +570,9 @@ def _dns_filter(item, services: dict[str, NetworkService]) -> DnsFilter | None:
     allow, block = _domains(item["allow"], f"{where}: always allowed"), _domains(item["block"], f"{where}: always blocked")
     if set(allow) & set(block):
         raise ConfigError(f"{where}: {min(set(allow) & set(block))} is both always allowed and always blocked")
+    apps = tuple(dict.fromkeys(_choice(name, f"{where}: apps", APPS) for name in _list(item["apps"], where)))
     skip = merge(_address(device, f"{where}: devices without it") for device in _list(item["skip"], f"{where}: devices without it"))
-    return DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, skip) if networks else None
+    return DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, apps, skip) if networks else None
 
 
 def _activity(item, services: dict[str, NetworkService]) -> Activity | None:
@@ -604,7 +619,7 @@ def _countries(item) -> Countries | None:
     if item is None:
         return None
     where = "countries"
-    item = _fields(item, where, ("codes",), {"incoming": True, "outgoing": True})
+    item = _fields(item, where, (), {"codes": [], "incoming": True, "outgoing": True, "show": False})
     codes = _list(item["codes"], where)
     for code in codes:
         if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code):
@@ -612,7 +627,31 @@ def _countries(item) -> Countries | None:
     incoming, outgoing = (_bool(item[key], f"{where}: {key}") for key in ("incoming", "outgoing"))
     if codes and not incoming and not outgoing:
         raise ConfigError(f"{where}: choose at least one direction")
-    return Countries(tuple(sorted(set(codes))), incoming, outgoing) if codes else None
+    show = _bool(item["show"], f"{where}: show")
+    return Countries(tuple(sorted(set(codes))), incoming, outgoing, show) if codes or show else None
+
+
+def _decoys(items, zones: dict[str, str], ports: dict[str, InterfaceAddress], services: dict[str, NetworkService], reservations) -> tuple[Decoy, ...]:
+    found: list[Decoy] = []
+    for name, item, label in _named(items, "decoys"):
+        item = _fields(item, label, ("name", "address"), {})
+        address = ipaddress.IPv4Address(_host(item["address"], label))
+        port = next((port for port, own in ports.items() if own.address and address in own.address.network and zones.get(port) != "WAN"), None)
+        if port is None:
+            raise ConfigError(f"{label}: {address} must be in one of your networks, on a port that has a fixed address on this page")
+        own = ports[port].address
+        _usable(str(address), own, label)
+        if address == own.ip:
+            raise ConfigError(f"{label}: {address} is the firewall itself")
+        service = services.get(port)
+        if service and service.first and service.first <= address <= service.last:
+            raise ConfigError(f"{label}: {address} is one of the addresses that DHCP gives out; choose one outside {service.first} to {service.last}")
+        if any(address == device.address for device in reservations):
+            raise ConfigError(f"{label}: {address} belongs to a device with a fixed address")
+        if any(address == other.address for other in found):
+            raise ConfigError(f"{label}: {address} is a decoy already")
+        found.append(Decoy(name, address, port))
+    return tuple(found)
 
 
 # --- parsing ----------------------------------------------------------------
@@ -653,6 +692,7 @@ SECTIONS = {
     "isolated_devices": [],
     "friction": [],
     "countries": None,
+    "decoys": [],
     "guest_networks": [],
     "interface_addresses": {},
     "vlans": [],
@@ -798,6 +838,7 @@ def parse(data) -> Config:
 
     ports = _interface_addresses(top["interface_addresses"], interfaces)
     network_services = _network_services(top["network_services"], interfaces, ports)
+    reservations = _reservations(top["reservations"], network_services)
     vpn = _vpn(top["vpn"], top["vpn_devices"], ports)
     if vpn:
         if ("udp", vpn.port) in taken:
@@ -815,13 +856,14 @@ def parse(data) -> Config:
         isolated=merge(isolated),
         friction=_friction(top["friction"]),
         countries=_countries(top["countries"]),
+        decoys=_decoys(top["decoys"], interfaces, ports, network_services, reservations),
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),
         routes=_routes(top["routes"], ports),
         vpn=vpn,
         network_services=network_services,
-        reservations=_reservations(top["reservations"], network_services),
+        reservations=reservations,
         dns_servers=_dns_servers(top["dns_servers"], ports),
         dns_filter=_dns_filter(top["dns_filter"], network_services),
         activity=_activity(top["activity"], network_services),

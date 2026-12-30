@@ -14,16 +14,19 @@ import select
 import socket
 import sqlite3
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 from . import countries
+from .apps import APP_OF
 from .model import Config
 from .store import write_file
 
 ACTIVITY_FILE = "activity.json"
 FOLDER, RUN = Path("/var/lib/fwcore-monitor"), Path("/run/fwcore-monitor")
+EVENT_DAYS, MOST_EVENTS = 30, 1000
 LIVE_SECONDS, PING_SECONDS, COUNT_SECONDS = 3, 10, 10
 SAMPLES = 60  # of the speed, for the small graph
 KEEP = {"minutes": 26 * 3600, "tens": 35 * 86400}
@@ -34,19 +37,6 @@ UNKNOWN = ""  # the site of traffic whose server was never looked up
 log = logging.getLogger("fwcore")
 
 _TWO_LEVELS = {"co", "com", "net", "org", "gov", "ac", "edu", "gob", "go", "ne", "or"}
-APPS = {
-    "YouTube": "youtube.com googlevideo.com ytimg.com youtu.be youtubei.googleapis.com", "Netflix": "netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com",
-    "Facebook": "facebook.com fbcdn.net fb.com facebook.net messenger.com", "Instagram": "instagram.com cdninstagram.com", "WhatsApp": "whatsapp.com whatsapp.net",
-    "TikTok": "tiktok.com tiktokcdn.com tiktokv.com tiktokcdn-us.com ttwstatic.com byteoversea.com ibytedtos.com", "X": "x.com twitter.com twimg.com", "Reddit": "reddit.com redd.it redditmedia.com redditstatic.com",
-    "Spotify": "spotify.com scdn.co spotifycdn.com", "Twitch": "twitch.tv ttvnw.net jtvnw.net", "Disney+": "disneyplus.com dssott.com disney-plus.net bamgrid.com", "Prime Video": "primevideo.com aiv-cdn.net pv-cdn.net",
-    "Zoom": "zoom.us zoom.com", "Microsoft Teams": "teams.microsoft.com skype.com teams.live.com", "Windows Update": "windowsupdate.com update.microsoft.com delivery.mp.microsoft.com",
-    "Microsoft 365": "office.com office365.com office.net outlook.com onedrive.com sharepoint.com live.com microsoftonline.com", "Steam": "steampowered.com steamcontent.com steamstatic.com steamserver.net steamcommunity.com",
-    "Xbox": "xboxlive.com xbox.com", "PlayStation": "playstation.com playstation.net sonyentertainmentnetwork.com", "Discord": "discord.com discord.gg discordapp.com discordapp.net discord.media",
-    "Apple": "apple.com icloud.com mzstatic.com aaplimg.com icloud-content.com cdn-apple.com", "Gmail and Google": "google.com gstatic.com googleusercontent.com googleapis.com gvt1.com gvt2.com",
-    "Amazon": "amazon.com media-amazon.com ssl-images-amazon.com", "Dropbox": "dropbox.com dropboxusercontent.com", "ChatGPT": "chatgpt.com openai.com oaiusercontent.com", "Claude": "claude.ai anthropic.com",
-    "Telegram": "telegram.org t.me", "Snapchat": "snapchat.com sc-cdn.net", "GitHub": "github.com githubusercontent.com githubassets.com",
-}
-_APP_OF = {domain: app for app, domains in APPS.items() for domain in domains.split()}
 
 
 def render(config: Config) -> dict[str, str]:
@@ -63,15 +53,15 @@ def site_of(name: str) -> str:
     if len(parts) < 3:
         return name
     for start in range(1, len(parts) - 2):
-        if ".".join(parts[start:]) in _APP_OF:  # some apps are known by a longer name
+        if ".".join(parts[start:]) in APP_OF:  # some apps are known by a longer name
             return ".".join(parts[start:])
-    if name in _APP_OF:
+    if name in APP_OF:
         return name
     return ".".join(parts[-3:] if len(parts[-1]) == 2 and parts[-2] in _TWO_LEVELS else parts[-2:])
 
 
 def app_of(site: str) -> str | None:
-    return _APP_OF.get(site)
+    return APP_OF.get(site)
 
 
 # --- what the machine tells ---
@@ -214,6 +204,7 @@ class Activity:
         self._clock, self._mutex = clock, threading.Lock()
         self.networks: list[ipaddress.IPv4Network] = []
         self._names, self._any, self._seen, self._sums = collections.OrderedDict(), collections.OrderedDict(), {}, {}
+        self._speeds, self._counted = {}, None
 
     def watch(self, networks) -> None:
         with self._mutex:
@@ -247,6 +238,18 @@ class Activity:
         total = self._sums.setdefault((int(self._clock()) // 3600 * 3600, flow.source, site), [0, 0])
         total[0] += down
         total[1] += up
+        speed = self._speeds.setdefault(flow.source, [0, 0])
+        speed[0] += down
+        speed[1] += up
+
+    def speeds(self, clock: float) -> dict[str, list[int]]:
+        """{device: bits per second down and up} since the last call. The first call only starts the count."""
+        with self._mutex:
+            before, self._counted = self._counted, clock
+            found, self._speeds = self._speeds, {}
+        if before is None or clock <= before:
+            return {}
+        return {device: [round(value * 8 / (clock - before)) for value in total] for device, total in found.items()}
 
     def count(self, flows) -> None:
         """Every connection that is open now. Forgets the ones that are gone."""
@@ -277,6 +280,8 @@ class Activity:
 _SCHEMA = """
 create table if not exists minutes (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
 create table if not exists tens (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
+create table if not exists events (t integer, kind text, detail text);
+create table if not exists known (mac text primary key, t integer);
 create table if not exists days (day text primary key, down integer, up integer);
 create table if not exists activity (hour integer, device text, site text, down integer, up integer, primary key (hour, device, site)) without rowid;
 """
@@ -302,6 +307,21 @@ class Database:
             db.execute("insert into days values (?, ?, ?) on conflict (day) do update set down = down + excluded.down, up = up + excluded.up", (day, down, up))
             for table, seconds in KEEP.items():
                 db.execute(f"delete from {table} where t < ?", (t - seconds,))  # noqa: S608  (names from KEEP)
+
+    def event(self, now: float, kind: str, detail: str = "") -> None:
+        with self._db as db:
+            db.execute("insert into events values (?, ?, ?)", (int(now), kind, detail))
+            db.execute("delete from events where t < ?", (now - EVENT_DAYS * 86400,))
+            db.execute("delete from events where rowid not in (select rowid from events order by rowid desc limit ?)", (MOST_EVENTS,))
+
+    def devices(self, now: float, found) -> None:
+        """Note (hardware address, address, port) of devices that were never here before. The first time, all are known."""
+        known = {mac for (mac,) in self._db.execute("select mac from known")}
+        new = {device[0]: device for device in found if device[0] not in known}
+        with self._db as db:
+            db.executemany("insert or ignore into known values (?, ?)", [(mac, int(now)) for mac in new])
+        for device in new.values() if known else ():
+            self.event(now, "new_device", json.dumps(device))
 
     def activity(self, rows, now: float, days: int) -> None:
         with self._db as db:
@@ -332,6 +352,17 @@ class Reader:
         except (OSError, ValueError, KeyError):
             return None
 
+    def _speeds(self) -> dict:
+        """The speed of each device now, if its activity is recorded."""
+        try:
+            found = json.loads((self._run / "devices.json").read_text(encoding="utf-8"))
+            return found["speeds"] if self._clock() - found["time"] < 30 else {}
+        except (OSError, ValueError, KeyError):
+            return {}
+
+    def events(self) -> list:
+        return [{"time": t, "kind": kind, "detail": detail} for t, kind, detail in self._ask("select t, kind, detail from events order by rowid desc limit 300")]
+
     def series(self, name: str) -> dict:
         """The internet connection over time: [start, down, up, latency, sent, lost, connections] for each step."""
         table, seconds, step = RANGES[name]
@@ -345,24 +376,35 @@ class Reader:
         """Who used what: the devices, or the sites of one device by hour."""
         since = int(self._clock()) // 3600 * 3600 - (hours - 1) * 3600
         where, values = ("hour >= ? and device = ?", (since, device)) if device else ("hour >= ?", (since,))
+        hours_all = self._ask(f"select hour, sum(down), sum(up) from activity where {where} group by hour order by hour", *values)  # noqa: S608
         rows = self._ask(f"select site, device, sum(down), sum(up), max(hour) from activity where {where} group by site, device", *values)  # noqa: S608
         sites, apps, devices = {}, {}, {}
         for site, who, down, up, last in rows:
             for table, key in ((sites, site), (devices, who), (apps, app_of(site))):
                 if key is not None:
-                    total = table.setdefault(key, [0, 0, set(), 0])
+                    total = table.setdefault(key, [0, 0, collections.Counter(), 0])
                     total[0] += down
                     total[1] += up
-                    total[2].add(who)
+                    total[2][who] += down + up
                     total[3] = max(total[3], last)
 
         def largest(table):
-            return [[key, down, up, len(who), last] for key, (down, up, who, last) in sorted(table.items(), key=lambda item: -item[1][0] - item[1][1])]
+            return [[key, down, up, len(who), last, *who.most_common(1)[0]] for key, (down, up, who, last) in sorted(table.items(), key=lambda item: -item[1][0] - item[1][1])]
 
-        found = {"sites": largest(sites)[:200], "apps": largest(apps), "devices": largest(devices)[:200]}
+        found = {"sites": largest(sites)[:200], "apps": largest(apps), "devices": largest(devices)[:200], "from": since, "to": int(self._clock()), "by_hour": hours_all, "now": self._speeds()}
         if device:
             found["hours"] = self._ask("select hour, site, down, up from activity where hour >= ? and device = ? order by hour desc, down + up desc limit 1000", since, device)
         return found
+
+
+def near(internet: set[str]) -> list[tuple[str, str, str]]:
+    """The devices in our own networks that answer now, as (hardware address, address, port)."""
+    try:
+        done = subprocess.run(["ip", "-j", "-4", "neigh", "show", "nud", "reachable"], text=True, capture_output=True, timeout=10, check=True)  # noqa: S607
+        return [(item["lladdr"], item["dst"], item["dev"]) for item in json.loads(done.stdout or "[]") if "lladdr" in item and item["dev"] not in internet]
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        log.warning("could not list the devices: %s", error)
+        return []
 
 
 # --- the service ---
@@ -431,7 +473,7 @@ def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: 
     threading.Thread(target=_listen_names, args=(activity, run), daemon=True).start()
     threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
     speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None
-    last, last_time, next_count = None, 0.0, 0.0
+    last, last_time, next_count, gone = None, 0.0, 0.0, None
     minute, down, up = int(time.time()) // 60 * 60, 0, 0
     while True:
         now, clock = time.time(), time.monotonic()
@@ -459,11 +501,17 @@ def serve(settings: str, places: str | None = None, folder: Path = FOLDER, run: 
             next_count = clock + COUNT_SECONDS
             try:
                 activity.count(list(open_flows()))
+                write_file(run / "devices.json", json.dumps({"time": now, "speeds": activity.speeds(clock)}), 0o640)
             except OSError as error:
                 log.warning("could not read the connections: %s", error)
         try:
             if now >= minute + 60 or now < minute:
-                database.minute(minute, down, up, *pinger.take(), connections)
+                latency, sent, lost = pinger.take()
+                database.minute(minute, down, up, latency, sent, lost, connections)
+                if sent and (lost == sent) != (gone is not None):
+                    database.event(now, "internet_back", str(round(now - gone))) if gone else database.event(now, "internet_gone")
+                    gone = None if gone else now
+                database.devices(now, near(ports))
                 database.activity(activity.take(), now, days)
                 minute, down, up = int(now) // 60 * 60, 0, 0
         except sqlite3.Error as error:

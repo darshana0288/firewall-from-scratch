@@ -75,6 +75,12 @@ class ActivityTest(unittest.TestCase):
         self.activity.ended(self.flow(5, 6, key="short"))  # began and ended between two counts
         self.assertEqual(self.activity.take(), [(NOW - 1800, PC, "reddit.com", 6, 5)])
 
+    def test_the_speed_of_each_device(self):
+        self.assertEqual(self.activity.speeds(5), {})
+        self.activity.count([self.flow(up=1000, down=5000)])
+        self.assertEqual(list(self.activity.speeds(10).values()), [[8000, 1600]])
+        self.assertEqual(self.activity.speeds(20), {})
+
     def test_only_watched_devices_and_the_internet_count(self):
         self.activity.count([self.flow(1, 1, "a", OTHER), self.flow(1, 1, "b", destination="10.2.0.10"), self.flow(1, 1, "c", destination="224.0.0.251"), self.flow(1, 1, "d", destination="9.9.9.9", port=53)])
         self.assertEqual(self.activity.take(), [])
@@ -115,6 +121,17 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual(self.reader.series("month")["rows"][-1][6], 19)
         with self.assertRaises(Exception):  # noqa: B017
             self.reader._ask("delete from days") or self.fail("written")
+
+    def test_a_new_device_is_noted_once_and_not_at_the_start(self):
+        data = Database(self.folder)
+        phone = ("aa:00:00:00:00:02", "10.1.0.6", "lan0")
+        data.devices(100, [("aa:00:00:00:00:01", "10.1.0.5", "lan0")])
+        self.assertEqual(self.reader.events(), [])
+        for t in (200, 300):
+            data.devices(t, [phone])
+        self.assertEqual([(e["time"], e["kind"], json.loads(e["detail"])) for e in self.reader.events()], [(200, "new_device", list(phone))])
+        data.event(200 + 31 * 86400, "internet_gone")
+        self.assertEqual([e["kind"] for e in self.reader.events()], ["internet_gone"])
 
     def test_old_records_go_away(self):
         data = Database(self.folder)

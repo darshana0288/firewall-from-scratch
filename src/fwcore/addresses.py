@@ -33,6 +33,7 @@ def render(config: Config) -> dict[str, str]:
         else:
             # Without a cable the port keeps its address, so nothing that uses it fails.
             lines += ["DHCP=no", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
+            lines += [f"Address={decoy.address}/32" for decoy in config.decoys if decoy.interface == name]
             lines += [f"Gateway={item.gateway}"] if item.gateway else []
             lines += [f"DNS={server}" for server in item.dns]
             for route in config.routes:
