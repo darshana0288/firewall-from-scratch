@@ -20,7 +20,7 @@ More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgradin
 
 On a dedicated machine with Ubuntu Server 24.04 or 26.04:
 
-    sh build-deb.sh                               # makes dist/fwcore_1.0.0~rc1_all.deb
+    sh build-deb.sh                               # makes dist/fwcore_1.0.0~rc2_all.deb
     sudo apt install ./dist/fwcore_*_all.deb      # install or update; does not change the active rules
 
 It prints a one-time link to create your admin login. The [admin guide](docs/admin-guide.md) goes on from there, and

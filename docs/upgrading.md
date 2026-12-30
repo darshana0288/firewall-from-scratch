@@ -5,7 +5,7 @@
 1. On the web page, open **Backup** and save a backup. Keep the file and its password outside the firewall.
 2. Copy the new `.deb` file to the firewall and install it there:
 
-       sudo apt install ./fwcore_1.0.0~rc1_all.deb
+       sudo apt install ./fwcore_1.0.0~rc2_all.deb
 
 3. Sign in again. Updating restarts the web page, so everyone is signed out.
 

@@ -93,7 +93,7 @@ const canChange = () => session.role !== "Auditor";
 const OTP = { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 };
 
 function gate(title, ...content) {
-  app.replaceChildren(h("div", { className: "door" }, h("div", { className: "gate" }, h("p", { className: "product" }, "Firewall"), h("div", { className: "inside" }, h("h1", {}, title), ...content.filter(Boolean)))));
+  app.replaceChildren(h("div", { className: "door" }, h("p", { className: "product" }, "Firewall"), h("div", { className: "gate" }, h("h1", {}, title), ...content.filter(Boolean))));
 }
 
 function showLogin() {
@@ -539,7 +539,11 @@ function crossing(from, to) {
     text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
 }
 
-const count = (list, word) => `${list.length} ${word}${list.length === 1 ? "" : "s"}`;
+const facts = () => [
+  ["Internet address", words(live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]), "None")],
+  ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"], ["Rules", draft.rules.length], ["Port forwards", draft.port_forwards.length],
+  ["VLANs", draft.vlans.length], ["VPN", vpnOn() ? "On" : "Off"], ["Guest networks", draft.guest_networks.length], ["Isolated devices", draft.isolated_devices.length],
+];
 const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device" };
 
 const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
@@ -590,15 +594,14 @@ const PAGES = {
     const setZone = (name, value) => { if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
-      h("h1", {}, "Who can reach what"),
-      h("section", {},
-        h("p", {}, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
+      h("h1", {}, "Overview"),
+      h("div", { className: "columns" }, part("This firewall", null, null, h("dl", {}, facts().map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
+      part("Who can reach what", null, null,
+        h("p", { className: "soft" }, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
           h("thead", {}, h("tr", {}, h("td", {}), shown.map((z) => h("th", { scope: "col" }, `to ${z}`, h("small", {}, ZONE_HELP[z]))))),
           h("tbody", {}, shown.map((from) => h("tr", {}, h("th", { scope: "row" }, `from ${from}`), shown.map((to) => h("td", {}, crossing(from, to)))))))),
-        h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic.")),
-      h("p", {}, `${live.confirmed ? `Version ${live.confirmed} is saved` : "No version is saved yet"}. ${count(draft.rules, "rule")}, ${count(draft.port_forwards, "port forward")}, ` +
-        `${count(draft.isolated_devices, "isolated device")}, ${count(draft.guest_networks, "guest network")}.`),
+        h("p", { className: "soft" }, "IPv6: blocked. Devices on the same network talk to each other directly, so the firewall cannot block that traffic."))),
       live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
       part("Recently blocked", null, button("Open the log", () => go("Log"), "reading"), trafficTable(traffic.filter((t) => t.action !== "allow").slice(0, 5), "Nothing was blocked since the last start.")),
       part("Interfaces", "Choose which zone each network port belongs to, and give it an address. A port without a zone is blocked.", null,
@@ -948,6 +951,23 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
+const ICONS = {
+  Overview: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
+  Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+  VPN: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", Templates: "M13 3 5 14h6l-1 7 8-11h-6z", Log: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
+  Backup: "M12 4v11M7.5 11 12 15.5 16.5 11M4 20h16", History: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
+  Users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3.5 2.6 3.5 5.5",
+};
+
+function icon(name) {
+  const [svg, path] = ["svg", "path"].map((tag) => document.createElementNS("http://www.w3.org/2000/svg", tag));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
 function go(name) { page = name; everything = { Log: null, History: null }; if (["History", "Log", "Overview", "DHCP and DNS", "VPN", "Users"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
@@ -955,10 +975,9 @@ function render() {
   if (!pages().includes(page)) page = "Overview";
   const main = h("main", {}, bar(), ...PAGES[page]().filter(Boolean));
   app.replaceChildren(h("div", { className: "frame" },
-    h("nav", { ariaLabel: "Pages" }, h("strong", {}, "Firewall"),
-      pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, name)),
-      h("div", { className: "who" }, h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && [h("br", {}), `${session.role}${canChange() ? "" : ", read only"}`]),
-        button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"))),
+    h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
+      button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain")),
+    h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name))),
     canChange() ? main : readOnly(main)));
   const again = focused && [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused);
   if (again) again.focus();

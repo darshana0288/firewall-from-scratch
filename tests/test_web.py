@@ -327,7 +327,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/session", Cookie="__Host-fwcore=x; =;")[0], 200)
 
     def test_pages_and_headers(self):
-        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root"), ("/firewall.svg", "<svg")):
+        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root")):
             status, body = self.request("GET", path)
             self.assertEqual((status, text in body), (200, True))
             self.assertIn("default-src 'none'", self.reply.headers["Content-Security-Policy"])

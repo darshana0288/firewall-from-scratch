@@ -74,6 +74,25 @@ user, with the role Admin. On the live page, the search for 10.8.0.2 in the log 
 "What changed" for version 23 listed exactly the VPN, its device and its rule. Roles were tested by sending every request
 as each role: an auditor and an operator get a refusal for each one above their role.
 
+## Package
+
+2026-12-29, in virtual machines with a clean Ubuntu 24.04 and 26.04 (`tests/package/run.sh`), with real restarts:
+
+- Installing changes no rules and leaves routing alone. A configuration with a port address, DHCP, DNS, a static route and
+  the VPN is applied and kept. After a restart everything is back, and the rules load before the network starts.
+- Removing takes away the rules, services, program and VPN, and routing is as before. Installing again brings the settings
+  back when asked. After `apt purge` and a restart, the machine is as it was before the first installation.
+- An MVP with a login and rules is upgraded in place: the same rules and version stay in use, also after a restart, the
+  login becomes an admin, and no file of the old installation is left.
+
+On the lab VM, 23:05 New York time: the package replaced the installation made by `install.sh`. The rules did not change,
+version 23 stayed in use, and all four services run.
+
+## New look
+
+2026-12-29: Darshana did not like the first sign-in screen, with a dark background and a drawing. It is now a plain light form,
+and all pages have the same light, simple look. The browser tests of every page passed again, on wide and phone screens.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".

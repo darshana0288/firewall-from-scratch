@@ -14,6 +14,7 @@ state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share
 page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
 version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
 running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns; }
+network() { ip -br addr show vpn0 | grep 10.8.0.1 && ip -br addr show "$lan" | grep 192.168.77.1/24 && ip route | grep "10.20.0.0/16 via 192.168.77.2"; }
 wait_for_page() { for _ in $(seq 60); do [ "$(page)" = 200 ] && return; sleep 1; done; return 1; }
 keep() { # apply a configuration and confirm it over a new connection
     fwctl apply "$1" > applied.log 2>&1 || { cat applied.log; return 1; }
@@ -46,16 +47,17 @@ case $stage in
     cat > config.json <<EOF
 {"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
  "interface_addresses": {"$lan": {"mode": "static", "address": "192.168.77.1/24"}}, "network_services": {"$lan": {"dhcp": {"from": "192.168.77.100", "to": "192.168.77.199"}}},
- "dns_servers": ["1.1.1.1"], "vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.7"}}
+ "dns_servers": ["1.1.1.1"], "routes": [{"name": "branch", "destination": "10.20.0.0/16", "gateway": "192.168.77.2"}], "vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.7"}}
 EOF
     check "applies and keeps a configuration" keep config.json
     check "helper, web page, DHCP and DNS run" running
-    check "the VPN and the address are there" sh -c "ip -br addr show vpn0 | grep 10.8.0.1 && ip -br addr show $lan | grep 192.168.77.1"
+    check "the VPN, the address and the route are there" network
     rules > rules.txt
     next 2 ;;
 2)
     check "services run after a restart" wait_for_page
     check "helper, web page, DHCP and DNS run" running
+    check "the VPN, the address and the route are there" network
     check "the rules load at the start" sh -c "nft -s list ruleset | diff rules.txt -"
     check "the rules load before the network" python3 -c "
 import subprocess

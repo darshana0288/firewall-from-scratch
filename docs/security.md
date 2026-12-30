@@ -24,7 +24,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - The role is checked by the web app, not by the privileged helper. Whoever takes over the web app has every role.
 - A login link is a key: whoever opens it first gets the login. It works once, for 24 hours, and only from a network that can reach the page. A new link for the same user ends the old one.
 - Devices on the same network talk directly. Isolation cannot stop that.
-- The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*.network` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
+- The helper may write to `/etc/systemd/network`, to set port addresses. It writes only `05-fwcore-*` files, from checked values. In `/etc/fwcore` it writes the settings for DHCP and DNS.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
 - Who holds the settings file of a VPN device is that device. Delete the device on the page if a phone or laptop is lost. A device can also be added with a key it made itself, and then its private key never leaves it.
 - A backup does not hold the private key of the VPN. After a restore on a new machine, every VPN device needs new settings.
@@ -34,5 +34,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - Name lookups to the internet are not encrypted.
 - A device is known by its IP address. If it changes the address, isolation no longer applies.
 - IPv6 is blocked, not filtered.
+- The `.deb` file is not signed. Get it from a place you trust, or build it yourself: the same source always gives the same file.
+- Removing the package removes the protection: after that, nothing is filtered.
 - Someone with root on the machine, or access to its disk, controls the firewall.
 - A backup holds no login, phone secret or private key, but it does show your network layout. Keep it private.

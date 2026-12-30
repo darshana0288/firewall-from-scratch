@@ -10,7 +10,7 @@ This guide goes from a fresh Ubuntu machine to a working network, and then cover
 
 ## 1. Install and sign in
 
-    sudo apt install ./fwcore_1.0.0~rc1_all.deb
+    sudo apt install ./fwcore_1.0.0~rc2_all.deb
 
 At the end it prints one link for every address of the machine. Copy the whole link for the network your computer is in, and
 open it in your browser. The browser warns about the certificate, because the firewall made it itself. Then choose a password and scan the code with your phone.

@@ -98,6 +98,13 @@ These settings are part of a version, so they are applied and undone together wi
 dnsmasq does not start, the change is undone at once. The rules open the two ports only where the service is on.
 Guests may use it. Isolated devices may still ask for an address, but nothing else.
 
+## Package
+
+`build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and four services in one `.deb`.
+Installing or updating restarts the helper and the web app, and never touches the rules. Before the package is removed,
+it deletes our table and the VPN interface, and sets packet forwarding back to what it was before the first installation.
+Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt purge` deletes them.
+
 ## Order of checks in the rules
 
 IPv6 block, isolated devices, open connections, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
