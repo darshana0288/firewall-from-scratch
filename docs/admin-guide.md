@@ -63,7 +63,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 
 ## More networks
 
-- **VLANs** (Network): several separate networks on one cable. Your switch or access point must use the same numbers.
+- **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS. Your switch or access point must use the same numbers.
 - **Second internet connection** (Network, **Internet (WAN)**): the list shows the ports that lead to the internet. Under **Add another internet port**, choose a port to turn it into a WAN, and set its address. With two, choose the **Main internet port**. The other one is then the backup.
   The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.

@@ -494,6 +494,51 @@ function editAddress(name) {
   });
 }
 
+// Everything that a new VLAN needs, in one form. Each part can be changed later in its own place.
+function addVlan() {
+  const tagged = new Set(draft.vlans.map(vlanPort)), wan = (port) => draft.interfaces[port] === "WAN";
+  const choices = Object.keys(draft.interface_addresses).filter((port) => !tagged.has(port)).sort((a, b) => wan(a) - wan(b) || a.localeCompare(b));
+  const used = new Set([...Object.values(draft.interface_addresses).map((plan) => plan.address || ""), ...live.interfaces.flatMap((i) => i.addresses)].map((text) => text.split(".").slice(0, 3).join(".")));
+  const networkFor = (id) => {
+    const numbers = [...(id >= 1 && id <= 254 ? [id] : []), ...Array.from({ length: 245 }, (_, n) => n + 10)];
+    const free = numbers.find((n) => !used.has(`192.168.${n}`));
+    return free ? `192.168.${free}.1/24` : "";
+  };
+  const address = input("address"), from = input("from"), to = input("to");
+  // The suggestions follow the number and the address, until somebody types something else.
+  const typed = new Set();
+  for (const box of [address, from, to]) box.addEventListener("input", () => typed.add(box));
+  const suggest = (box, value) => { if (!typed.has(box)) box.value = value; };
+  const suggestRange = () => {
+    const base = /^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+\/24$/.exec(address.value.trim());
+    suggest(from, base ? `${base[1]}.100` : "");
+    suggest(to, base ? `${base[1]}.199` : "");
+  };
+  address.addEventListener("input", suggestRange);
+  const range = h("div", { className: "stack" }, field("First address to give out", from), field("Last address to give out", to));
+  dialog("Add VLAN", (close) => form([
+    field("Name", input("name"), "For example guests or cameras"),
+    field("VLAN number", input("id", { inputMode: "numeric", oninput: (e) => { suggest(address, networkFor(Number(e.target.value))); suggestRange(); } }), "1 to 4094. Set the same number on your switch, WiFi network or virtual machine"),
+    field("On port", h("select", { name: "port" }, choices.map((port) => h("option", { value: port }, draft.interfaces[port] ? `${port} (${draft.interfaces[port]})` : port)))),
+    field("Zone", h("select", { name: "zone" }, ["LAN", "DMZ", "MGMT"].map((zone) => h("option", { value: zone }, `${zone}: ${ZONE_HELP[zone]}`))), "The rules of this zone count for the VLAN"),
+    field("Address of the firewall in this VLAN", address, "Every VLAN needs its own network. The suggestion is free"),
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "dhcp", checked: true, onchange: (e) => { range.hidden = !e.target.checked; } }), "Give devices an address and answer name lookups (DHCP and DNS)"),
+    range,
+  ], "Save to draft", async (data) => {
+    const text = (key) => data.get(key).trim(), item = { name: text("name"), port: text("port"), id: numberOr(text("id")) }, name = vlanPort(item);
+    refuseTwice("vlans", item, null);
+    if (draft.interfaces[name] || planned(draft, name)) throw new Error(`${name} is already in use. Choose another VLAN number.`);
+    const before = clone(draft);
+    draft.vlans.push(item);
+    draft.interfaces[name] = text("zone");
+    draft.interface_addresses[name] = { mode: "static", address: text("address") };
+    if (data.has("dhcp")) draft.network_services[name] = { dhcp: { from: text("from"), to: text("to") } };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
 /* ---------- DHCP and DNS ---------- */
 
 const serviceText = (s) => !s ? "Off" : s.dhcp ? `DNS, and addresses ${s.dhcp.from} to ${s.dhcp.to}` : "DNS only";
@@ -840,8 +885,8 @@ const PAGES = {
               h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
-      part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Give it a zone and an address above. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
-        Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
+      part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
+        Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", addVlan),
         table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
           Object.keys(draft.interface_addresses).length ? "No VLANs." : "To add one, first give a port a fixed or automatic address above.")),
       part("Static routes", "Needed only if another router in your network leads to more networks. A rule must still allow the traffic, also within one zone.",
