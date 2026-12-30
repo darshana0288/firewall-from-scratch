@@ -191,29 +191,6 @@ function numberOr(text) {
 }
 const ports = (text) => text.split(",").map(numberOr).filter((p) => p !== "");
 
-// Where a name is used, so it is not deleted from under a rule.
-function usedBy(kind, name) {
-  const places = [];
-  if (kind === "services") {
-    draft.rules.forEach((r) => (r.services || []).includes(name) && places.push(`rule ${r.name}`));
-    draft.wan_choices.forEach((c) => (c.services || []).includes(name) && places.push(`internet choice ${c.name}`));
-  }
-  if (kind === "addresses" || kind === "address_groups") {
-    draft.rules.forEach((r) => [...(r.source || []), ...(r.destination || [])].includes(name) && places.push(`rule ${r.name}`));
-    draft.address_groups.forEach((g) => g.members.includes(name) && places.push(`group ${g.name}`));
-    if (draft.isolated.includes(name) || draft.isolated_devices.some((d) => d.address === name)) places.push("isolated devices");
-    dnsFilter().allow_for.forEach((e) => e.devices.includes(name) && places.push(`allowed site ${e.site}`));
-    draft.wan_choices.forEach((c) => [...(c.source || []), ...(c.destination || [])].includes(name) && places.push(`internet choice ${c.name}`));
-    draft.limits.forEach((l) => (l.devices || []).includes(name) && places.push(`speed limit ${l.name}`));
-    draft.network_templates.forEach((t) => (t.devices || []).includes(name) && places.push(`network template ${t.name}`));
-    draft.friction.forEach((d) => slowDevices(d).includes(name) && places.push(`Friction Mode ${d.name}`));
-    if (dnsFilter().skip.includes(name)) places.push("devices without the ad filter");
-  }
-  if (kind === "vpn_services") draft.network_templates.forEach((t) => t.service === name && places.push(`network template ${t.name}`));
-  if (kind === "vlans" && draft.network_services[vlanPort(draft.vlans.find((v) => v.name === name))]) places.push("DHCP and DNS");
-  return places;
-}
-
 // Everything that is set for a VLAN goes along when its port or number changes, and goes away with it.
 const vlanPort = (v) => `${v.port}.${v.id}`;
 function moveVlan(from, to = null) {
@@ -427,16 +404,6 @@ function edit(kind, index = null, preset = {}) {
   }, close));
 }
 
-function remove(kind, index) {
-  const { name } = draft[kind][index], places = usedBy(kind, name);
-  if (places.length) {
-    return dialog(`${name} is in use`, (close) => [h("p", {}, `Remove it from ${places.join(", ")} first.`), h("div", { className: "actions" }, button("Close", close, "main"))]);
-  }
-  if (kind === "vlans") moveVlan(vlanPort(draft.vlans[index]));
-  draft[kind].splice(index, 1);
-  save();
-}
-
 function table(kind, columns, empty, ordered = false, editable = true) {
   const items = draft[kind];
   if (!items.length) return h("p", { className: "soft" }, empty);
@@ -566,11 +533,17 @@ function editService(name) {
       range,
     ], "Save to draft", async (data) => {
       const before = clone(draft), text = (key) => data.get(key).trim();
-      if (!data.get("mode")) {
+      const saved = data.get("mode") === "dhcp" ? [] : draft.reservations.filter((r) => isInside(r.address, address));
+      const work = (notes = []) => {
+        if (saved.length) notes.push(`${saved.length === 1 ? "The fixed address" : "The fixed addresses"} of ${saved.map((r) => r.name).join(", ")} ${saved.length === 1 ? "is" : "are"} deleted, because only DHCP can give them.`);
+        draft.reservations = draft.reservations.filter((r) => !saved.some((other) => other.name === r.name));
+        if (data.get("mode")) { draft.network_services[name] = {}; return; }
         delete draft.network_services[name];
         networkOff("dns_filter", name);
         networkOff("activity", name);
-      }
+      };
+      if (saved.length) { close(); return askRemoval(`Turn DHCP off on ${networkName(name)}?`, "Turn it off", work); }
+      if (!data.get("mode")) work();
       else draft.network_services[name] = data.get("mode") === "dhcp" ? { dhcp: { from: text("from"), to: text("to") } } : {};
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
       close();
@@ -882,7 +855,12 @@ const PAGES = {
             const vlan = draft.vlans.find((v) => vlanPort(v) === name);
             return h("tr", {}, h("td", {}, name, vlan && [h("br", {}), h("small", {}, `VLAN ${vlan.name}`)]), h("td", {}, found ? (found.up ? "Connected" : "Down") : vlan ? "Not applied yet" : "Missing"), h("td", { className: "address" }, h("div", {}, showAddress(name)),
               draft.interfaces[name] && button("Change", () => editAddress(name), "plain", { ariaLabel: `Change the address of ${name}` })),
-              h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => setZone(name, e.target.value) },
+              h("td", {}, h("select", { ariaLabel: `Zone of ${name}`, onchange: (e) => {
+                const value = e.target.value;
+                if (value || draft.interfaces[name] === "WAN") return setZone(name, value);
+                e.target.value = draft.interfaces[name] || "";  // the question can be answered with no
+                stopUsing(name);
+              } },
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
       part("VLANs", "A VLAN is a separate network on the same cable. Your switch or access point puts devices in it by its number. Devices in different VLANs reach each other only if a rule allows it, also within one zone.",
@@ -1009,7 +987,7 @@ const PAGES = {
   },
   VPN: () => [
     h("h1", {}, "VPN"),
-    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main"),
+    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", [draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")],
       h("p", {}, !draft.vpn ? "The VPN is not set up yet." : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
         !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),

@@ -38,6 +38,7 @@ FILES = {
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/policies.js": ("policies.js", "text/javascript; charset=utf-8"),
+    "/removing.js": ("removing.js", "text/javascript; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }

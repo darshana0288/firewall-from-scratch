@@ -205,6 +205,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    Installed on the lab VM. Not seen yet: the firewall turning it off after a real restart of a Hyper-V machine, because it was already off there.
 7. 1.3.0~rc3 (2026-12-30) adds only one form for a new VLAN on the web page. 207 unit and web tests passed, and in a browser: suggestions, an address and a number already in use,
    a wrong number, and a VLAN without DHCP. The package tests were not run again, because nothing outside the web page changed since rc2.
+8. On 2026-12-30 the DNS of the networks with the ad filter stopped after larger lists (adult, gambling, threats) were turned on together with the page for blocked sites, and one update waited 90 seconds for the filter.
+   The names that lead to the page were given to dnsmasq as servers, and it compares each new server with all the others: 40,000 names took 3 seconds, 400,000 took longer than the test waited. Fixed in 1.3.0~rc4: they are given as addresses.
+   A new test loads 300,000 names, changes a list while the filter runs, and stops it. The filter also gets at most 10 seconds to stop now.
+9. 1.3.0~rc5 deletes things together with what needs them, after one question. Tested in a browser with a VLAN that a rule, group, template, speed limit, port forward, decoy, reservation and Friction Mode depended on: the firewall accepted every result.
 
 ## Known limits
 

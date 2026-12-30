@@ -64,6 +64,8 @@ lookups. **Always this address** next to a device reserves its address, which yo
 ## More networks
 
 - **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS. Your switch or access point must use the same numbers.
+- **Deleting** something that other settings need, such as a VLAN, the VPN or a group: one window lists everything that changes with it, and one click does it. A rule that was only for the deleted thing is deleted too,
+  because an empty rule would count for everyone. What is set for the devices of a VLAN goes along to the main network on the same port. The devices themselves follow when you take the VLAN number away on your switch, WiFi or virtual machine.
 - **Second internet connection** (Network, **Internet (WAN)**): the list shows the ports that lead to the internet. Under **Add another internet port**, choose a port to turn it into a WAN, and set its address. With two, choose the **Main internet port**. The other one is then the backup.
   The firewall checks both every 5 seconds. It moves over after about 15 seconds without an answer, and back when the first one works again.
   Open downloads and calls break at that moment. People outside, such as your VPN devices, must use the address of the connection that works.
