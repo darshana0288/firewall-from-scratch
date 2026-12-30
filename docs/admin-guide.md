@@ -130,6 +130,10 @@ There can be 10 different mixes of allowed sites, because each one is a filter o
 
 **Block apps** on the same page stops an app, such as YouTube or TikTok, for the same networks. An app that is open can go on for a few minutes.
 
+**Safe search** on the same page makes Google, Bing, DuckDuckGo and Brave Search leave out adult results, and turns on the Restricted Mode of YouTube, for the same
+networks. The firewall gives the devices the address of the strict servers that these companies offer for schools and families, so the settings of a browser
+cannot turn it off. Other search engines are not covered; block them under **Always blocked** if you need to. **Devices without the filter** are left out, for example those of the parents.
+
 The lists update themselves every day. A device that asks another DNS server gets its answers from the firewall too, and well-known encrypted DNS
 services are refused, so that the browser goes back to the normal way. A device with a VPN of its own goes around the filter.
 

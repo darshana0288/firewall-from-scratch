@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from . import safesearch
 from .apps import APP_OF, APPS
 from .model import FILTER_PORT, PAGE_ADDRESS, VPN_INTERFACE, WATCH_PORT, Config
 from .store import write_file
@@ -71,6 +72,8 @@ def render(config: Config) -> dict[str, str]:
         if config.block_page and VPN_INTERFACE not in chosen.networks:  # a VPN device sends that address elsewhere
             wanted["page"] = True
         wanted |= {"apps": chosen.apps, "own": chosen.block}
+        if chosen.safe:
+            wanted["safe"] = chosen.safe
         if config.blocked:
             wanted["record"] = True
     if watch:  # the monitor needs the names that these devices look up
@@ -95,14 +98,17 @@ def _under(name: str, domains: set[str]) -> bool:
     return False
 
 
-def servers(blocked: set[str], allow, block, page=frozenset()) -> str:
+def servers(blocked: set[str], allow, block, page=frozenset(), safe=()) -> str:
     """The names as settings for dnsmasq. The longest match counts there, so an allowed name can be under a blocked one.
     In block are the names that the admin typed, which stay blocked also under an allowed one.
-    Names in page lead to the page for blocked sites; the others do not exist."""
+    Names in page lead to the page for blocked sites; the others do not exist.
+    Names in safe lead to the strict server of a search engine, unless they are blocked."""
     allowed = set(allow)
     names = {name for name in blocked if not _under(name, allowed)} | (set(block) - allowed)
     lines = [f"server=/{name}/{PAGE_DNS if name in page else ''}" for name in sorted(names | set(CANARIES))]
-    return "\n".join([*lines, *(f"server=/{name}/#" for name in sorted(allowed - names))]) + "\n"
+    strict = {name for name in safe if not _under(name, names) or _under(name, allowed)} - names
+    lines += [f"server=/{name}/127.0.0.1#{safesearch.PORT}" for name in sorted(strict)]
+    return "\n".join([*lines, *(f"server=/{name}/#" for name in sorted(allowed - names - strict))]) + "\n"
 
 
 def fetch(url: str) -> str:
@@ -353,7 +359,7 @@ def _tell_systemd(message: str) -> None:
 
 def serve(settings: str, state: str, run: str) -> int:
     """Run until stopped. Ends with an error if dnsmasq ends, so that systemd starts both again."""
-    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], "listen": [], "sites": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
+    wanted = {"networks": [], "lists": [], "allow": [], "block": [], "watch": [], "watch_addresses": [], "page": False, "record": False, "apps": [], "own": [], "exceptions": [], "listen": [], "sites": [], "safe": [], **json.loads(Path(settings).read_text(encoding="utf-8"))}
     lists, names_of = Lists(Path(state), wanted["lists"]), Names([])
     reason = functools.lru_cache(4096)(lambda name: why(name, wanted, lists))
 
@@ -367,7 +373,7 @@ def serve(settings: str, state: str, run: str) -> int:
     # One dnsmasq for each: its port, its names, and what it allows.
     filters = [(FILTER_PORT, Path(run) / "names.conf", wanted["allow"])] if wanted["networks"] else []
     filters += [(each["port"], Path(run) / f"names-{each['port']}.conf", [*wanted["allow"], *each["allow"]]) for each in wanted["exceptions"]]
-    size, allowed = 0, {}
+    size, allowed, strict = 0, {}, safesearch.names(wanted["safe"])
 
     def write_names() -> None:
         nonlocal size, allowed
@@ -375,7 +381,7 @@ def serve(settings: str, state: str, run: str) -> int:
         page_names = lists.names(NO_PAGE) | set(wanted["block"]) if wanted["page"] else set()
         blocked = lists.names() | set(wanted["block"]) - set(wanted["own"])
         for port, file, allow in filters:
-            text = servers(blocked, allow, wanted["own"], page_names)
+            text = servers(blocked, allow, wanted["own"], page_names, strict)
             if port == FILTER_PORT:
                 size = text.count("\n")
             write_file(file, text, 0o640)
@@ -383,6 +389,8 @@ def serve(settings: str, state: str, run: str) -> int:
         allowed = {name: reason(name) for _, _, allow in filters for name in allow}
 
     commands = []
+    if strict:
+        safesearch.Safe(wanted["safe"]).serve()
     if wanted["page"]:
         host, _, port = PAGE_DNS.partition("#")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

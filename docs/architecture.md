@@ -20,7 +20,7 @@ flowchart LR
 | Engine | `engine.py` | Safe apply: countdown, confirm, rollback, boot, recovery. |
 | Addresses | `addresses.py` | Turns the port addresses into files for systemd-networkd. |
 | DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
-| DNS filter | `filter.py`, `apps.py` | Blocks names, and knows which names belong to which app. |
+| DNS filter | `filter.py`, `apps.py`, `safesearch.py` | Blocks names, knows which names belong to which app, and leads search engines to their strict servers. |
 | Countries | `countries.py` | Reads the list of countries and their addresses. |
 | Measurements | `monitor.py` | Counts, pings, and keeps the figures, activity and alerts. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
@@ -136,6 +136,8 @@ answers although it is not the main one, because its `rp_filter` is set to 2 (lo
 whatever server it was meant for. The names to block are a file that dnsmasq reads again without a gap when a list changes. Everything else goes
 on to the normal DNS service. If the filter fails, the change that turned it on is undone, like any other.
 The lists come from the HaGeZi project. A failed download keeps the previous list. The package itself holds no lists.
+For safe search, dnsmasq asks a small DNS server in the same service (127.0.0.1, port 5303) about these names. It answers with the address of the strict server,
+such as `forcesafesearch.google.com`, and with a failure if it can't find that one, never with the normal address.
 Port 853 and the well-known public DNS servers on port 443 are refused for these networks.
 
 ## Measurements and activity

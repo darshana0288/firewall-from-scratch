@@ -59,6 +59,10 @@ answers() {  # what the device gets for a name: the page, or not the page. A tes
     done
     cat answer.log; return 1
 }
+strict() {
+    ip netns exec pc python3 -c 'import socket; print(socket.gethostbyname("www.bing.com"), socket.gethostbyname("maps.bing.com"))' > answer.log 2>&1
+    grep -q "^151.101.1.2 151.101.1.1$" answer.log || { cat answer.log; return 1; }
+}
 slowed() {
     for _ in $(seq 40); do
         ip netns exec pc python3 -c 'import socket; print(socket.gethostbyname("www.reddit.com"))' > answer.log 2>&1
@@ -127,10 +131,11 @@ EOF
     # A DNS server that knows every name, because this machine may have no internet.
     ip netns add far; ip link add far0 type veth peer name eth0 netns far; ip addr add 100.64.9.1/24 dev far0; ip link set far0 up
     ip -n far addr add 100.64.9.2/24 dev eth0; ip -n far link set eth0 up; ip -n far link set lo up
-    ip netns exec far dnsmasq --conf-file=/dev/null --no-resolv --address=/#/151.101.1.1 --pid-file=/run/far.pid
-    sed 's/"1.1.1.1"/"100.64.9.2"/; s/"version": 1,/"version": 1, "friction": [{"name": "kids", "devices": ["kids"], "sites": ["reddit.com"], "works": 2, "stops": 60}],/' allowed.json > friction.json
+    ip netns exec far dnsmasq --conf-file=/dev/null --no-resolv --address=/#/151.101.1.1 --address=/strict.bing.com/151.101.1.2 --pid-file=/run/far.pid
+    sed 's/"1.1.1.1"/"100.64.9.2"/; s/"version": 1,/"version": 1, "friction": [{"name": "kids", "devices": ["kids"], "sites": ["reddit.com"], "works": 2, "stops": 60}],/; s/"dns_filter": {/"dns_filter": {"safe": ["search"], /' allowed.json > friction.json
     check "applies Friction Mode for one site and a group" keep friction.json
     check "it holds back this site for this device" slowed
+    check "safe search leads to the strict server" strict
     kill "$(cat /run/far.pid)"; ip netns delete far
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json

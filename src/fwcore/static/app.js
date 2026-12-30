@@ -533,10 +533,14 @@ const LISTS = {
   ads: ["Ads and trackers", "Rarely breaks a site"], ads_strict: ["More ads and trackers", "Can break some sites and apps"],
   threats: ["Dangerous sites", "Malware, phishing and scams"], adult: ["Adult sites"], gambling: ["Gambling"], social: ["Social networks", "Facebook, Instagram, TikTok and others stop working"],
 };
+const SAFE = { search: ["Safe search", "Google, Bing, DuckDuckGo and Brave Search leave out adult results. Other search engines are not covered"],
+  youtube: ["YouTube Restricted Mode", "Hides videos that are not for children, and all comments"] };
 const BLOCKABLE = ["YouTube", "Netflix", "Disney+", "Prime Video", "Twitch", "Spotify", "Facebook", "Instagram", "WhatsApp", "TikTok", "Snapchat", "X", "Reddit", "Discord", "Telegram", "Steam", "Xbox", "PlayStation", "ChatGPT"];
-const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], allow_for: [], ...config.dns_filter });
+const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], allow_for: [], safe: [], ...config.dns_filter });
 const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
 const toggled = (list, item, on) => on ? [...list, item] : list.filter((other) => other !== item);
+// A control stays on the page while it looks the same, so what it does must start from the draft of that moment.
+const toggleFilter = (key, name, on) => setFilter({ [key]: toggled(dnsFilter()[key], name, on) });
 
 // Takes a network out of the ad filter or the activity, and says if it was in there.
 function networkOff(key, name) {
@@ -874,15 +878,19 @@ const PAGES = {
         part("Networks", "Every device in a network that is on gets no answer when it looks up an ad server, so the ad does not load. Nothing is installed on the devices.", null,
           names.length ? simpleTable(["Network", "Zone", "Block ads and trackers"], names.map((name) => [
             [name === VPN ? "VPN" : name, vlan(name) && [h("br", {}), h("small", {}, `VLAN ${vlan(name).name}`)]], zoneOf(name),
-            h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ads on ${name}`, checked: now.networks.includes(name), onchange: (e) => setFilter({ networks: toggled(now.networks, name, e.target.checked) }) }),
+            h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ads on ${name}`, checked: now.networks.includes(name), onchange: (e) => toggleFilter("networks", name, e.target.checked) }),
               now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet")),
           ])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."))),
       part("What to block", null, null, h("div", { className: "options" }, Object.entries(LISTS).map(([name, [title, note]]) => h("label", { className: "check", "data-at": `list:${name}` },
-        h("input", { type: "checkbox", checked: now.lists.includes(name), onchange: (e) => setFilter({ lists: toggled(now.lists, name, e.target.checked) }) }),
+        h("input", { type: "checkbox", checked: now.lists.includes(name), onchange: (e) => toggleFilter("lists", name, e.target.checked) }),
         h("span", {}, title, h("br", {}), h("small", { className: "soft" }, [note, listState(name)].filter(Boolean).join(". ")))))),
       h("p", { className: "soft" }, "The lists come from the ", h("a", { href: "https://github.com/hagezi/dns-blocklists", target: "_blank", rel: "noopener" }, "HaGeZi project"), " and update themselves every day.")),
+      part("Safe search", "For the devices in the networks above. The settings of the browser cannot turn it off. A browser that is open can go on for a few minutes.", null, h("div", { className: "options" }, Object.entries(SAFE).map(([name, [title, note]]) => h("label", { className: "check" },
+        h("input", { type: "checkbox", checked: now.safe.includes(name), onchange: (e) => toggleFilter("safe", name, e.target.checked) }),
+        h("span", {}, title, h("br", {}), h("small", { className: "soft" }, note))))),
+        !now.networks.length && now.safe.length > 0 && h("p", { className: "notice" }, "Turn on a network above, otherwise this does nothing.")),
       part("Block apps", "The app and its website stop working for the devices in the networks above. An app that is open can go on for a few minutes.", null,
-        h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check", "data-at": `app:${name}` }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => setFilter({ apps: toggled(now.apps, name, e.target.checked) }) }), name))),
+        h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check", "data-at": `app:${name}` }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => toggleFilter("apps", name, e.target.checked) }), name))),
         !now.networks.length && now.apps.length > 0 && h("p", { className: "notice" }, "Turn on a network above, otherwise nothing is blocked.")),
       part("Allowed sites", "Exceptions from the lists and apps above, for every device or only for some. After you apply, a device can need a few minutes and a new browser window to notice.", button("Allow a site", () => allowSite()), exceptionTable(),
         changingAddresses(now.allow_for.flatMap((e) => e.devices))),
@@ -899,19 +907,19 @@ const PAGES = {
     ];
   },
   Countries() {
-    const now = { codes: [], incoming: true, outgoing: true, show: false, ...draft.countries }, list = places || { codes: [] };
-    const set = (changes) => { const next = { ...now, ...changes }; draft.countries = next.codes.length || next.show ? { ...next, codes: [...next.codes].sort() } : null; save(); };
+    const chosen = () => ({ codes: [], incoming: true, outgoing: true, show: false, ...draft.countries }), now = chosen(), list = places || { codes: [] };
+    const set = (changes) => { const next = { ...chosen(), ...changes }; draft.countries = next.codes.length || next.show ? { ...next, codes: [...next.codes].sort() } : null; save(); };
     const byName = (codes) => codes.map((code) => [code, countryName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
     const direction = now.incoming && now.outgoing ? "both" : now.incoming ? "incoming" : "outgoing";
     return [
       h("h1", {}, "Countries"),
       part("Blocked countries", "No connection from or to servers in these countries. Many sites use servers in several countries, so a block can break more than you expect. Someone who uses a VPN or a server elsewhere is not stopped by this.", null,
         h("div", { className: "filters" },
-          field("Block a country", h("select", { ariaLabel: "Block a country", onchange: (e) => e.target.value && set({ codes: [...now.codes, e.target.value] }) },
+          field("Block a country", h("select", { ariaLabel: "Block a country", onchange: (e) => e.target.value && set({ codes: [...chosen().codes, e.target.value] }) },
             h("option", { value: "" }, "Choose…"), byName(ALL_COUNTRIES.filter((code) => !now.codes.includes(code))).map(([code, name]) => h("option", { value: code }, name)))),
           now.codes.length > 0 && field("Direction", h("select", { ariaLabel: "Direction", onchange: (e) => set({ incoming: e.target.value !== "outgoing", outgoing: e.target.value !== "incoming" }) },
             [["both", "From and to these countries"], ["incoming", "Only connections from there"], ["outgoing", "Only connections to there"]].map(([value, text]) => h("option", { value, selected: value === direction }, text))))),
-        simpleTable(["Country", "Code", ""], byName(now.codes).map(([code, name]) => [name, code, button("Remove", () => set({ codes: now.codes.filter((c) => c !== code) }), "plain danger", { ariaLabel: `Remove ${name}` })]), "No country is blocked."),
+        simpleTable(["Country", "Code", ""], byName(now.codes).map(([code, name]) => [name, code, button("Remove", () => set({ codes: chosen().codes.filter((c) => c !== code) }), "plain danger", { ariaLabel: `Remove ${name}` })]), "No country is blocked."),
         h("label", { className: "check" }, h("input", { type: "checkbox", checked: now.show, onchange: (e) => set({ show: e.target.checked }) }), "Show the country of each address in the log"),
         active().countries && h("p", { className: list.problem ? "error" : "soft" }, list.month ? `The list is from ${new Date(`${list.month}-15T12:00`).toLocaleString(undefined, { month: "long", year: "numeric" })}. It updates every month.` : list.problem ? `The list could not be downloaded: ${list.problem}. Nothing is blocked yet. The firewall tries again every hour.` : "The list is downloading. Nothing is blocked yet."),
         countryCredit()),

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from .schedule import DAYS, Schedule, minutes
 
 from .apps import APPS, SHARED
+from .safesearch import SAFE
 
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
@@ -170,6 +171,7 @@ class DnsFilter:
     apps: tuple[str, ...]  # blocked too, by the names of their servers
     skip: tuple[Range, ...]  # devices without the filter
     skip_macs: tuple[str, ...] = ()
+    safe: tuple[str, ...] = ()  # which sites must leave out what is not for children
     allow_for: tuple[tuple[tuple[Range, ...], tuple[str, ...], str], ...] = ()  # (addresses, hardware addresses, site): only these devices may open it
 
     @functools.cached_property
@@ -657,7 +659,7 @@ def _dns_filter(item, services: dict[str, NetworkService], known: dict) -> DnsFi
     if item is None:
         return None
     where = "ad blocking"
-    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "apps": [], "skip": [], "allow_for": []})
+    item = _fields(item, where, (), {"networks": [], "lists": ["ads"], "allow": [], "block": [], "apps": [], "skip": [], "allow_for": [], "safe": []})
     networks, lists = _list(item["networks"], where), _list(item["lists"], where)
     for name in networks:
         if not isinstance(name, str) or name not in services:
@@ -665,6 +667,7 @@ def _dns_filter(item, services: dict[str, NetworkService], known: dict) -> DnsFi
     lists = tuple(_choice(name, f"{where}: lists", LISTS) for name in lists)
     allow, block = _domains(item["allow"], f"{where}: always allowed"), _domains(item["block"], f"{where}: always blocked")
     apps = tuple(dict.fromkeys(_choice(name, f"{where}: apps", APPS) for name in _list(item["apps"], where)))
+    safe = tuple(dict.fromkeys(_choice(name, f"{where}: safe search", SAFE) for name in _list(item["safe"], where)))
     skip, skip_macs = _devices(item["skip"], known, f"{where}: devices without it")
     allow_for = []
     for entry in _list(item["allow_for"], f"{where}: allowed sites"):
@@ -674,7 +677,7 @@ def _dns_filter(item, services: dict[str, NetworkService], known: dict) -> DnsFi
         if not any(found):
             raise ConfigError(f"{where}: choose the devices that may open {site}")
         allow_for.append((*found, site))
-    chosen = DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, apps, skip, skip_macs, tuple(allow_for))
+    chosen = DnsFilter(tuple(sorted(set(networks))), tuple(dict.fromkeys(lists)), allow, block, apps, skip, skip_macs, safe, tuple(allow_for))
     if len({port for port, *_ in chosen.exceptions}) > MOST_EXCEPTIONS:
         raise ConfigError(f"{where}: more than {MOST_EXCEPTIONS} different mixes of allowed sites; put devices in a group and allow the same sites for all of them, or allow some sites for every device")
     return chosen if networks else None

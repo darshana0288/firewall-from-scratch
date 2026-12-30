@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fwcore import filter
+from fwcore import filter, safesearch
 from fwcore.filter import CANARIES, Counter, Lists, Names, Sites, read_list, servers
 
 BIG = "\n".join(f"ad{n}.example.net" for n in range(200))
@@ -28,6 +28,45 @@ class NamesTest(unittest.TestCase):
         text = servers(set(), [], ["casino.example"])
         for name in ("casino.example", *CANARIES):
             self.assertIn(f"server=/{name}/\n", text)
+
+
+class SafeSearchTest(unittest.TestCase):
+    PACKET = b"\x12\x34\x01\x00\0\1\0\0\0\0\0\0"
+
+    def question(self, name, kind=1):
+        return self.PACKET + b"".join(bytes([len(part)]) + part.encode() for part in name.split(".")) + b"\0" + bytes([0, kind, 0, 1])
+
+    def test_a_blocked_site_stays_blocked(self):
+        strict = safesearch.names(["search", "youtube"])
+        text = servers({"youtube.com"}, [], [], safe=strict)
+        self.assertIn("server=/www.google.com/127.0.0.1#5303\n", text)
+        self.assertNotIn("www.youtube.com", text)
+        for allow in ("youtube.com", "www.youtube.com"):  # allowing it does not turn off the strict one
+            self.assertIn("server=/www.youtube.com/127.0.0.1#5303\n", servers({"youtube.com"}, [allow], [], safe=strict))
+            self.assertNotIn("server=/www.youtube.com/#", servers({"youtube.com"}, [allow], [], safe=strict))
+
+    def test_answers_with_the_strict_server(self):
+        asked, now, works = [], [0], [True]
+
+        def ask(packet):
+            name, _, end = safesearch.question_of(packet)
+            asked.append(name)
+            # An answer with another name in front of the address.
+            return packet[:2] + b"\x81\x80\0\1\0\2\0\0\0\0" + packet[12:end] + b"\xc0\x0c\0\5\0\1\0\0\0\1\0\3\1a\0" + b"\1a\0\0\1\0\1\0\0\0\1\0\4\5\6\7\x08" if works[0] else None
+
+        safe = safesearch.Safe(["search"], ask, lambda: now[0])
+        for _ in range(2):
+            answer = safe.answer(self.question("WWW.Bing.com"))
+            self.assertEqual((answer[:2], answer[3], safesearch.addresses_in(answer)), (b"\x12\x34", 0x80, ["5.6.7.8"]))
+        self.assertEqual(asked, ["strict.bing.com"])
+        self.assertEqual(safesearch.addresses_in(safe.answer(self.question("www.bing.com", 28))), [])
+        works[0], now[0] = False, 1000
+        self.assertEqual(safesearch.addresses_in(safe.answer(self.question("www.bing.com"))), ["5.6.7.8"])  # the old one
+        self.assertEqual(safe.answer(self.question("www.google.com"))[3], 0x82)  # a failure, not the normal server
+        safe.answer(self.question("links.duckduckgo.com"))
+        self.assertEqual(asked[-1], "links.duckduckgo.com")
+        for broken in (b"", b"x" * 12, b"x" * 40, self.question("www.bing.com")[:-3]):
+            self.assertIsNone(safe.answer(broken))
 
 
 class SitesTest(unittest.TestCase):

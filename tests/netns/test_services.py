@@ -132,7 +132,7 @@ class ServiceTest(NetLab):
 class FilterTest(ServiceTest):
     """The same, with the DNS filter in front, as the service runs it."""
 
-    FILTER = {"networks": ["lan0"], "lists": ["ads"], "allow": ["good.ads.example.com"], "block": ["casino.example.org"], "skip": [SECOND_PC]}
+    FILTER = {"networks": ["lan0"], "lists": ["ads"], "allow": ["good.ads.example.com"], "block": ["casino.example.org"], "skip": [SECOND_PC], "safe": ["search", "youtube"]}
 
     @classmethod
     def setUpClass(cls):
@@ -158,7 +158,7 @@ class FilterTest(ServiceTest):
 
     @classmethod
     def start(cls, ns, text):
-        super().start(ns, text.replace("except-interface=lo\n", "") + ("address=/example.com/203.0.113.6\n" if ns == "wan" else ""))
+        super().start(ns, text.replace("except-interface=lo\n", "") + ("address=/example.com/203.0.113.6\naddress=/bing.com/203.0.113.7\naddress=/strict.bing.com/203.0.113.8\n" if ns == "wan" else ""))
 
     def load(self, **more):
         super().load(**{"dns_filter": self.FILTER, **more})
@@ -184,6 +184,11 @@ class FilterTest(ServiceTest):
             time.sleep(0.2)
         self.assertIn(["ads.example.com", 2], shown["names"])
         self.assertEqual([d[0] for d in shown["devices"]], [LAN])
+
+    def test_safe_search(self):
+        self.load()
+        for name, device, answer in (("www.bing.com", LAN, "203.0.113.8"), ("maps.bing.com", LAN, "203.0.113.7"), ("www.bing.com", SECOND_PC, "203.0.113.7")):
+            self.assertEqual(self.ask("lan", "dns", "10.1.0.1", name, device), answer, (name, device))
 
     def test_a_site_allowed_for_one_device(self):
         """SECOND_PC and LAN are two devices here, and only one has the exception."""
