@@ -8,6 +8,8 @@ Lab: Ubuntu Server 24.04 on Hyper-V with three adapters (WAN, MGMT, LAN) and a W
 build separate networks inside the VM and send real traffic through the real rules. The CI workflow has not run yet,
 because the project is not on GitHub.
 
+2026-12-30, with the addresses of the network ports: 112 of 112 passed, and the VM's own network was unchanged.
+
 ## Smoke tests with a real client
 
 2026-12-29. The numbers are those in [smoke-tests.md](smoke-tests.md).
@@ -24,6 +26,12 @@ because the project is not on GitHub.
 | 8 | End the isolation | Passed. The client was online again |
 | 9 | Backup and restore | Passed. The deleted rule was back and the client online again |
 | 10 | Restart | Passed. The firewall and the client's internet came back without help. That the rules load before the network was checked in an earlier restart the same day, not again in this one |
+
+## Addresses of the network ports
+
+2026-12-30, on the lab VM from the command line: the LAN port went from 192.168.50.1 to 192.168.60.1. Nobody confirmed
+within the 20 seconds set for the test, and the firewall brought 192.168.50.1 back. The other ports kept their
+addresses. Still open: the same from the web page (steps 10 to 12 of the smoke tests).
 
 ## Findings
 
