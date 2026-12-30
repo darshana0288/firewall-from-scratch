@@ -35,6 +35,9 @@ def render(config: Config) -> dict[str, str]:
             lines += ["DHCP=no", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
             lines += [f"Gateway={item.gateway}"] if item.gateway else []
             lines += [f"DNS={server}" for server in item.dns]
+            for route in config.routes:
+                if route.interface == name:
+                    lines += ["", "[Route]", f"Destination={route.destination}", f"Gateway={route.gateway}"]
         files[f"{PREFIX}{name}{SUFFIX}"] = "\n".join(lines) + "\n"
     for vlan in config.vlans:
         name = vlan.interface

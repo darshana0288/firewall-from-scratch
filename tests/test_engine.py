@@ -67,7 +67,7 @@ class FakeKernel:
         if any(address in self.bad for address in expected.values()):
             raise KernelError("did not get the address")
 
-    def traffic(self, limit):
+    def traffic(self, limit, older=False):
         return [{"action": "deny", "rule": "*default"}][:limit]
 
     def running(self, port):

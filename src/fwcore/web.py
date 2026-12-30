@@ -17,7 +17,8 @@ import segno
 
 from .auth import ROLES, Auth, AuthError, Locked
 from .compiler import compile_config
-from .engine import DEFAULT_SECONDS, ApplyError
+from .diff import compare
+from .engine import DEFAULT_SECONDS, MAX_ENTRIES, ApplyError
 from .helper import SOCKET, ask
 from .model import ConfigError, parse
 from .vpn import device_file
@@ -32,9 +33,10 @@ FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/firewall.svg": ("firewall.svg", "image/svg+xml"),
 }
 _POLICY = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
@@ -295,7 +297,14 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, self._ask("audit_read", limit=300))
 
     def preview(self, data):
-        self._json(200, {"rules": compile_config(parse(data.get("config")))})
+        rules = compile_config(parse(data.get("config")))
+        self._json(200, {"rules": rules, "changes": compare(self._ask("overview")["config"], data["config"])})
+
+    def versions(self, _):
+        self._json(200, self._ask("versions"))
+
+    def compare(self, data):
+        self._json(200, self._ask("compare", old=data.get("old"), new=data.get("new")))
 
     def leases(self, _):
         self._json(200, self._ask("leases"))
@@ -322,6 +331,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def traffic(self, _):
         self._json(200, self._ask("traffic", limit=300))
+
+    def all_traffic(self, _):
+        self._json(200, self._ask("traffic", limit=MAX_ENTRIES, older=True))
+
+    def all_audit(self, _):
+        self._json(200, self._ask("audit_read", limit=MAX_ENTRIES))
 
     def backup(self, _):
         config = self._ask("overview")["config"]
@@ -385,6 +400,10 @@ _ROUTES = {
     ("GET", "/api/leases"): (_Handler.leases, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
     ("GET", "/api/traffic"): (_Handler.traffic, "Auditor"),
+    ("GET", "/api/traffic/all"): (_Handler.all_traffic, "Auditor"),
+    ("GET", "/api/audit/all"): (_Handler.all_audit, "Auditor"),
+    ("GET", "/api/versions"): (_Handler.versions, "Auditor"),
+    ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
     ("POST", "/api/backup"): (_Handler.backup, "Operator"),
     ("POST", "/api/backup/open"): (_Handler.open_backup, "Operator"),

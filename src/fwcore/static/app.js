@@ -9,10 +9,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [],
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], vpn = { devices: [] }, filter = { zone: "", action: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Overview", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -93,7 +93,7 @@ const canChange = () => session.role !== "Auditor";
 const OTP = { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 };
 
 function gate(title, ...content) {
-  app.replaceChildren(h("div", { className: "gate" }, h("h1", {}, title), ...content.filter(Boolean)));
+  app.replaceChildren(h("div", { className: "door" }, h("div", { className: "gate" }, h("p", { className: "product" }, "Firewall"), h("div", { className: "inside" }, h("h1", {}, title), ...content.filter(Boolean)))));
 }
 
 function showLogin() {
@@ -101,7 +101,7 @@ function showLogin() {
     return gate("Create the admin login", h("p", {}, "On the firewall, run this command and open the link it prints:"),
       h("pre", {}, "sudo fwctl setup-code"));
   }
-  gate("Sign in to the firewall", form([
+  gate("Sign in", form([
     field("User name", input("user", { autocomplete: "username" })),
     field("Password", input("password", { type: "password", autocomplete: "current-password" })),
     field("Phone code", input("otp", OTP), "The 6 digits from your authenticator app"),
@@ -261,6 +261,10 @@ const KINDS = {
     title: "VLAN", fields: [{ ...NAME, hint: "For example guests or cameras" },
       { key: "port", label: "On port", type: "select", options: () => Object.keys(draft.interface_addresses).filter((p) => !draft.vlans.some((v) => vlanPort(v) === p)).sort().map((p) => [p, p]) },
       { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" }],
+  },
+  routes: {
+    title: "static route", fields: [NAME, { key: "destination", label: "Network to reach", hint: "For example 10.20.0.0/16" },
+      { key: "gateway", label: "Router that leads there", hint: "Its address in one of your networks, for example 192.168.50.2" }],
   },
   vpn_devices: {
     title: "VPN device", fields: [NAME, { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there" }],
@@ -538,16 +542,16 @@ function crossing(from, to) {
 const count = (list, word) => `${list.length} ${word}${list.length === 1 ? "" : "s"}`;
 const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device" };
 
+const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
+const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action === "allow" ? "Allowed" : "Blocked", place(t.source, t.in), place(t.destination, t.out),
+  t.protocol + (t.port ? ` ${t.port}` : ""), REASONS[t.rule] || `Rule ${t.rule}`];
+
 function trafficTable(entries, empty, full = false) {
   if (!entries.length) return h("p", { className: "soft" }, empty);
-  const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
   const canIsolate = (t) => full && ["LAN", "DMZ", "MGMT", "VPN"].includes(zoneOf(t.in)) && !draft.isolated_devices.some((d) => d.address === t.source);
   return h("div", { className: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["Time", "Action", "From", "To", "Service", "Reason", ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
-    h("tbody", {}, entries.map((t) => h("tr", {},
-      h("td", {}, new Date(t.time * 1000).toLocaleTimeString()), h("td", {}, h("span", { className: t.action }, t.action === "allow" ? "Allowed" : "Blocked")),
-      h("td", {}, place(t.source, t.in)), h("td", {}, place(t.destination, t.out)), h("td", {}, t.protocol + (t.port ? ` ${t.port}` : "")),
-      h("td", {}, REASONS[t.rule] || `Rule ${t.rule}`),
+    h("thead", {}, h("tr", {}, [...TRAFFIC_COLUMNS, ...(full ? [""] : [])].map((t) => h("th", {}, t)))),
+    h("tbody", {}, entries.map((t) => h("tr", {}, trafficLine(t).map((text, column) => h("td", {}, column === 1 ? h("span", { className: t.action }, text) : text)),
       full && h("td", { className: "tools" }, canIsolate(t) && button("Isolate", () => edit("isolated_devices", null, { name: `device-${t.source.replaceAll(".", "-")}`, address: t.source }), "plain danger", { ariaLabel: `Isolate ${t.source}` })))))));
 }
 
@@ -612,6 +616,10 @@ const PAGES = {
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", () => edit("vlans")),
         table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort]],
           Object.keys(draft.interface_addresses).length ? "No VLANs." : "To add one, first give a port a fixed or automatic address above.")),
+      part("Static routes", "Needed only if another router in your network leads to more networks. A rule must still allow the traffic, also within one zone.",
+        Object.keys(draft.interface_addresses).length > 0 && button("Add route", () => edit("routes")),
+        table("routes", [["Name", (r) => r.name], ["Network", (r) => r.destination], ["Router", (r) => r.gateway]],
+          Object.keys(draft.interface_addresses).length ? "No routes." : "To add one, first give the port that leads to the router a fixed address above.")),
       part("Access to the firewall itself", "Keep port 443 open for this page. SSH uses 22 and Cockpit uses 9090.", null,
         h("div", { className: "choices" }, ["LAN", "MGMT"].map((z) => h("label", { className: "check" },
           h("input", { type: "checkbox", checked: draft.management.zones.includes(z), onchange: (e) => setManaged(z, e.target.checked) }), `Allow from ${z}`))),
@@ -686,16 +694,17 @@ const PAGES = {
   ],
   Log() {
     const zones = (t) => [zoneOf(t.in), zoneOf(t.out)];
-    const shown = traffic.filter((t) => (!filter.zone || zones(t).includes(filter.zone)) && (!filter.action || (t.action === "allow") === (filter.action === "allow")));
+    const all = everything.Log || traffic;
+    const shown = searched(all, "Log", trafficLine).filter((t) => (!filter.zone || zones(t).includes(filter.zone)) && (!filter.action || (t.action === "allow") === (filter.action === "allow")));
     const pick = (key, label, options) => field(label, h("select", { ariaLabel: label, onchange: (e) => { filter[key] = e.target.value; render(); } },
       options.map(([value, text]) => h("option", { value, selected: filter[key] === value }, text))));
     return [
       h("h1", {}, "Log"),
       h("section", {},
-        h("p", { className: "soft" }, "Recent traffic since the last start. Blocked traffic is listed, except announcements that devices send to everyone and IPv6. To list allowed traffic, turn on “Write matches to the log” in a rule. During a flood, only some packets are listed."),
-        h("div", { className: "filters reading" }, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
+        h("p", { className: "soft" }, "Traffic since the last start. Blocked traffic is listed, except announcements that devices send to everyone and IPv6. To list allowed traffic, turn on “Write matches to the log” in a rule. During a flood, only some packets are listed."),
+        searchBar("Log", "/api/traffic/all", shown, TRAFFIC_COLUMNS, trafficLine, pick("zone", "Zone", [["", "All zones"], ...ZONES.map((z) => [z, z])]),
           pick("action", "Action", [["", "Allowed and blocked"], ["allow", "Allowed"], ["deny", "Blocked"]])),
-        trafficTable(shown, traffic.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true)),
+        trafficTable(shown.slice(0, MOST_ROWS), all.length ? "Nothing matches this filter." : "Nothing was logged since the last start.", true)),
     ];
   },
   Backup: () => [
@@ -705,16 +714,22 @@ const PAGES = {
     part("Restore a backup", "The file opens as a draft. Nothing changes until you review and apply it.", null,
       field("Backup file", h("input", { type: "file", accept: ".json", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
   ],
-  History: () => [
-    h("div", { className: "head" }, h("h1", {}, "History"),
-      live.previous && !live.pending && button(`Bring back version ${live.previous}`, () => dialog(`Bring back version ${live.previous}?`, (close) => form(
-        h("p", {}, "It replaces the current rules and ends open connections. You then have 90 seconds to confirm."), "Bring it back",
-        async () => { const result = await call("/api/restore", { version: live.previous }); close(); await waiting(result); }, close)))),
-    h("section", {}, h("p", { className: "soft" }, live.confirmed ? `Version ${live.confirmed} is saved and loads at every start.` : "No version is saved yet."),
-      h("div", { className: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Time", "Event", "User", "From", "Details"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, audit.map((e) => h("tr", {}, h("td", {}, new Date(e.time * 1000).toLocaleString()), h("td", {}, e.event), h("td", {}, e.user), h("td", {}, e.source), h("td", {}, e.detail))))))),
-  ],
+  History() {
+    const all = everything.History || audit, shown = searched(all, "History", auditLine);
+    const state = (v) => v.version === live.confirmed ? "In use" : v.version === live.pending ? "Waiting for a confirm" : v.kept ? "Kept before" : "Undone";
+    return [
+      h("h1", {}, "History"),
+      part("Versions", "Every change you apply is a version. The firewall keeps the last 50.", null, !versions.length ? h("p", { className: "soft" }, "No version is saved yet.") : h("div", { className: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Version", "Applied", "By", "Status", ""].map((t) => h("th", {}, t)))),
+        h("tbody", {}, versions.slice(0, moreVersions ? 50 : 8).map((v) => h("tr", {}, h("td", {}, v.version), h("td", {}, v.time ? new Date(v.time * 1000).toLocaleString() : ""), h("td", {}, v.user), h("td", {}, state(v)), h("td", { className: "tools" },
+          button("What changed", () => showVersion(v.version), "plain reading", { ariaLabel: `What changed in version ${v.version}` }),
+          !live.pending && v.version !== live.confirmed && button("Bring back", () => restoreVersion(v.version), "plain", { ariaLabel: `Bring back version ${v.version}` }))))))),
+        !moreVersions && versions.length > 8 && h("div", {}, button("Show all versions", () => { moreVersions = true; render(); }, "plain reading"))),
+      part("Who did what", null, null, searchBar("History", "/api/audit/all", shown, AUDIT_COLUMNS, auditLine),
+        h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, AUDIT_COLUMNS.map((t) => h("th", {}, t)))),
+          h("tbody", {}, shown.slice(0, MOST_ROWS).map((e) => h("tr", {}, auditLine(e).map((text) => h("td", {}, text)))))))),
+    ];
+  },
   Users: () => [
     h("h1", {}, "Users"),
     part("Who can sign in", "Everyone has their own password and phone code, so the history shows who did what.", button("Add user", () => editUser(), "main"),
@@ -739,6 +754,82 @@ function readOnly(main) {
   }
   return main;
 }
+
+/* ---------- what changed ---------- */
+
+const SECTIONS = {
+  interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
+  outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", guest_networks: "Guest network",
+  interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  dns_servers: "DNS servers", routes: "Static route",
+};
+const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", value: "" };
+const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
+const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
+
+function labelOf(section, key) {
+  const spec = KINDS[section] && KINDS[section].fields.find((f) => f.key === key);
+  return spec ? spec.label : LABELS[key] ?? key;
+}
+
+function changeList(changes) {
+  if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");
+  return h("ul", { className: "changes" }, changes.map((c) => h("li", { className: c.what },
+    h("strong", {}, c.what === "order" ? "Order of the rules" : `${SECTIONS[c.section] || c.section} ${c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]),
+    c.what !== "removed" && c.fields.map(({ key, before, after }) => {
+      const label = labelOf(c.section, key);
+      return h("div", {}, label && `${label}: `, c.what !== "added" && [h("del", {}, shownValue(before, after)), " "], h("ins", {}, shownValue(after, before)));
+    }))));
+}
+
+function showVersion(version) {
+  const others = versions.map((v) => v.version).filter((n) => n !== version);
+  const before = versions.filter((v) => v.version < version && v.kept)[0];
+  dialog(`Version ${version}`, (close) => {
+    const list = h("div", { ariaLive: "polite" });
+    const compare = async (old) => {
+      try { list.replaceChildren(changeList(await call("/api/versions/compare", { old: old ? Number(old) : null, new: version }))); } catch (error) { list.replaceChildren(h("p", { className: "error" }, error.message)); }
+    };
+    compare(before && before.version);
+    return h("div", { className: "stack" },
+      field("What changed since", h("select", { name: "old", onchange: (e) => compare(e.target.value) },
+        others.map((n) => h("option", { value: n, selected: before && before.version === n }, `Version ${n}`)), h("option", { value: "", selected: !before }, "Nothing (show everything)"))),
+      list, h("div", { className: "actions" }, button("Close", close, "main")));
+  });
+}
+
+function restoreVersion(version) {
+  dialog(`Bring back version ${version}?`, (close) => form(
+    h("p", {}, "It replaces the current settings and ends open connections. You then have 90 seconds to confirm."), "Bring it back",
+    async () => { const result = await call("/api/restore", { version }); close(); await waiting(result); }, close));
+}
+
+/* ---------- searching the logs ---------- */
+
+// Every word must be in the line as it is shown.
+const searched = (list, name, line) => {
+  const wanted = filter[name].toLowerCase().split(/\s+/).filter(Boolean);
+  return wanted.length ? list.filter((item) => { const text = line(item).join(" ").toLowerCase(); return wanted.every((word) => text.includes(word)); }) : list;
+};
+const MOST_ROWS = 300;
+
+function searchBar(name, path, shown, titles, line, ...more) {
+  const problem = h("p", { className: "error", role: "alert" });
+  return [h("div", { className: "filters reading" },
+    field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter[name], placeholder: "Address, name, port…", oninput: (e) => { filter[name] = e.target.value; render(); } })), more,
+    h("div", { className: "tools" },
+      everything[name] ? button("Back to the latest", () => { everything[name] = null; refresh(); }) : button("Include older entries", async (e) => {
+        e.target.disabled = true;
+        try { everything[name] = await call(path); render(); } catch (error) { problem.textContent = error.message; e.target.disabled = false; }
+      }),
+      button("Export", () => saveFile(new Blob([csv([titles, ...shown.map(line)])], { type: "text/csv" }), `firewall-${name.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`), "", { disabled: !shown.length }))),
+  problem, h("p", { className: "soft", role: "status" }, `${shown.length === 1 ? "1 entry" : `${shown.length} entries`}${everything[name] ? ", with older ones" : ""}${shown.length > MOST_ROWS ? `. The newest ${MOST_ROWS} are shown, the export has all` : ""}.`)];
+}
+
+// A spreadsheet would run text that starts like a formula, and a login name can be anything.
+const csv = (rows) => rows.map((row) => row.map((cell) => `"${String(cell).replace(/^([=+\-@\t\r])/, "'$1").replaceAll('"', '""')}"`).join(",")).join("\r\n") + "\r\n";
+const TRAFFIC_COLUMNS = ["Time", "Action", "From", "To", "Service", "Reason"], AUDIT_COLUMNS = ["Time", "Event", "User", "From", "Details"];
+const auditLine = (e) => [new Date(e.time * 1000).toLocaleString(), e.event, e.user, e.source, e.detail];
 
 /* ---------- users ---------- */
 
@@ -814,6 +905,7 @@ async function review() {
       ? `This page moves to ${newPage(move.address)}. After you apply, use the link that appears to open it there and keep the change. Your browser shows its certificate warning again, because the address is new to it.`
       : `This changes the address of ${move.port}, which this page uses. If the page does not come back, the old address returns after 90 seconds.`),
     h("p", {}, "The new rules start at once. You then have 90 seconds to confirm that you can still reach the firewall. Otherwise the old rules come back."),
+    h("h3", {}, "What changes"), changeList(preview.changes),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "end", checked: takesAccessAway() }), "End existing connections. Others may see a brief interruption"),
     h("details", {}, h("summary", {}, "Show the generated nftables rules"), h("pre", {}, preview.rules)),
   ], "Apply", async (data) => {
@@ -856,10 +948,10 @@ function clockText() {
 
 /* ---------- frame ---------- */
 
-function go(name) { page = name; if (["History", "Log", "Overview", "DHCP and DNS", "VPN", "Users"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
+function go(name) { page = name; everything = { Log: null, History: null }; if (["History", "Log", "Overview", "DHCP and DNS", "VPN", "Users"].includes(name)) refresh().catch(() => {}); render(); scrollTo(0, 0); }
 
 function render() {
-  const focused = document.activeElement && document.activeElement.getAttribute("aria-label");
+  const typing = document.activeElement, focused = typing && typing.getAttribute("aria-label"), caret = typing && typing.type === "search" ? typing.selectionStart : null;
   if (!pages().includes(page)) page = "Overview";
   const main = h("main", {}, bar(), ...PAGES[page]().filter(Boolean));
   app.replaceChildren(h("div", { className: "frame" },
@@ -868,17 +960,19 @@ function render() {
       h("div", { className: "who" }, h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && [h("br", {}), `${session.role}${canChange() ? "" : ", read only"}`]),
         button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"))),
     canChange() ? main : readOnly(main)));
-  if (focused) [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused)?.focus();
+  const again = focused && [...app.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === focused);
+  if (again) again.focus();
+  if (again && caret !== null) again.setSelectionRange(caret, caret);
 }
 
 async function refresh(background = false) {
-  const before = live && JSON.stringify([live, audit, traffic, leases, users, vpn]);
+  const before = live && JSON.stringify([live, audit, traffic, leases, users, versions, vpn]);
   live = await call("/api/overview", undefined, background);
   if (page === "Log" || page === "Overview") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "DHCP and DNS") leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (page === "VPN" && live.config && live.config.vpn) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
-  if (page === "History") audit = await call("/api/audit", undefined, background);
+  if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) { stored.set("confirm", null); renew = true; }
   if (renew) { draft = null; renew = false; }
@@ -887,7 +981,7 @@ async function refresh(background = false) {
   const { seconds_left: _, ...rest } = live;
   live = rest;
   // Redrawing would interrupt someone who is typing or has a menu open.
-  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, vpn])) render();
+  if (!background || before !== JSON.stringify([live, audit, traffic, leases, users, versions, vpn])) render();
 }
 
 let starts = 0;

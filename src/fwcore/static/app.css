@@ -31,8 +31,12 @@ button.plain.danger { border-color: transparent; }
 button:disabled { opacity: .45; cursor: default; }
 
 /* Signed-out pages */
-.gate { max-width: 30rem; margin: 10vh auto; padding: 2rem; background: var(--sheet); border-radius: 10px; }
-.gate { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.door::after { content: ""; position: fixed; inset: 0 0 0 26rem; background: #123846 url(firewall.svg) center / cover no-repeat; }
+.gate { box-sizing: border-box; width: 26rem; min-height: 100vh; display: grid; grid-template-rows: auto 1fr; padding: 2rem 2.5rem; background: var(--sheet); }
+.gate .inside { align-self: center; padding: 2rem 0 4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.gate .main { width: 100%; padding-block: .7rem; }
+.gate .actions { display: grid; }
+.product { margin: 0; font-weight: 700; font-size: 1.1rem; }
 .gate form, dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
 .gate img { display: block; width: 13rem; border-radius: 6px; }
 dialog img.qr { display: block; width: 15rem; max-width: 100%; border-radius: 6px; }
@@ -46,7 +50,8 @@ legend { padding: 0; }
 .hint { font-weight: 400; font-size: .9rem; color: var(--soft); }
 input:not([type=checkbox]), select { font: inherit; color: inherit; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; padding: .45rem .6rem; width: 100%; }
 label.check { display: flex; gap: .5rem; align-items: baseline; font-weight: 400; }
-.filters { display: flex; flex-wrap: wrap; gap: 1rem; }
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem; }
+.filters .tools { display: flex; flex-wrap: wrap; gap: .75rem; }
 .filters .field { min-width: 12rem; }
 .choices { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
 
@@ -103,6 +108,8 @@ summary { cursor: pointer; }
 
 @media (max-width: 48rem) {
   .frame { grid-template-columns: minmax(0, 1fr); }
+  .door::after { display: none; }
+  .gate { width: auto; padding: 1.5rem; }
   nav { position: static; display: flex; overflow-x: auto; padding: .75rem; }
   nav strong, nav .who p { display: none; }
   nav button { white-space: nowrap; }
@@ -113,3 +120,11 @@ summary { cursor: pointer; }
   .bar.waiting { animation: arrive .25s ease-out; }
   @keyframes arrive { from { transform: translateY(-100%); } }
 }
+
+.changes { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; max-height: 22rem; overflow: auto; }
+.changes li { padding-left: .75rem; border-left: 3px solid var(--line); overflow-wrap: anywhere; }
+.changes .added { border-color: var(--pass); }
+.changes .removed { border-color: var(--stop); }
+.changes .what { margin-left: .5rem; color: var(--soft); }
+.changes ins { text-decoration: none; }
+.changes del { color: var(--soft); }

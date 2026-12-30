@@ -64,9 +64,8 @@ connection was gone, and WireGuard takes 15.
 
 The same evening Darshana set up the VPN from the web page and connected the laptop that hosts the lab with the
 WireGuard app for Windows. The firewall listed it as connected, DNS answers came through the VPN, and the log showed its
-pings to the Windows client allowed under the rule from VPN to LAN. The client did not answer them, most likely because
-Windows blocks ping by default, so a reply from a LAN device to a real VPN device is still open. The automated test
-covers it with a web server.
+pings to the Windows client allowed under the rule from VPN to LAN. At first the client did not answer, because Windows
+blocks ping by default. After Darshana allowed ping on the client, all four pings from the laptop were answered.
 
 ## Findings
 

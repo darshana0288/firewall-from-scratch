@@ -14,6 +14,7 @@ def device_file(config: Config, device: VpnDevice, private_key: str, server_key:
         # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
         zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
         inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and config.interfaces[name] in zones}
+        inside |= {route.destination for route in config.routes if config.interfaces[route.interface] in zones}
         for port in interfaces:
             if config.interfaces.get(port["name"]) in zones and port["name"] not in config.interface_addresses:
                 inside |= {ipaddress.IPv4Interface(address).network for address in port["addresses"]}

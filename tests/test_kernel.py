@@ -17,6 +17,12 @@ class TrafficLogTest(unittest.TestCase):
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, out, "no access")):
             return kernel.traffic(10)
 
+    def test_older_entries_are_only_read_when_asked_for(self):
+        for older, wanted in ((False, "-k"), (True, "_TRANSPORT=kernel")):
+            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as ran:
+                kernel.traffic(10, older)
+            self.assertEqual([word for word in ran.call_args[0][0] if word in ("-k", "_TRANSPORT=kernel")], [wanted])
+
     def test_reads_a_blocked_packet(self):
         self.assertEqual(self.read(TCP), [{
             "time": 1800000000, "action": "deny", "rule": "*default", "in": "eth1", "out": "",

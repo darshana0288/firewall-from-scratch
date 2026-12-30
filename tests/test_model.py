@@ -154,6 +154,23 @@ class ModelTest(unittest.TestCase):
         self.rejects({**with_(), "interface_addresses": {"lan0": {"mode": "static", "address": "10.8.0.1/16"}}}, "overlaps the network of lan0")
         self.rejects({**with_(port=5000), "port_forwards": [{"name": "game", "protocol": "udp", "port": 5000, "to_zone": "LAN", "to_address": "10.1.0.5"}]}, "already forwarded by 'game'")
 
+    def test_static_routes(self):
+        ports = {"lan0": {"mode": "static", "address": "10.1.0.1/24"}, "wan0": {"mode": "dhcp"}}
+
+        def with_(*routes, **more):
+            return lab(**{"interface_addresses": ports, "routes": [{"name": f"r{n}", "destination": d, "gateway": g} for n, (d, g) in enumerate(routes)], **more})
+
+        config = parse(with_(("10.20.0.0/16", "10.1.0.2"), ("10.0.0.0/8", "10.1.0.3")))
+        file = render(config)["05-fwcore-lan0.network"]
+        self.assertIn("\n\n[Route]\nDestination=10.20.0.0/16\nGateway=10.1.0.2\n\n[Route]\nDestination=10.0.0.0/8\nGateway=10.1.0.3\n", file)
+        self.assertNotIn("[Route]", render(config)["05-fwcore-wan0.network"])
+        for route, message in ((("0.0.0.0/0", "10.1.0.2"), "gateway of the WAN port"), (("10.20.0.0-10.20.0.9", "10.1.0.2"), "enter one network"), (("10.20.0.1/16", "10.1.0.2"), "host bits"),
+                               (("10.20.0.0/16", "10.9.0.2"), "must be in the network of a port"), (("10.20.0.0/16", "10.1.0.1"), "the firewall itself"), (("10.20.0.0/16", "10.1.0.255"), "not an address for a device"),
+                               (("10.1.0.0/24", "10.1.0.2"), "directly connected to lan0"), (("10.1.0.7", "10.1.0.2"), "directly connected to lan0"), (("224.0.0.0/3", "10.1.0.2"), "enter one network"), ((5, "10.1.0.2"), "expected an address")):
+            self.rejects(with_(route), message)
+        self.rejects(with_(("10.20.0.0/16", "10.1.0.2"), ("10.20.0.0/16", "10.1.0.3")), "already")
+        self.rejects(with_(("10.20.0.0/16", "10.1.0.2"), interface_addresses={}), "must be in the network of a port")
+
     def test_vpn_device_file(self):
         def file(everything=False, **more):
             config = parse(lab(vpn={"address": "10.8.0.1/24", "endpoint": "203.0.113.7", "port": 5000}, vpn_devices=[{"name": "p", "address": "10.8.0.2", "public_key": base64.b64encode(bytes([1] * 32)).decode()}],
@@ -166,6 +183,7 @@ class ModelTest(unittest.TestCase):
         self.assertIn("Endpoint = 203.0.113.7:5000\nAllowedIPs = 10.1.0.0/24, 10.2.0.0/24, 10.8.0.0/24\n", text)
         self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", file(everything=True))
         self.assertIn("10.2.0.0/24, 10.3.0.0/24, 10.8.0.0/24", file(rules=[rule(src_zone="VPN", dst_zone="MGMT")]))
+        self.assertIn("10.8.0.0/24, 10.20.0.0/16\n", file(routes=[{"name": "r", "destination": "10.20.0.0/16", "gateway": "10.1.0.2"}]))
         self.assertNotIn("10.3.0.0", file(rules=[rule(src_zone="VPN", dst_zone="MGMT", enabled=False)]))
 
     def test_any_is_reserved(self):

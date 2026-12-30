@@ -29,7 +29,7 @@ class Audit:
 
     def read(self, limit: int = 200) -> list[dict]:
         """The newest entries, newest first."""
-        limit = max(1, min(int(limit), 1000))
+        limit = max(1, min(int(limit), 5000))
         lines: list[str] = []
         for path in (self._path.with_suffix(".old"), self._path):
             try:

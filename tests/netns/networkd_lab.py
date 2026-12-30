@@ -124,6 +124,24 @@ class NetworkdTest(unittest.TestCase):
         self.keep()
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})  # back to the settings from Ubuntu
 
+    def test_static_routes(self):
+        def routes():
+            return [line for line in run("ip", "route").stdout.splitlines() if line.startswith("10.20.")]
+
+        def through(router, destination="10.20.0.0/16"):
+            return {"more": {"routes": [{"name": "r", "destination": destination, "gateway": router}]}, "eth2": "192.168.50.1/24"}
+
+        self.keep(**through("192.168.50.2"))
+        self.until("the route", lambda: "10.20.0.0/16 via 192.168.50.2 dev eth2" in " ".join(routes()))
+        self.apply(**through("192.168.50.3"))
+        self.until("the changed route", lambda: len(routes()) == 1 and "via 192.168.50.3" in routes()[0])
+        self.engine.cancel()
+        self.until("the old route", lambda: len(routes()) == 1 and "via 192.168.50.2" in routes()[0])
+        with self.assertRaisesRegex(ApplyError, "directly connected to eth1"):
+            self.engine.apply(config(**through("192.168.50.2", "10.10.10.0/25")))
+        self.keep(eth2="192.168.50.1/24")
+        self.until("no route", lambda: not routes())
+
     @needs_vlans
     def test_vlans_come_and_go(self):
         both = {"eth2": "192.168.50.1/24", "eth2.20": "192.168.60.1/24"}

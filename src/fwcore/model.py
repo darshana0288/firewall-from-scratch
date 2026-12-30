@@ -99,6 +99,16 @@ class Vlan:
 
 
 @dataclass(frozen=True)
+class Route:
+    """The way to a network behind another router."""
+
+    name: str
+    destination: ipaddress.IPv4Network
+    gateway: ipaddress.IPv4Address
+    interface: str  # the port that shares a network with the gateway
+
+
+@dataclass(frozen=True)
 class VpnDevice:
     name: str
     address: ipaddress.IPv4Address
@@ -145,6 +155,7 @@ class Config:
     guests: tuple[Guest, ...]
     interface_addresses: dict[str, InterfaceAddress]  # a port that is not listed keeps its settings from Ubuntu
     vlans: tuple[Vlan, ...]
+    routes: tuple[Route, ...]
     vpn: Vpn | None  # None also when it is switched off
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
@@ -342,6 +353,31 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
     return tuple(found)
 
 
+def _routes(items, ports: dict[str, InterfaceAddress]) -> tuple[Route, ...]:
+    found: list[Route] = []
+    fixed = {name: port.address for name, port in ports.items() if port.address}
+    for name, item, label in _named(items, "routes"):
+        item = _fields(item, label, ("name", "destination", "gateway"), {})
+        first, last = _address(item["destination"], label)
+        if "-" in item["destination"] or last == 2**32 - 1 or first < 2**24:
+            raise ConfigError(f"{label}: enter one network, such as 10.20.0.0/16. The way to the internet is the gateway of the WAN port")
+        destination = ipaddress.IPv4Network(item["destination"])
+        gateway = ipaddress.IPv4Address(_host(item["gateway"], f"{label}: gateway"))
+        port = next((port for port, own in fixed.items() if gateway in own.network), None)
+        if port is None:
+            raise ConfigError(f"{label}: the router {gateway} must be in the network of a port that has a fixed address on this page")
+        _usable(str(gateway), fixed[port], label)
+        if gateway == fixed[port].ip:
+            raise ConfigError(f"{label}: {gateway} is the firewall itself; enter the address of the other router")
+        for other, own in fixed.items():
+            if destination.subnet_of(own.network):
+                raise ConfigError(f"{label}: {destination} is directly connected to {other}, so it needs no route")
+        if any(destination == other.destination for other in found):
+            raise ConfigError(f"{label}: there is a route to {destination} already")
+        found.append(Route(name, destination, gateway, port))
+    return tuple(found)
+
+
 def _public_key(value, where: str) -> str:
     try:
         if isinstance(value, str) and len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32 and any(base64.b64decode(value)):
@@ -472,31 +508,36 @@ def _resolve(names, known: dict, where: str) -> tuple:
     return tuple(found)
 
 
+# Everything a configuration can hold besides its version and the zones of the interfaces, with what a missing one means.
+SECTIONS = {
+    "management": {},
+    "addresses": [],
+    "address_groups": [],
+    "services": [],
+    "rules": [],
+    "outbound_nat": [],
+    "port_forwards": [],
+    "isolated": [],
+    "isolated_devices": [],
+    "guest_networks": [],
+    "interface_addresses": {},
+    "vlans": [],
+    "vpn": None,
+    "vpn_devices": [],
+    "network_services": {},
+    "reservations": [],
+    "dns_servers": [],
+    "routes": [],
+}
+
+
 def parse(data) -> Config:
     """Validate a decoded configuration and return it with names resolved."""
     top = _fields(
         data,
         "config",
         ("version", "interfaces"),
-        {
-            "management": {},
-            "addresses": [],
-            "address_groups": [],
-            "services": [],
-            "rules": [],
-            "outbound_nat": [],
-            "port_forwards": [],
-            "isolated": [],
-            "isolated_devices": [],
-            "guest_networks": [],
-            "interface_addresses": {},
-            "vlans": [],
-            "vpn": None,
-            "vpn_devices": [],
-            "network_services": {},
-            "reservations": [],
-            "dns_servers": [],
-        },
+        SECTIONS,
     )
     if isinstance(top["version"], bool) or top["version"] != 1:
         raise ConfigError(f"config: version {top['version']!r} is not supported")
@@ -638,6 +679,7 @@ def parse(data) -> Config:
         guests=tuple(guests),
         interface_addresses=ports,
         vlans=_vlans(top["vlans"], ports),
+        routes=_routes(top["routes"], ports),
         vpn=vpn,
         network_services=network_services,
         reservations=_reservations(top["reservations"], network_services),

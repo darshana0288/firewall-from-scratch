@@ -7,12 +7,13 @@ import hmac
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, services
+from . import addresses, diff, services
 from . import kernel as real_kernel
 from .compiler import compile_config
 from .model import Config, loads
@@ -22,6 +23,7 @@ CONSOLE = {"user": "console", "source": "local"}
 
 DEFAULT_SECONDS = 90
 MIN_SECONDS, MAX_SECONDS = 10, 600
+MAX_ENTRIES = 5000  # of a log, in one answer
 MOVE_DELAY = 1.5  # the answer must reach the browser before the address it came from is gone
 log = logging.getLogger("fwcore")
 
@@ -199,9 +201,31 @@ class Engine:
             found = self._kernel.warnings(config["interfaces"]) if config else []
             return {**status, "config": config, "warnings": found, "interfaces": self._kernel.interfaces()}
 
-    def traffic(self, limit: int = 300) -> list:
-        """Recently logged packets. No lock: reading the log must not hold up a rollback."""
-        return self._kernel.traffic(max(1, min(int(limit), 1000)))
+    def versions(self) -> list:
+        """The stored versions, newest first, with when and by whom they were applied and if they were kept."""
+        with self._mutex:
+            state, numbers = self._store.state(), self._store.versions()
+        applied, kept = {}, {state.confirmed, state.previous}
+        for entry in self.audit_read(MAX_ENTRIES):
+            match = re.match(r"version ([0-9]+)", entry["detail"])
+            if match and entry["event"] == "apply":
+                applied.setdefault(int(match[1]), entry)
+            elif match and entry["event"] == "confirm":
+                kept.add(int(match[1]))
+        return [{"version": n, "time": applied.get(n, {}).get("time"), "user": applied.get(n, {}).get("user", ""), "kept": n in kept} for n in reversed(numbers)]
+
+    def compare(self, old: int | None, new: int) -> list:
+        """What changed from one version to another. Old None: compared with nothing."""
+        with self._mutex, self._store.lock():
+            for version in (old, new):
+                if isinstance(version, bool) or version not in (None, *self._store.versions()) or new is None:
+                    raise ApplyError(f"version {version} does not exist")
+            before, after = (json.loads(self._store.read(version)) if version else None for version in (old, new))
+        return diff.compare(before, after)
+
+    def traffic(self, limit: int = 300, older: bool = False) -> list:
+        """Logged packets since the last start, or also from before. No lock: reading the log must not hold up a rollback."""
+        return self._kernel.traffic(max(1, min(int(limit), MAX_ENTRIES)), older is True)
 
     def leases(self) -> list:
         """Devices that got an address from this firewall."""
@@ -259,6 +283,10 @@ class Engine:
             for other, used in present.items():
                 if other not in wanted and any(network.overlaps(ipaddress.IPv4Interface(a).network) for a in used):
                     raise ApplyError(f"{network} is already the network of {other}; {name} needs its own network")
+        for route in config.routes:
+            for other, used in present.items():
+                if other not in wanted and any(route.destination.subnet_of(ipaddress.IPv4Interface(a).network) for a in used):
+                    raise ApplyError(f"route {route.name!r}: {route.destination} is directly connected to {other}, so it needs no route")
 
     def _move(self) -> None:
         """Change the addresses, DHCP and DNS for the pending version. From then on, a confirm needs a new connection."""

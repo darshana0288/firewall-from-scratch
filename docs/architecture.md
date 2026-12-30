@@ -16,6 +16,7 @@ flowchart LR
 | --- | --- | --- |
 | Model | `model.py` | Checks a JSON configuration. Anything unknown is refused. |
 | Compiler | `compiler.py` | Turns the model into one nftables script. |
+| Comparison | `diff.py` | Says what is different between two versions. |
 | Engine | `engine.py` | Safe apply: countdown, confirm, rollback, boot, recovery. |
 | Addresses | `addresses.py` | Turns the port addresses into files for systemd-networkd. |
 | DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
@@ -41,6 +42,23 @@ wins over Netplan's, and deleting it brings the old settings back.
 The addresses change 1.5 seconds after the answer to the browser, because the answer could not arrive otherwise. A
 confirm counts only over a connection opened after that. If a port does not get its address, the change is undone at
 once. The boot service writes the files of the confirmed version before the network starts.
+
+## Static routes
+
+A route names a network and the router that leads there. That router must be in the network of a port with a fixed
+address of ours, because the route goes into the file of that port. The rules do not change: they look at the port, so
+traffic to the network behind the router is traffic to the zone of the port. If devices and the router share one
+network, set the route on the devices too. Otherwise the answers of the router go directly to them, past the firewall,
+and connections can break.
+
+## Versions and logs
+
+Every applied change is a version, kept or undone. When and by whom comes from the audit log. Bringing one back is a
+normal change with a countdown. The page compares versions with `diff.py`, also before a change is applied.
+
+The traffic log is the kernel log of the machine, so its age depends on the limits of the system journal. The page
+shows the entries since the last start and fetches up to 5,000 older ones when asked. Search and export use the lines
+as they are shown.
 
 ## VLANs
 

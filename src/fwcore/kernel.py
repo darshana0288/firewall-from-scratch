@@ -283,9 +283,9 @@ def _read_line(entry: dict) -> dict | None:
     }
 
 
-def traffic(limit: int) -> list[dict]:
-    """Logged packets since the last start, newest first. Only the kernel can write these lines."""
-    command = ["journalctl", "-k", "-r", "-q", "--no-pager", "-n", str(limit), "-g", f"^{TABLE} ",
+def traffic(limit: int, older: bool = False) -> list[dict]:
+    """Logged packets, newest first: since the last start, or all that the system log still has. Only the kernel can write these lines."""
+    command = ["journalctl", "_TRANSPORT=kernel" if older else "-k", "-r", "-q", "--no-pager", "-n", str(limit), "-g", f"^{TABLE} ",
                "-o", "json", "--output-fields=MESSAGE"]
     try:
         done = subprocess.run(command, text=True, capture_output=True, timeout=15)

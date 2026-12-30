@@ -169,7 +169,7 @@ class WebTest(unittest.TestCase):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 5)
+        self.assertEqual(len(reads), 8)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
         self.assertEqual((len(changes), len(managing)), (7, 4))
@@ -260,6 +260,26 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.post("/api/restore", {"version": 1})[1]["version"], 3)
         self.assertEqual(self.post("/api/cancel")[1], {"version": 2})
 
+    def test_versions_and_what_changed(self):
+        self.sign_in()
+        self.assertEqual(self.request("GET", "/api/versions")[1], [])
+        self.assertEqual(self.post("/api/preview", {"config": self.config})[1]["changes"][0]["what"], "added")
+        for config in (self.config, {**self.config, "dns_servers": ["1.1.1.1"]}, {**self.config, "rules": []}):
+            token = self.post("/api/apply", {"config": config})[1]["token"]
+            if config["rules"]:
+                self.post("/api/confirm", {"token": token})
+        self.assertEqual([c["section"] for c in self.post("/api/preview", {"config": self.config})[1]["changes"]][0], "rules")
+        self.post("/api/cancel")
+        found = self.request("GET", "/api/versions")[1]
+        self.assertEqual([(v["version"], v["user"], v["kept"]) for v in found], [(3, "ana", False), (2, "ana", True), (1, "ana", True)])
+        changes = self.post("/api/versions/compare", {"old": 1, "new": 2})[1]
+        self.assertEqual([(c["section"], c["what"]) for c in changes], [("dns_servers", "added")])
+        self.assertEqual({c["what"] for c in self.post("/api/versions/compare", {"old": None, "new": 1})[1]}, {"added"})
+        for old, new in ((1, 9), (9, 1), (1, None), (True, 1), ("1", 2), (1, [])):
+            self.assertEqual(self.post("/api/versions/compare", {"old": old, "new": new})[0], 409, (old, new))
+        for path in ("/api/traffic/all", "/api/audit/all"):
+            self.assertEqual(self.request("GET", path)[0], 200)
+
     def test_backup_makes_the_same_ruleset_and_holds_no_secrets(self):
         self.sign_in()
         self.assertEqual(self.post("/api/backup")[0], 409)
@@ -307,7 +327,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/session", Cookie="__Host-fwcore=x; =;")[0], 200)
 
     def test_pages_and_headers(self):
-        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root")):
+        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/app.css", ":root"), ("/firewall.svg", "<svg")):
             status, body = self.request("GET", path)
             self.assertEqual((status, text in body), (200, True))
             self.assertIn("default-src 'none'", self.reply.headers["Content-Security-Policy"])
