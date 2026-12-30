@@ -50,7 +50,11 @@ addresses, got 192.168.50.194 from the firewall and appeared in the list of devi
 2026-12-30, on the lab VM: all 121 tests pass, among them a simulated device that gets its address inside a VLAN over
 tagged traffic and reaches its former neighbour only after a rule allows it. The first run had 11 failures. All came
 from the tests, not from the firewall: see finding 3, and a simulated device that dropped the DHCP answer because of a
-default of Ubuntu. Still open: the Windows client in a VLAN of its own (step 13 of the smoke tests).
+default of Ubuntu.
+
+The same evening Darshana applied and kept VLAN 20 on the LAN port from the web page, with DHCP. Hyper-V put the Windows
+client in that VLAN. It got 192.168.60.194 from the firewall, and the log showed its connections to the internet
+leaving under the rule for the LAN zone.
 
 ## Findings
 
