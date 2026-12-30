@@ -185,3 +185,8 @@ summary { cursor: pointer; }
   .bar.waiting { animation: arrive .25s ease-out; }
   @keyframes arrive { from { transform: translateY(-100%); } }
 }
+.totals { display: flex; flex-wrap: wrap; gap: .5rem 2.5rem; }
+.totals dt { font-size: .93rem; }
+.totals dd { text-align: left; color: var(--ink); font-weight: 600; font-size: 1.07rem; }
+.deeds { display: grid; gap: 1rem; }
+.deeds p { margin-top: .35rem; }

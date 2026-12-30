@@ -1,5 +1,7 @@
 import json
+import re
 import unittest
+from pathlib import Path
 
 from fwcore import addresses, filter
 from fwcore.apps import APPS
@@ -40,6 +42,8 @@ class AppsTest(unittest.TestCase):
         self.assertEqual(set(wanted["block"]), set(APPS["YouTube"].split()) - {"youtu.be"} | {"tiktok.com"})
         with self.assertRaisesRegex(ConfigError, "apps"):
             parse(lab(**PORTS, dns_filter={**chosen, "apps": ["Nothing"]}))
+        page = (Path(filter.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertLessEqual(set(json.loads(re.search(r"BLOCKABLE = (\[.*?\])", page)[1])), set(APPS))
 
 
 if __name__ == "__main__":

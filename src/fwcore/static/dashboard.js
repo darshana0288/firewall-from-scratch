@@ -1,9 +1,10 @@
 "use strict";
-// The pages Dashboard and Activity. app.js holds the helpers that they use and the frame around them.
+// The pages Dashboard, Devices, Activity and Alerts. app.js holds the helpers that they use and the frame around them.
 
 const TIMES = { hour: ["1 hour", 1], day: ["1 day", 24], week: ["1 week", 168], month: ["1 month", 720] };
 let dash = null, dashRange = "day", measure = "traffic", testing = false, testProblem = "";
 let activity = null, activityRange = "day", activityDevice = null;
+let events = [], oneDevice = null;
 
 const speed = (bits) => bits < 1e6 ? `${Math.round(bits / 1e3)} kbps` : bits < 1e9 ? `${(bits / 1e6).toFixed(bits < 1e7 ? 1 : 0)} Mbps` : `${(bits / 1e9).toFixed(1)} Gbps`;
 const milliseconds = (ms) => `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
@@ -53,13 +54,13 @@ function timeLabels(from, to, most) {
 }
 
 function drawChart(box, width) {
-  const { step, from, to, rows } = dash.series, what = MEASURES[measure], height = width < 600 ? 260 : 400, left = 62, right = 12, top = 10, bottom = 26;
+  const { series: { step, from, to, rows }, what, range, bar } = box.shows, height = width < 600 ? 260 : 400, left = 62, right = 12, top = 10, bottom = 26;
   const covered = (row) => Math.max(60, Math.min(step, to - row[0]));
   const lines = what.lines.map(([name, color, value]) => ({ name, color, points: rows.map((row) => [row[0], value(row, covered(row))]).filter((p) => p[1] !== null) }));
   const highest = Math.max(what.least, ...lines.flatMap((line) => line.points.map((p) => p[1])));
   const most = Math.min(what.most || Infinity, roundAbove(highest));
   const x = (t) => left + (Math.min(Math.max(t, from), to) - from) / (to - from) * (width - left - right), y = (value) => top + (1 - value / most) * (height - top - bottom);
-  const svg = drawn("svg", { viewBox: `0 0 ${width} ${height}`, width, height, tabindex: 0, role: "img", "aria-label": `${what.name}, ${TIMES[dashRange][0]}. The table below has the numbers. With the arrow keys you can read each point.` });
+  const svg = drawn("svg", { viewBox: `0 0 ${width} ${height}`, width, height, tabindex: 0, role: "img", "aria-label": `${what.name}, ${TIMES[range][0]}.${bar ? " The table below has the numbers." : ""} With the arrow keys you can read each point.` });
   for (const share of [0, .25, .5, .75, 1]) {
     svg.append(drawn("line", { x1: left, x2: width - right, y1: y(most * share), y2: y(most * share), class: share ? "grid" : "axis" }),
       drawn("text", { x: left - 8, y: y(most * share) + 4, "text-anchor": "end" }, share ? what.show(most * share) : "0"));
@@ -90,7 +91,7 @@ function drawChart(box, width) {
       dots[i].setAttribute("visibility", point ? "visible" : "hidden");
       if (point) { dots[i].setAttribute("cx", place); dots[i].setAttribute("cy", y(point[1])); }
     });
-    tip.replaceChildren(h("strong", {}, whenOf(row[0])), ...lines.map(({ name, color, points }) => {
+    tip.replaceChildren(h("strong", {}, whenOf(row[0], range)), ...lines.map(({ name, color, points }) => {
       const point = points.find((p) => p[0] === row[0]);
       return h("div", {}, h("i", { className: `key ${color}` }), h("span", {}, name), h("b", {}, point ? what.show(point[1]) : "Not measured"));
     }), isOutage(row) ? h("div", { className: "deny" }, "No internet") : "");
@@ -107,28 +108,37 @@ function drawChart(box, width) {
     const way = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (way) { event.preventDefault(); show(tip.hidden ? at : Math.min(Math.max(at + way, 0), rows.length - 1)); }
   });
+  if (!bar) { box.replaceChildren(svg, tip); return; }
   // Below, in the same scale: when the firewall measured, and when the internet was gone.
   const strip = drawn("svg", { viewBox: `0 0 ${width} 8`, width, height: 8, "aria-hidden": "true" }, drawn("rect", { x: left, width: width - left - right, y: 0, height: 8, rx: 4, class: "unknown" }));
   rows.forEach((row) => { const start = x(row[0]), end = x(row[0] + step); strip.append(drawn("rect", { x: start, y: 0, width: Math.max(isOutage(row) ? 3 : 1, end - start + .5), height: 8, class: isOutage(row) ? "gone" : "there" })); });
   box.replaceChildren(svg, strip, tip);
 }
 
-const whenOf = (t) => new Date(t * 1000).toLocaleString(undefined, dashRange === "hour" || dashRange === "day" ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const whenOf = (t, range) => new Date(t * 1000).toLocaleString(undefined, range === "hour" || range === "day" ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const watchWidth = new ResizeObserver((entries) => { for (const { target, contentRect } of entries) if (contentRect.width > 0 && dash) drawChart(target, Math.floor(contentRect.width)); });
+const watchWidth = new ResizeObserver((entries) => { for (const { target, contentRect } of entries) if (contentRect.width > 0) drawChart(target, Math.floor(contentRect.width)); });
+
+function chart(shows) {
+  const box = h("div", { className: "chart" });
+  box.shows = shows;
+  watchWidth.disconnect(); // the one of the page before
+  watchWidth.observe(box);
+  return box;
+}
 
 function internetPart() {
-  const { rows, step } = dash.series, what = MEASURES[measure], gone = rows.filter(isOutage).length;
-  const box = h("div", { className: "chart" });
-  watchWidth.disconnect();
-  watchWidth.observe(box);
+  const { rows, step } = dash.series, what = MEASURES[measure], gone = rows.filter(isOutage).length, measured = rows.filter((r) => r[4] > 0).length;
+  const box = chart({ series: dash.series, what, range: dashRange, bar: true }), [down, up] = [1, 2].map((n) => rows.reduce((sum, r) => sum + r[n], 0));
   return part("Internet", null, choice("Period", Object.entries(TIMES).map(([key, [text]]) => [key, text]), dashRange, (key) => { dashRange = key; refresh().catch(() => {}); }),
     h("div", { className: "head" }, choice("Show", Object.entries(MEASURES).map(([key, { name }]) => [key, name]), measure, (key) => { measure = key; render(); }),
       what.lines.length > 1 && h("div", { className: "legend" }, what.lines.map(([name, color]) => h("span", {}, h("i", { className: `key ${color}` }), name)))),
     rows.length ? box : h("p", { className: "soft empty" }, "The firewall started measuring just now. The first point appears after a minute."),
+    rows.length > 0 && h("dl", { className: "totals" }, [["Data in this period", amount(down + up)], ["Download", amount(down)], ["Upload", amount(up)], ["Internet worked", measured ? `${(Math.floor((1 - gone / measured) * 1000) / 10).toFixed(gone ? 1 : 0)}%` : "Not measured"]]
+      .map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value)))),
     rows.length > 0 && h("p", { className: "soft" }, gone ? `The internet was gone for about ${lasting(gone * step)}, shown in red in the bar.` : "No outage in this period. Gray in the bar means that nothing was measured."),
     rows.length > 0 && h("details", { className: "reading" }, h("summary", {}, "Show as a table"), h("div", { className: "scroll tall" }, simpleTable(["Time", "Download", "Upload", "Response time", "Packet loss", "Connections"],
-      [...rows].reverse().map((r) => [whenOf(r[0]), amount(r[1]), amount(r[2]), r[3] === null ? "" : milliseconds(r[3]), r[4] ? percent(r[5] / r[4] * 100) : "", r[6]])))));
+      [...rows].reverse().map((r) => [whenOf(r[0], dashRange), amount(r[1]), amount(r[2]), r[3] === null ? "" : milliseconds(r[3]), r[4] ? percent(r[5] / r[4] * 100) : "", r[6]])))));
 }
 
 /* ---------- the dashboard ---------- */
@@ -176,6 +186,7 @@ const nameOf = (address) => {
   return (saved && saved.name) || (found && (found.name || (found.maker && `${found.maker} device`))) || address;
 };
 const knownDevices = () => (page === "Activity" ? activity && activity.devices_known : dash && dash.devices) || [];
+const inside = () => dash.devices.filter((d) => active().interfaces[d.interface] !== "WAN" && (d.interface || d.name));
 const siteName = (site) => site || "Not known";
 
 // The largest first, with a bar behind the amount so that they compare at a glance.
@@ -189,17 +200,20 @@ function ranking(entries, name, empty, open) {
 
 function dashboardPage() {
   if (!dash) return [h("h1", {}, "Dashboard"), h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading"))];
-  const admin = session.role === "Admin", recording = active().activity, inside = dash.devices.filter((d) => active().interfaces[d.interface] !== "WAN" && (d.interface || d.name));
-  const online = inside.filter((d) => d.online), stopped = traffic.filter((t) => t.action !== "allow"), sources = {};
-  for (const t of stopped) sources[t.source] = (sources[t.source] || 0) + 1;
+  const admin = session.role === "Admin", recording = active().activity;
+  const online = inside().filter((d) => d.online), stopped = traffic.filter((t) => t.action !== "allow"), sources = {}, from = {}, kinds = {};
+  for (const t of stopped) { sources[t.source] = (sources[t.source] || 0) + 1; from[t.source] = t.source_country; }
+  for (const d of online) kinds[kindOf(d)] = (kinds[kindOf(d)] || 0) + 1;
   const used = admin && recording && activity, period = TIMES[dashRange][0];
   return [
     h("h1", {}, "Dashboard"),
-    live.warnings.length > 0 && part("Warnings", null, null, live.warnings.map((text) => h("p", { className: "error" }, text))),
+    live.warnings.concat(fullNetworks()).length > 0 && part("Warnings", null, null, live.warnings.concat(fullNetworks()).map((text) => h("p", { className: "error" }, text))),
     h("div", { className: "columns" }, firewallPart(), internetPart()),
     h("div", { className: "cards" },
-      part(`Devices online: ${online.length}`, null, null, online.length ? h("div", { className: "scroll" }, simpleTable(["Device", "Network"], online.slice(0, 8).map((d) => [[nameOf(d.address), nameOf(d.address) !== d.address && [h("br", {}), h("small", {}, d.address)]], networkName(d.interface)]))) : h("p", { className: "soft" }, "No device was seen in your networks."),
+      part(`Devices online: ${online.length}`, null, button("All devices", () => go("Devices"), "plain reading"), online.length ? h("div", { className: "scroll" }, simpleTable(["Device", "Network"], online.slice(0, 8).map((d) => [deviceLink(d), networkName(d.interface)]))) : h("p", { className: "soft" }, "No device was seen in your networks."),
         online.length > 8 && h("p", { className: "soft" }, `And ${online.length - 8} more.`)),
+      online.length > 0 && part("Kinds of devices", null, null, simpleTable(["Kind", "Online"], Object.entries(kinds).sort((a, b) => b[1] - a[1]))),
+      part("Latest alerts", null, button("All alerts", () => go("Alerts"), "plain reading"), simpleTable(["What", "When"], alerts().slice(0, 4).map((a) => [a.what, shortTime(a.time)]), "Nothing happened lately.")),
       used && part("Devices using the most data", null, h("span", { className: "soft" }, period), ranking(used.devices.slice(0, 6), nameOf, "Nothing recorded yet.", (device) => { activityDevice = device; activityRange = dashRange; go("Activity"); })),
       used && part("Top apps", null, h("span", { className: "soft" }, period), ranking(used.apps.slice(0, 6), String, "Nothing recorded yet.")),
       used && part("Top sites", null, h("span", { className: "soft" }, period), ranking(used.sites.slice(0, 6), siteName, "Nothing recorded yet.")),
@@ -207,11 +221,124 @@ function dashboardPage() {
       part("Ads and trackers blocked today", null, null, !dnsFilter(active()).networks.length ? [h("p", { className: "soft" }, "Ad blocking is off."), canChange() && h("div", {}, button("Set up ad blocking", () => go("Ad blocking")))]
         : !blocked ? h("p", { className: "soft" }, "The filter is starting.") : [h("p", {}, h("strong", { className: "figure" }, blocked.blocked.toLocaleString()), h("span", { className: "soft" }, ` of ${blocked.asked.toLocaleString()} names, ${share(blocked.blocked, blocked.asked)}`)),
           blocked.names.length > 0 && simpleTable(["Most blocked", "Times"], blocked.names.slice(0, 5))]),
-      part("Blocked by the rules", null, button("Open the log", () => go("Log"), "plain reading"), simpleTable(["From", "Times"], Object.entries(sources).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([source, times]) => [nameOf(source), times]), "Nothing was blocked lately."))),
+      part("Blocked by the rules", null, button("Open the log", () => go("Log"), "plain reading"), simpleTable(["From", "Times"], Object.entries(sources).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([source, times]) => [[nameOf(source), from[source] && [h("br", {}), h("small", {}, countryName(from[source]))]], times]), "Nothing was blocked lately."))),
   ];
 }
 
 const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v) === name); return name === VPN ? "VPN" : vlan ? `VLAN ${vlan.name}` : active().interfaces[name] ? `${active().interfaces[name]} (${name})` : name || ""; };
+
+/* ---------- devices ---------- */
+
+// A guess from the name and from who made the network card.
+const KINDS_OF_DEVICES = [
+  ["Phone or tablet", /iphone|ipad|android|galaxy|pixel|oneplus|tablet|phone/], ["TV or player", /\btv|tv\b|webos|roku|fire-?tv|chromecast|shield|appletv|bravia/], ["Game console", /xbox|playstation|\bps[45]\b|nintendo|switch-?oled/],
+  ["Camera", /camera|\bcam\b|\bc5\d0|hikvision|dahua|reolink|\bring\b|wyze|arlo|amcrest/], ["Printer", /printer|canon|epson|brother|\bhp[0-9a-f]{6}|laserjet|officejet/],
+  ["Speaker", /sonos|echo|homepod|google-?home|\bbose\b/], ["Smart home", /espressif|\besp|tuya|shelly|sonoff|philips|\bhue|\bwiz|kasa|tapo|tp-link|\bnest\b|ecobee|signify|washer|refrigerator|\biot\b/],
+  ["Server or storage", /server|\bnas\b|synology|qnap|proxmox|truenas/], ["Network device", /ubiquiti|unifi|netgear|cisco|mikrotik|aruba|router|switch|\bap\b/],
+  ["Computer", /desktop|laptop|macbook|imac|\bpc\b|ubuntu|windows|microsoft|intel|dell|lenovo|asus|hewlett|micro-star|gigabyte|realtek|vmware|raspberry/], ["Apple device", /apple/],
+];
+const kindOf = (device) => (KINDS_OF_DEVICES.find(([, words]) => words.test(`${nameOf(device.address)} ${device.maker || ""}`.toLowerCase())) || ["Other"])[0];
+const deviceLink = (d) => [button(nameOf(d.address), () => { oneDevice = d.address; go("Devices"); }, "plain reading"), nameOf(d.address) !== d.address && [h("br", {}), h("small", {}, d.address)]];
+const safeName = (address) => { const name = nameOf(address).replace(/[^A-Za-z0-9-]+/g, "-").slice(0, 28).replace(/^-+|-+$/g, ""); return /^[A-Za-z]/.test(name) ? name : `device-${address.replaceAll(".", "-")}`; };
+
+const blockedDevice = (address, config = draft) => config.isolated_devices.find((d) => d.address === address);
+function blockButton(address, kind = "plain danger") {
+  if (blockedDevice(address)) return button("Unblock", () => { draft.isolated_devices = draft.isolated_devices.filter((d) => d.address !== address); save(); }, kind.replace("danger", "").trim(), { ariaLabel: `Unblock ${nameOf(address)}` });
+  const name = safeName(address), taken = draft.isolated_devices.some((d) => d.name.toLowerCase() === name.toLowerCase());
+  return button("Block", () => { draft.isolated_devices.push({ name: taken ? `device-${address.replaceAll(".", "-")}` : name, address }); save(); }, kind, { ariaLabel: `Block ${nameOf(address)}` });
+}
+function deviceState(d) {
+  const now = blockedDevice(d.address), before = blockedDevice(d.address, active());
+  return [h("span", { className: before ? "deny" : d.online ? "allow" : "soft" }, before ? "Blocked" : d.online ? "Online" : "Offline"), Boolean(now) !== Boolean(before) && [h("br", {}), h("small", {}, now ? "will be blocked" : "will be unblocked")]];
+}
+
+function devicesPage() {
+  if (!dash) return [h("h1", {}, "Devices"), h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading"))];
+  const figures = activity && session.role === "Admin" && Boolean(active().activity), used = {}, now = (activity && activity.now) || {};
+  if (figures) for (const [address, down, up] of activity.devices) used[address] = [down, up];
+  if (oneDevice) return oneDevicePage(dash.devices.find((d) => d.address === oneDevice) || { address: oneDevice, name: "", mac: "", maker: "", interface: "", online: false }, figures, used[oneDevice], now[oneDevice]);
+  const words = filter.Devices.toLowerCase().split(/\s+/).filter(Boolean), all = inside(), networks = [...new Set(all.map((d) => d.interface).filter(Boolean))].sort();
+  const shown = all.filter((d) => (!filter.network || d.interface === filter.network) && (!filter.online || d.online) && words.every((word) => [nameOf(d.address), d.address, d.mac, d.maker, kindOf(d)].join(" ").toLowerCase().includes(word)));
+  const sum = (d) => used[d.address] ? used[d.address][0] + used[d.address][1] : 0;
+  shown.sort((a, b) => b.online - a.online || sum(b) - sum(a) || nameOf(a.address).localeCompare(nameOf(b.address)));
+  return [
+    h("h1", {}, "Devices"),
+    h("section", {},
+      h("div", { className: "filters reading" },
+        field("Search", input("search", { type: "search", ariaLabel: "Search", value: filter.Devices, placeholder: "Name, address, maker…", oninput: (e) => { filter.Devices = e.target.value; render(); } })),
+        field("Network", h("select", { ariaLabel: "Network", onchange: (e) => { filter.network = e.target.value; render(); } }, h("option", { value: "" }, "All networks"), networks.map((name) => h("option", { value: name, selected: name === filter.network }, networkName(name))))),
+        field("Status", h("select", { ariaLabel: "Status", onchange: (e) => { filter.online = e.target.value; render(); } }, h("option", { value: "" }, "All"), h("option", { value: "online", selected: Boolean(filter.online) }, "Online")))),
+      h("p", { className: "soft", role: "status" }, `${shown.length} of ${all.length} ${all.length === 1 ? "device" : "devices"}, ${all.filter((d) => d.online).length} online.`),
+      simpleTable(["Device", "Kind", "Maker", "Network", "Status", ...(figures ? ["Download now", "Upload now", "Data in 24 hours"] : []), ...(canChange() ? [""] : [])], shown.map((d) => [
+        deviceLink(d), kindOf(d), d.maker || "", networkName(d.interface), deviceState(d),
+        ...(figures ? [now[d.address] ? speed(now[d.address][0]) : "", now[d.address] ? speed(now[d.address][1]) : "", sum(d) ? amount(sum(d)) : ""] : []), ...(canChange() ? [blockButton(d.address)] : [])]), "No device matches this."),
+      h("p", { className: "soft" }, "The kind is a guess from the name and the maker. A phone with a private address has no known maker."),
+      session.role === "Admin" && !active().activity && h("p", { className: "soft" }, "Speed and data per device appear here once activity is on."),
+      session.role === "Admin" && !active().activity && h("div", {}, button("Set up activity", () => go("Activity")))),
+  ];
+}
+
+function oneDevicePage(d, figures, data, now) {
+  const fixed = draft.reservations.find((r) => r.address === d.address), slow = draft.friction.find((f) => f.address === d.address);
+  return [
+    h("h1", {}, nameOf(d.address)),
+    h("div", { className: "choices" }, button("Back to all devices", () => { oneDevice = null; go("Devices"); })),
+    h("div", { className: "columns even" },
+      part("About", null, h("span", {}, deviceState(d)), h("dl", {}, [["Address", d.address], ["Hardware address", d.mac || "Not known"], ["Maker", d.maker || "Not known"], ["Kind", kindOf(d)], ["Network", networkName(d.interface) || "Not known"], ["Fixed address", fixed ? "Yes" : "No"],
+        ...(figures ? [["Speed now", now ? `${speed(now[0])} down, ${speed(now[1])} up` : "No traffic"], ["Data in 24 hours", data ? `${amount(data[0])} down, ${amount(data[1])} up` : "None"]] : [])].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
+      canChange() && part("What you can do", "Nothing changes until you review and apply it.", null, h("div", { className: "deeds" },
+        h("div", {}, blockButton(d.address, "danger"), h("p", { className: "soft" }, "Stops all its traffic through the firewall at once, also open connections. It still reaches devices in its own network.")),
+        !fixed && d.mac && h("div", {}, button("Always give it this address", () => edit("reservations", null, { name: safeName(d.address), mac: d.mac, address: d.address })), h("p", { className: "soft" }, "Do this before you block it or make a rule for it, because its address can change otherwise.")),
+        !slow && h("div", {}, button("Friction Mode", () => edit("friction", null, { name: safeName(d.address), address: d.address })), h("p", { className: "soft" }, "Its connection stops for a few seconds, again and again.")),
+        session.role === "Admin" && active().activity && h("div", {}, button("See its sites and apps", () => { activityDevice = d.address; activityRange = "day"; go("Activity"); }), h("p", { className: "soft" }, "Hour by hour, on the page Activity."))))),
+  ];
+}
+
+/* ---------- alerts ---------- */
+
+const shortTime = (t) => new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+// Networks where DHCP gave out every address.
+function fullNetworks() {
+  const number = (address) => address.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+  return Object.entries(active().network_services).filter(([, s]) => s.dhcp).filter(([, { dhcp }]) => {
+    const [first, last] = [number(dhcp.from), number(dhcp.to)];
+    return leases.filter((l) => number(l.address) >= first && number(l.address) <= last).length > last - first;
+  }).map(([name, { dhcp }]) => `No free addresses are left on ${networkName(name)}, so new devices cannot connect. Make the range ${dhcp.from} to ${dhcp.to} larger, on the page DHCP and DNS.`);
+}
+
+function alerts() {
+  const found = events.map(({ time, kind, detail }) => {
+    if (kind === "internet_gone") return { time, what: "Internet gone", detail: "None of the test sites answered." };
+    if (kind === "internet_back") return { time, what: "Internet back", detail: `It was gone for ${lasting(Number(detail)).toLowerCase()}.` };
+    const [mac, address, port] = JSON.parse(detail);
+    return { time, what: "New device", address, detail: `${nameOf(address)} (${[nameOf(address) !== address && address, mac].filter(Boolean).join(", ")}) on ${networkName(port)}` };
+  });
+  const tried = {}; // one line for each device and decoy, whatever number of ports it tried
+  for (const t of traffic.filter((t) => t.rule === "*decoy")) {
+    const one = tried[`${t.source} ${t.destination}`] ||= { time: t.time, source: t.source, destination: t.destination, times: 0, ports: new Set() };
+    one.times += 1;
+    one.ports.add(t.port ? `${t.protocol} ${t.port}` : t.protocol);
+  }
+  for (const { time, source, destination, times, ports } of Object.values(tried)) {
+    const decoy = active().decoys.find((d) => d.address === destination), some = [...ports];
+    found.push({ time, bad: true, address: source, what: "Decoy touched", detail: `${nameOf(source)}${nameOf(source) !== source ? ` (${source})` : ""} tried ${decoy ? decoy.name : destination}, ${times === 1 ? "once" : `${times} times`}: ${some.slice(0, 8).join(", ")}${some.length > 8 ? ` and ${some.length - 8} more` : ""}` });
+  }
+  return found.sort((a, b) => b.time - a.time);
+}
+
+function alertsPage() {
+  const list = alerts();
+  return [
+    h("h1", {}, "Alerts"),
+    fullNetworks().length > 0 && part("Now", null, null, fullNetworks().map((text) => h("p", { className: "error" }, text))),
+    part("What happened", "New devices, internet outages and touched decoys. The firewall shows them here and does not send mail.", null,
+      simpleTable(["When", "What", "Details", ""], list.slice(0, 100).map((a) => [shortTime(a.time), h("span", { className: a.bad ? "deny" : "" }, a.what), a.detail, a.address && button("Show device", () => { oneDevice = a.address; go("Devices"); }, "plain reading", { ariaLabel: `Show device ${a.address}` })]), "Nothing happened yet.")),
+    part("Decoy addresses", "A decoy is an address where no device is. It answers a ping and nothing else. Nobody has a reason to use it, so a device that tries it is looking around in your network, for example because of malware.",
+      Object.values(draft.interface_addresses).some((a) => a.address) && button("Add decoy", () => edit("decoys")),
+      table("decoys", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No decoy.")),
+  ];
+}
 
 /* ---------- activity ---------- */
 
@@ -223,6 +350,12 @@ function activityPage() {
   const pick = (device) => { activityDevice = device; activity = null; refresh().catch(() => {}); render(); };
   const known = activity && activity.devices_known.find((d) => d.address === activityDevice), times = Object.entries(TIMES).filter(([, [, hours]]) => hours <= before.days * 24);
   const period = choice("Period", times.map(([key, [text]]) => [key, text]), activityRange, (key) => { activityRange = key; refresh().catch(() => {}); });
+  const total = activity ? activity.by_hour.reduce((sum, row) => sum + row[1] + row[2], 0) : 0;
+  const everyHour = () => {
+    const known = new Map(activity.by_hour.map((row) => [row[0], row])), rows = [];
+    for (let t = activity.from; t <= activity.to; t += 3600) rows.push([...(known.get(t) || [t, 0, 0]), null, 0, 0, 0]);
+    return rows;
+  };
   const loading = h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading"));
   const hours = [];
   for (const [hour, site, down, up] of activity && activity.hours || []) hours.push([new Date(hour * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric" }), siteName(site), amount(down), amount(up)]);
@@ -232,7 +365,11 @@ function activityPage() {
     on && (!activity ? loading : [
       !activityDevice && part("Devices", "Choose a device to see its sites hour by hour.", null, activity.devices.length ? simpleTable(["Device", "Address", "Download", "Upload", "Last active"], activity.devices.map(([address, down, up, , last]) => [
         button(nameOf(address), () => pick(address), "plain reading"), address, amount(down), amount(up), Date.now() / 1000 - last < 7200 ? "Less than 2 hours ago" : new Date(last * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric" })])) : h("p", { className: "soft" }, "Nothing recorded yet. The first entries appear about two minutes after a device uses the internet.")),
-      h("div", { className: "columns even" }, part("Apps", null, null, ranking(activity.apps.slice(0, 12), String, "No known app in this period.")), part("Sites", null, null, ranking(activity.sites.slice(0, 12), siteName, "Nothing in this period."))),
+      activity.by_hour.length > 2 && part("Traffic", null, h("div", { className: "legend" }, MEASURES.traffic.lines.map(([name, color]) => h("span", {}, h("i", { className: `key ${color}` }), name))),
+        chart({ series: { step: 3600, from: activity.from, to: activity.to, rows: everyHour() }, what: MEASURES.traffic, range: activityRange })),
+      !activityDevice && part("Apps", null, null, simpleTable(["App", "Data", "Download", "Upload", "Used most by", "Devices"], activity.apps.map(([app, down, up, devices, , who, most]) => [
+        app, `${amount(down + up)} (${share(down + up, total)})`, amount(down), amount(up), [button(nameOf(who), () => pick(who), "plain reading"), ` ${share(most, down + up)}`], devices]), "No known app in this period.")),
+      h("div", { className: "columns even" }, activityDevice && part("Apps", null, null, ranking(activity.apps.slice(0, 12), String, "No known app in this period.")), part("Sites", null, null, ranking(activity.sites.slice(0, 12), siteName, "Nothing in this period."))),
       activityDevice && part("Hour by hour", null, null, simpleTable(["Hour", "Site", "Download", "Upload"], hours, "Nothing in this period.")),
     ]),
     !(on && activityDevice) && part("Networks", "Off until you turn it on. The firewall then notes for each device which sites it uses, and how much data. Only admins can see this.", null,

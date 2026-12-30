@@ -9,10 +9,10 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null,
+  vlans: [], vpn: null, vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, decoys: [],
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, places = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, places = null, everything = { Log: null, History: null }, vpn = { devices: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", network: "", online: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -257,6 +257,9 @@ const KINDS = {
       { key: "works", label: "Works for about, in seconds", type: "number", initial: 40 }, { key: "stops", label: "Then stops for about, in seconds", type: "number", initial: 15, hint: "Each time is a little different, up to half shorter or longer" },
       { key: "schedule", label: "When", type: "schedule" }],
   },
+  decoys: {
+    title: "decoy", fields: [{ ...NAME, hint: "What it looks like, for example nas or camera" }, { key: "address", label: "Address", hint: "A free one in one of your networks, for example 192.168.60.250. Not one that DHCP gives out" }],
+  },
   guest_networks: {
     title: "guest network", fields: [NAME, zone("zone", "Zone the guests are in", ["LAN", "DMZ", "MGMT"]),
       { key: "address", label: "Guest addresses", hint: "One device, a range or a network, such as 10.1.0.128/25" }],
@@ -487,7 +490,8 @@ const LISTS = {
   ads: ["Ads and trackers", "Rarely breaks a site"], ads_strict: ["More ads and trackers", "Can break some sites and apps"],
   threats: ["Dangerous sites", "Malware, phishing and scams"], adult: ["Adult sites"], gambling: ["Gambling"], social: ["Social networks", "Facebook, Instagram, TikTok and others stop working"],
 };
-const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], skip: [], ...config.dns_filter });
+const BLOCKABLE = ["YouTube", "Netflix", "Disney+", "Prime Video", "Twitch", "Spotify", "Facebook", "Instagram", "WhatsApp", "TikTok", "Snapchat", "X", "Reddit", "Discord", "Telegram", "Steam", "Xbox", "PlayStation", "ChatGPT"];
+const dnsFilter = (config = draft) => ({ networks: [], lists: ["ads"], allow: [], block: [], apps: [], skip: [], ...config.dns_filter });
 const setFilter = (changes) => { draft.dns_filter = { ...dnsFilter(), ...changes }; save(); };
 const toggled = (list, item, on) => on ? [...list, item] : list.filter((other) => other !== item);
 
@@ -637,10 +641,10 @@ function crossing(from, to) {
     text ? "open" : "", { ariaLabel: `${from} to ${to}: ${text || "blocked. Add a rule"}` });
 }
 
-const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device", "*country": "Blocked country" };
+const REASONS = { "*default": "No rule allows it", "*isolated": "Isolated device", "*country": "Blocked country", "*decoy": "Decoy address" };
 
-const place = (address, iface) => `${address}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
-const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action === "allow" ? "Allowed" : "Blocked", place(t.source, t.in), place(t.destination, t.out),
+const place = (address, iface, country) => `${address}${country ? `, ${countryName(country)}` : ""}${zoneOf(iface) ? ` (${zoneOf(iface)})` : iface ? ` (${iface})` : " (this firewall)"}`;
+const trafficLine = (t) => [new Date(t.time * 1000).toLocaleString(), t.action === "allow" ? "Allowed" : "Blocked", place(t.source, t.in, t.source_country), place(t.destination, t.out, t.destination_country),
   t.protocol + (t.port ? ` ${t.port}` : ""), REASONS[t.rule] || `Rule ${t.rule}`];
 
 function trafficTable(entries, empty, full = false) {
@@ -682,7 +686,9 @@ async function openBackup(input) {
 
 const PAGES = {
   Dashboard: () => dashboardPage(),
+  Devices: () => devicesPage(),
   Activity: () => activityPage(),
+  Alerts: () => alertsPage(),
   Network() {
     const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
@@ -786,6 +792,9 @@ const PAGES = {
         h("input", { type: "checkbox", checked: now.lists.includes(name), onchange: (e) => setFilter({ lists: toggled(now.lists, name, e.target.checked) }) }),
         h("span", {}, title, h("br", {}), h("small", { className: "soft" }, [note, listState(name)].filter(Boolean).join(". ")))))),
       h("p", { className: "soft" }, "The lists come from the ", h("a", { href: "https://github.com/hagezi/dns-blocklists", target: "_blank", rel: "noopener" }, "HaGeZi project"), " and update themselves every day.")),
+      part("Block apps", "The app and its website stop working for the devices in the networks above. An app that is open can go on for a few minutes.", null,
+        h("div", { className: "choices" }, BLOCKABLE.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ${name}`, checked: now.apps.includes(name), onchange: (e) => setFilter({ apps: toggled(now.apps, name, e.target.checked) }) }), name))),
+        !now.networks.length && now.apps.length > 0 && h("p", { className: "notice" }, "Turn on a network above, otherwise nothing is blocked.")),
       part("Exceptions", null, null,
         listField("allow", "Always allowed sites", "If a site or app breaks, allow it here, with everything under it. For example news.google.com"),
         listField("block", "Always blocked sites", "For example tiktok.com"),
@@ -800,8 +809,8 @@ const PAGES = {
     ];
   },
   Countries() {
-    const now = { codes: [], incoming: true, outgoing: true, ...draft.countries }, list = places || { codes: [] };
-    const set = (changes) => { const next = { ...now, ...changes }; draft.countries = next.codes.length ? { ...next, codes: [...next.codes].sort() } : null; save(); };
+    const now = { codes: [], incoming: true, outgoing: true, show: false, ...draft.countries }, list = places || { codes: [] };
+    const set = (changes) => { const next = { ...now, ...changes }; draft.countries = next.codes.length || next.show ? { ...next, codes: [...next.codes].sort() } : null; save(); };
     const byName = (codes) => codes.map((code) => [code, countryName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
     const direction = now.incoming && now.outgoing ? "both" : now.incoming ? "incoming" : "outgoing";
     return [
@@ -813,6 +822,7 @@ const PAGES = {
           now.codes.length > 0 && field("Direction", h("select", { ariaLabel: "Direction", onchange: (e) => set({ incoming: e.target.value !== "outgoing", outgoing: e.target.value !== "incoming" }) },
             [["both", "From and to these countries"], ["incoming", "Only connections from there"], ["outgoing", "Only connections to there"]].map(([value, text]) => h("option", { value, selected: value === direction }, text))))),
         simpleTable(["Country", "Code", ""], byName(now.codes).map(([code, name]) => [name, code, button("Remove", () => set({ codes: now.codes.filter((c) => c !== code) }), "plain danger", { ariaLabel: `Remove ${name}` })]), "No country is blocked."),
+        h("label", { className: "check" }, h("input", { type: "checkbox", checked: now.show, onchange: (e) => set({ show: e.target.checked }) }), "Show the country of each address in the log"),
         active().countries && h("p", { className: list.problem ? "error" : "soft" }, list.month ? `The list is from ${new Date(`${list.month}-15T12:00`).toLocaleString(undefined, { month: "long", year: "numeric" })}. It updates every month.` : list.problem ? `The list could not be downloaded: ${list.problem}. Nothing is blocked yet. The firewall tries again every hour.` : "The list is downloading. Nothing is blocked yet."),
         h("p", { className: "soft" }, h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener" }, "IP Geolocation by DB-IP"), ", used under the license CC BY 4.0.")),
     ];
@@ -909,9 +919,9 @@ const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode for", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", vpn: "VPN", vpn_devices: "VPN device", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
-  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries",
+  dns_servers: "DNS servers", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", decoys: "Decoy",
 };
-const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", value: "" };
+const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", apps: "Blocked apps", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
@@ -1097,7 +1107,7 @@ function clockText() {
 /* ---------- frame ---------- */
 
 const ICONS = {
-  Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
+  Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Devices: "M4 5h12v9H4zM2 17h12M17 9h5v11h-5z", Alerts: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
   Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01",
   "Ad blocking": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M5.7 5.7l12.6 12.6",
   Countries: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
@@ -1134,8 +1144,9 @@ function render() {
 async function refresh(background = false) {
   const before = live && shownNow();
   live = await call("/api/overview", undefined, background);
-  if (page === "Dashboard" || page === "Activity" && session.role === "Admin") await fetchFigures(background);
-  if (page === "Log" || page === "Dashboard") traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
+  if (["Dashboard", "Devices", "Alerts"].includes(page) || page === "Activity" && session.role === "Admin") await fetchFigures(background);
+  if (["Dashboard", "Alerts"].includes(page)) [events, leases] = await Promise.all([call("/api/events", undefined, background).catch(() => events), call("/api/leases", undefined, background).catch(() => leases)]);
+  if (["Log", "Dashboard", "Alerts"].includes(page)) traffic = await call("/api/traffic", undefined, background).catch(() => traffic);
   if (page === "Ad blocking" || page === "Dashboard" && dnsFilter(active()).networks.length) blocked = await call("/api/filter", undefined, background).catch(() => blocked);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (page === "DHCP and DNS" || page === "Ad blocking") leases = await call("/api/leases", undefined, background).catch(() => leases);
@@ -1156,14 +1167,14 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, places, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, audit, traffic, leases, users, versions, vpn, blocked, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });
   if (on && page === "Activity" && TIMES[activityRange][1] > on.days * 24) activityRange = "day";
-  if (page === "Dashboard") dash = await call(`/api/dashboard/${dashRange}`, undefined, background).catch(() => dash);
+  if (page !== "Activity") dash = await call(`/api/dashboard/${dashRange}`, undefined, background).catch(() => dash);
   if (!on || session.role !== "Admin") activity = null;
-  else activity = await call("/api/activity", page === "Activity" ? { ...hours(activityRange), device: activityDevice } : hours(dashRange), background).catch(() => activity);
+  else activity = await call("/api/activity", page === "Activity" ? { ...hours(activityRange), device: activityDevice } : hours(page === "Dashboard" ? dashRange : "day"), background).catch(() => activity);
 }
 
 async function showLive() {

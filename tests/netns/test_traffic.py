@@ -5,13 +5,14 @@ FW_REQUIRE_IPV6=1 is set, which turns the skip into a failure.
 """
 import os
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
 from fwcore import kernel
 from fwcore.compiler import compile_config
 from fwcore.model import parse
-from tests.netns.lab import DMZ, FW_WAN, HAS_IPV6, LAN, MGMT, NETS, SECOND_PC, WAN, NetLab, inside, needs_root, run
+from tests.netns.lab import DMZ, FW_WAN, HAS_IPV6, LAN, MGMT, NETS, PREFIX, SECOND_PC, WAN, NetLab, inside, needs_root, run
 from tests.test_model import LAB, lab
 
 
@@ -63,6 +64,27 @@ class TrafficTest(NetLab):
         self.assertEqual((isolated(), neighbour()), ("blocked", "open"))
         self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
         self.assertOpen("lan", "10.1.0.1", 443, source=LAN)
+
+    def test_a_blocked_country_reaches_nothing_and_is_not_reached(self):
+        there = ((3325256714, 3325256714),)  # the host on the WAN side
+        for way, comes_in, goes_out in (({}, False, False), ({"outgoing": False}, False, True), ({"incoming": False}, True, False)):
+            config = parse(lab(countries={"codes": ["AU"], **way}))
+            run(*inside("fw", "nft", "-f", "-"), input=compile_config(config, None, there))
+            (self.assertOpen if comes_in else self.assertBlocked)("wan", FW_WAN, 8080)
+            (self.assertOpen if goes_out else self.assertBlocked)("lan", WAN, 443)
+        self.assertOpen("lan", DMZ, 80)
+        run(*inside("fw", "nft", "-f", "-"), input=compile_config(config, None, ((1 << 24, (1 << 24) + 255),)))
+        self.assertOpen("lan", WAN, 443)
+
+    def test_a_decoy_answers_a_ping_and_nothing_else(self):
+        run("ip", "-n", PREFIX + "fw", "addr", "add", "10.1.0.200/32", "dev", "lan0")
+        self.addCleanup(run, "ip", "-n", PREFIX + "fw", "addr", "del", "10.1.0.200/32", "dev", "lan0")
+        self.load(lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, decoys=[{"name": "nas", "address": "10.1.0.200"}]))
+        ask = "from fwcore.monitor import ping; print(list(ping(['10.1.0.200'], 1)))"
+        self.assertIn("10.1.0.200", run(*inside("lan", sys.executable, "-c", ask)).stdout)
+        self.check_all([(self.assertBlocked, "lan", "10.1.0.200", port) for port in (22, 80, 443)])
+        self.assertOpen("lan", "10.1.0.1", 443)
+        self.assertIn('fwcore deny *decoy', run(*inside("fw", "nft", "list", "chain", "inet", "fwcore", "input")).stdout)
 
     def test_friction_mode_stops_open_connections_and_lets_them_go_on(self):
         self.load(lab(friction=[{"name": "pc", "address": SECOND_PC}]))
