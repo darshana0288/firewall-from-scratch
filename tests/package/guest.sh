@@ -53,7 +53,7 @@ shows() {
 }
 recorded() {
     for _ in $(seq 50); do
-        runuser -u fwcore -- env PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c '
+        PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=fwcore --regid=fwcore --groups=fwcore-filter python3 -c '
 from fwcore.monitor import Reader
 rows = Reader().blocked(1); print(rows)
 assert {("casino.net", "own"), ("1.1.1.1", "default")} <= {(r["name"] or r["address"], r["why"]) for r in rows if r["device"] == "192.168.78.10"}' > records.log 2>&1 && return
