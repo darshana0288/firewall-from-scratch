@@ -98,6 +98,12 @@ These settings are part of a version, so they are applied and undone together wi
 dnsmasq does not start, the change is undone at once. The rules open the two ports only where the service is on.
 Guests may use it. Isolated devices may still ask for an address, but nothing else.
 
+## Schedules
+
+A rule with a schedule is in nftables only while it is on. `fwcore-helper` looks at the clock at every full minute and loads the rules again, in one
+step, when a schedule starts or ends. If that ends access, the connection table is emptied, so that open connections are checked again. The local
+time of the machine counts, so daylight saving time needs nothing special. If `fwcore-helper` does not run, the rules stay as they are.
+
 ## DNS filter
 
 `fwcore-filter.service` runs a second dnsmasq on port 5300, as a user of its own. nftables sends every DNS lookup of the filtered networks there,

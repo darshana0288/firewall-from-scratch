@@ -49,6 +49,9 @@ Two things are needed, because one allows the traffic and the other shares the a
 1. **Rules**, **Add rule**: from LAN to WAN, allow.
 2. **NAT**, **Add outbound translation**: traffic from LAN, out through WAN.
 
+A rule can work **only at set times**, for example block the children's devices every day from 21:00 to 07:00. The times follow the clock of the firewall.
+When a block starts or a permission ends, open connections end as well.
+
 Everything that no rule allows is blocked. The first rule that matches decides, so put exceptions above the general rule.
 
 ## 5. Addresses and names for your devices

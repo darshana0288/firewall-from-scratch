@@ -123,9 +123,10 @@ def serve(engine: Engine, path: str = SOCKET, group: str | None = None) -> None:
     # The countdown runs here, in the main thread, whatever clients do.
     while not stopping.is_set():
         try:
-            left = engine.tick()
+            waits = [engine.tick(), engine.follow_schedules()]
+            left = min((wait for wait in waits if wait is not None), default=None)
         except Exception:
-            log.exception("rollback attempt failed; trying again")
+            log.exception("changing the rules failed; trying again")
             left = 1
         wake.wait(left)
         wake.clear()

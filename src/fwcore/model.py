@@ -10,6 +10,8 @@ import json
 import re
 from dataclasses import dataclass
 
+from .schedule import DAYS, Schedule, minutes
+
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
@@ -50,6 +52,7 @@ class Rule:
     action: str
     log: bool
     enabled: bool
+    schedule: Schedule | None = None  # always on
 
 
 @dataclass(frozen=True)
@@ -549,6 +552,19 @@ def _activity(item, services: dict[str, NetworkService]) -> Activity | None:
     return Activity(tuple(sorted(set(networks))), item["days"]) if networks else None
 
 
+def _schedule(item, where: str) -> Schedule | None:
+    if item is None:
+        return None
+    item = _fields(item, where, ("days", "from", "to"), {})
+    days = [_choice(day, f"{where}: days", DAYS) for day in _list(item["days"], where)]
+    if not days:
+        raise ConfigError(f"{where}: choose at least one day")
+    start, end = (minutes(item[key]) for key in ("from", "to"))
+    if start is None or end is None:
+        raise ConfigError(f"{where}: give both times as hours and minutes, such as 21:00")
+    return Schedule(tuple(day for day in DAYS if day in days), start, end)
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -664,7 +680,7 @@ def parse(data) -> Config:
             item,
             label,
             ("name", "src_zone", "dst_zone", "action"),
-            {"source": [], "destination": [], "services": [], "log": False, "enabled": True},
+            {"source": [], "destination": [], "services": [], "log": False, "enabled": True, "schedule": None},
         )
         rules.append(
             Rule(
@@ -677,6 +693,7 @@ def parse(data) -> Config:
                 action=_choice(item["action"], f"{label}.action", ACTIONS),
                 log=_bool(item["log"], f"{label}.log"),
                 enabled=_bool(item["enabled"], f"{label}.enabled"),
+                schedule=_schedule(item["schedule"], f"{label}: schedule"),
             )
         )
 

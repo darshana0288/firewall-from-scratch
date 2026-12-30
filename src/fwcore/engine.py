@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 
 from . import addresses, diff, filter, monitor, services
 from . import kernel as real_kernel
-from .compiler import compile_config
+from .compiler import compile_config, rules_on
 from .model import Config, loads
 from .store import State, Store
 
@@ -51,7 +51,9 @@ class _Pending:
 
 
 class Engine:
-    def __init__(self, store: Store, kernel=real_kernel, clock=time.monotonic, audit=None):
+    def __init__(self, store: Store, kernel=real_kernel, clock=time.monotonic, audit=None, wall=time.time):
+        self._wall = wall
+        self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
         self._audit = audit
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
@@ -107,13 +109,38 @@ class Engine:
                     self._roll_back("not confirmed in time")
             return None
 
+    def follow_schedules(self) -> float | None:
+        """Turn rules with a schedule on and off. Return the seconds until the next look, or None if there are none."""
+        with self._mutex, self._store.lock():
+            state = self._store.state()
+            version = state.pending or state.confirmed
+            if version is None:
+                return None
+            if self._timed is None or self._timed[0] != version:
+                self._timed = (version, loads(self._store.read(version)), None)
+            _, config, before = self._timed
+            if not any(rule.schedule and rule.enabled for rule in config.rules):
+                return None
+            on = rules_on(config, self._local())
+            if on != before:
+                self._load(version, config)
+                if before is not None:
+                    changed = set(on) ^ set(before)
+                    # A connection that is open already must stop too when a block starts or a permission ends.
+                    if any(rule.name in changed and (rule.action == "allow") != (rule.name in on) for rule in config.rules):
+                        self._kernel.end_connections()
+                    words = [f"{name} is {'on' if name in on else 'off'}" for name in sorted(changed)]
+                    self._note("schedule", {"user": "firewall", "source": "local"}, ", ".join(words))
+            return 60 - self._wall() % 60
+
     # --- requests ---
 
     def apply(self, text: str, seconds: int = DEFAULT_SECONDS, end_connections: bool = False, who: dict = CONSOLE) -> dict:
         if isinstance(seconds, bool) or not isinstance(seconds, int) or not MIN_SECONDS <= seconds <= MAX_SECONDS:
             raise ApplyError(f"the time limit must be {MIN_SECONDS} to {MAX_SECONDS} seconds")
         config = loads(text)
-        script = compile_config(config)
+        now = self._local()
+        script = compile_config(config, now)
         with self._mutex, self._store.lock():
             state = self._store.state()
             if state.pending is not None:
@@ -129,14 +156,15 @@ class Engine:
             self._store.set_state(replace(state, pending=version))
             try:
                 self._kernel.load(script)
+                self._timed = (version, config, rules_on(config, now))
                 self._kernel.set_forwarding(True)
                 if end_connections:
                     self._kernel.end_connections()
             except real_kernel.KernelError:
                 self._roll_back("the new rules did not load")
                 raise
-            now = self._clock()
-            self._pending = _Pending(version, secrets.token_urlsafe(24), now, now + seconds, now + MOVE_DELAY if moves else None)
+            applied = self._clock()
+            self._pending = _Pending(version, secrets.token_urlsafe(24), applied, applied + seconds, applied + MOVE_DELAY if moves else None)
             log.info("version %d applied; waiting %d seconds for a confirm", version, seconds)
             self._note("apply", who, f"version {version}, {seconds} seconds to confirm")
             return {"version": version, "token": self._pending.token, "seconds": seconds, "warnings": found, "addresses": addresses.fixed(config)}
@@ -199,7 +227,7 @@ class Engine:
             version = status["pending"] or status["confirmed"]
             config = json.loads(self._store.read(version)) if version else None
             found = self._kernel.warnings(config["interfaces"]) if config else []
-            return {**status, "config": config, "warnings": found, "interfaces": self._kernel.interfaces()}
+            return {**status, "config": config, "warnings": found, "interfaces": self._kernel.interfaces(), "clock": time.strftime("%H:%M %Z", self._local())}
 
     def versions(self) -> list:
         """The stored versions, newest first, with when and by whom they were applied and if they were kept."""
@@ -333,8 +361,17 @@ class Engine:
             log.exception("could not set the network settings of the confirmed version")
             self._note("problem", {"user": "firewall", "source": "local"}, f"the network settings were not set back: {error}; restart the machine")
 
+    def _local(self):
+        time.tzset()  # the admin may have changed the time zone of the machine
+        return time.localtime(self._wall())
+
+    def _load(self, version: int, config: Config) -> None:
+        now = self._local()
+        self._kernel.load(compile_config(config, now))
+        self._timed = (version, config, rules_on(config, now))
+
     def _activate(self, version: int) -> None:
-        self._kernel.load(compile_config(loads(self._store.read(version))))
+        self._load(version, loads(self._store.read(version)))
         self._kernel.set_forwarding(True)
 
     def _note(self, event: str, who: dict, detail: str) -> None:

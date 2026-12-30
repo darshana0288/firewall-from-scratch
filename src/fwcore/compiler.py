@@ -2,6 +2,7 @@
 import ipaddress
 
 from .model import FILTER_PORT, MAX_IP, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service
+from .schedule import is_on
 
 TABLE = "fwcore"
 _LOG_LIMIT = "limit rate 10/second burst 20 packets"
@@ -109,8 +110,16 @@ def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
     return [f"\tchain {name} {{", f"\t\t{hook}", *(f"\t\t{line}" for line in lines), "\t}"]
 
 
-def compile_config(config: Config) -> str:
-    """Return a script for ``nft -f``. Only our own table is ever touched."""
+def rules_on(config: Config, now) -> tuple[str, ...]:
+    """The names of the rules with a schedule that are on at this local time."""
+    return tuple(rule.name for rule in config.rules if rule.enabled and rule.schedule and is_on(rule.schedule, now))
+
+
+def compile_config(config: Config, now=None) -> str:
+    """Return a script for ``nft -f``. Only our own table is ever touched.
+
+    Rules whose schedule is off at the local time now are left out. Without a time, all are in it.
+    """
     default_drop = [
         f'{_LOG_LIMIT} log prefix "{TABLE} deny *default: "',
         'counter drop comment "default deny"',
@@ -166,6 +175,8 @@ def compile_config(config: Config) -> str:
     inbound += default_drop
 
     for rule in config.rules:
+        if now is not None and rule.schedule and not is_on(rule.schedule, now):
+            continue
         forward += _filter_rule(config, rule)
     # After the admin's rules, so a deny rule can restrict a port forward.
     for item in config.port_forwards:

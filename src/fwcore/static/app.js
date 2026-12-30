@@ -232,6 +232,7 @@ const KINDS = {
       { key: "destination", label: "Destination devices", type: "multi", options: allAddresses, hint: "None ticked means any" },
       { key: "services", label: "Services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means any" },
       { key: "action", label: "What to do", type: "select", options: () => Object.entries(ACTIONS) },
+      { key: "schedule", label: "When", type: "schedule" },
       { key: "log", label: "Write matches to the log", type: "bool" },
       { key: "enabled", label: "Rule is on", type: "bool", initial: true }],
   },
@@ -281,7 +282,25 @@ const KINDS = {
   },
 };
 
+const DAYS = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
+function shownSchedule(schedule) {
+  if (!schedule) return "Always";
+  const days = Object.keys(DAYS).filter((day) => schedule.days.includes(day)).join(" ");
+  const named = { "mon tue wed thu fri sat sun": "Every day", "mon tue wed thu fri": "Monday to Friday", "sat sun": "Weekend" }[days] || days.split(" ").map((day) => DAYS[day].slice(0, 3)).join(", ");
+  return `${named}, ${schedule.from} to ${schedule.to}${schedule.to <= schedule.from ? " the next day" : ""}`;
+}
+
+function scheduleControl(spec, value) {
+  const times = h("div", { className: "stack", hidden: !value },
+    h("fieldset", {}, h("legend", {}, "Starts on"), h("div", { className: "choices" }, Object.entries(DAYS).map(([day, name]) => h("label", { className: "check" },
+      h("input", { type: "checkbox", name: "schedule-days", value: day, checked: value ? value.days.includes(day) : true }), name)))),
+    h("div", { className: "filters" }, field("From", input("schedule-from", { type: "time", value: value ? value.from : "21:00" })), field("To", input("schedule-to", { type: "time", value: value ? value.to : "07:00" }))),
+    h("p", { className: "hint" }, `If it ends before it starts, it ends on the next day. The firewall's clock says ${live.clock}. When a block starts, open connections end too.`));
+  return [field(spec.label, h("select", { name: "schedule", onchange: (e) => { times.hidden = !e.target.value; } }, h("option", { value: "" }, "Always"), h("option", { value: "times", selected: Boolean(value) }, "Only at set times"))), times];
+}
+
 function control(spec, value) {
+  if (spec.type === "schedule") return scheduleControl(spec, value);
   if (spec.type === "bool") return h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, checked: value ?? spec.initial ?? false }), spec.label);
   if (spec.type === "multi") {
     const options = spec.options();
@@ -294,6 +313,7 @@ function control(spec, value) {
 }
 
 function read(spec, data) {
+  if (spec.type === "schedule") return data.get("schedule") ? { days: data.getAll("schedule-days"), from: data.get("schedule-from"), to: data.get("schedule-to") } : undefined;
   if (spec.type === "bool") return data.has(spec.key);
   if (spec.type === "multi") return data.getAll(spec.key);
   const text = data.get(spec.key).trim();
@@ -315,7 +335,8 @@ function edit(kind, index = null, preset = {}) {
       draft[kind][index] = item;
       if (old.name !== item.name) rename(kind, old.name, item.name);
       if (kind === "vlans") moveVlan(vlanPort(old), vlanPort(item));
-    } else draft[kind].push(item);
+    } else if (kind === "rules" && item.action !== "allow") draft.rules.unshift(item);  // below a rule that allows more, it would do nothing
+    else draft[kind].push(item);
     // The firewall itself checks the draft, so the page cannot disagree with it.
     try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
     close();
@@ -689,10 +710,10 @@ const PAGES = {
   },
   Rules: () => [
     h("div", { className: "head" }, h("h1", {}, "Rules"), button("Add rule", () => edit("rules"), "main")),
-    h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides. Traffic that matches no rule is blocked."),
+    h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides, so a new rule that blocks goes on top. Traffic that matches no rule is blocked."),
       table("rules", [
         ["Name", (r) => r.name], ["Direction", (r) => `${r.src_zone} to ${r.dst_zone}`], ["Source", (r) => words(r.source, "Any")],
-        ["Destination", (r) => words(r.destination, "Any")], ["Services", (r) => words(r.services, "Any")],
+        ["Destination", (r) => words(r.destination, "Any")], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
         ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
       ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
   ],
@@ -858,7 +879,7 @@ const SECTIONS = {
 };
 const LABELS = { zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Always allowed", block: "Always blocked", skip: "Devices without it", days: "Days to keep", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
-const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
+const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || String(value);
 
 function labelOf(section, key) {
   const spec = KINDS[section] && KINDS[section].fields.find((f) => f.key === key);
