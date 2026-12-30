@@ -19,11 +19,29 @@ jobs:
       - run: apt-get update -q && apt-get install -yq --no-install-recommends git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno dnsmasq-base wireguard-tools systemd udev dbus
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -v -t . -s tests
+  package:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the test also upgrades the MVP
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - run: sh build-deb.sh
+      - run: curl -fsSLo /tmp/ubuntu.img https://cloud-images.ubuntu.com/minimal/releases/${{ matrix.ubuntu }}/release/ubuntu-${{ matrix.ubuntu }}-minimal-cloudimg-amd64.img
+      - run: sudo timeout 1500 sh tests/package/run.sh /tmp/ubuntu.img /tmp/test; cat /tmp/test/log.txt; grep -q "ALL CHECKS PASSED" /tmp/test/log.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fwcore-${{ matrix.ubuntu }}
+          path: dist/*.deb
   lint:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104 src
-      - run: shellcheck install.sh uninstall.sh vm-test.sh
+      - run: shellcheck build-deb.sh vm-test.sh packaging/postinst packaging/prerm packaging/postrm tests/package/*.sh
       - run: node --check src/fwcore/static/app.js
       - run: pipx run pip-audit -r requirements.txt

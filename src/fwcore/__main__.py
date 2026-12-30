@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import helper, kernel
+from . import __version__, helper, kernel
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -17,6 +17,7 @@ from .store import Store
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fwctl", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--state", default="/var/lib/fwcore", help=argparse.SUPPRESS)
     parser.add_argument("--web-state", default="/var/lib/fwcore-web", help=argparse.SUPPRESS)
     parser.add_argument("--socket", default=helper.SOCKET, help=argparse.SUPPRESS)

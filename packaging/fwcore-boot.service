@@ -10,7 +10,7 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/fwctl boot
+ExecStart=/usr/sbin/fwctl boot
 
 [Install]
 WantedBy=sysinit.target

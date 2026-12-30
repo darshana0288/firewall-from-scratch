@@ -1,0 +1,44 @@
+#!/bin/sh
+# Installs or updates the services. It never changes the active rules.
+set -e
+[ "$1" = configure ] || exit 0
+units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service"
+state=/var/lib/fwcore web=/var/lib/fwcore-web
+
+systemd-sysusers fwcore.conf
+install -d -m 755 /etc/systemd/network /etc/fwcore
+if [ ! -e "$state" ]; then
+    install -d -m 700 "$state"
+    cat /proc/sys/net/ipv4/ip_forward > "$state/forwarding-before"  # set back when the package is removed
+fi
+
+# From before there was a package.
+rm -rf /usr/local/lib/fwcore
+rm -f /usr/local/sbin/fwctl
+for unit in $units; do rm -f "/etc/systemd/system/$unit"; done
+
+install -d -m 700 -o fwcore -g fwcore "$web"
+if [ ! -f "$web/cert.pem" ]; then
+    names="DNS:$(hostname)"
+    for address in $(ip -br -4 addr | awk '$1 != "lo" { for (i = 3; i <= NF; i++) if ($i ~ /\//) print $i }' | cut -d/ -f1); do
+        names="$names,IP:$address"
+    done
+    (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
+        -subj "/CN=Firewall" -addext "subjectAltName=$names" -addext "basicConstraints=critical,CA:FALSE" \
+        -keyout "$web/key.pem" -out "$web/cert.pem" 2>/dev/null) || { echo "could not create the certificate" >&2; exit 1; }
+    chown fwcore:fwcore "$web/key.pem" "$web/cert.pem"
+fi
+
+# "boot" is enabled, not started: starting it would switch routing off now.
+# shellcheck disable=SC2086
+systemctl reenable -q $units
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl restart fwcore-helper.service fwcore-web.service
+fi
+echo "The active rules did not change; see: sudo fwctl status"
+if [ ! -f "$web/users.json" ] && [ ! -f "$web/account.json" ]; then
+    echo
+    echo "Next, create your admin login."
+    fwctl setup-code
+fi

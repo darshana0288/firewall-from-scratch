@@ -2,34 +2,41 @@
 
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
-**Status: MVP complete, v1.0 in progress.** You manage zones, address and service objects, ordered rules, NAT and port
+**Status: 1.0 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. You can
 also set the IP address of each network port, split one port into several networks (VLANs), and let the firewall give
 devices their addresses (DHCP) and answer name lookups (DNS). Phones and laptops elsewhere connect through a WireGuard
-VPN. Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
+VPN. Several people can manage it, each with their own role, and every version of the settings can be compared and brought
+back. Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
 come back. IPv6 is blocked.
 
 ![The overview page](docs/images/overview.png)
 
-More: [architecture](docs/architecture.md), [security design and threat model](docs/security.md),
+More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgrading.md), [architecture](docs/architecture.md), [security design and threat model](docs/security.md),
 [smoke tests for Hyper-V](docs/smoke-tests.md), [test report](docs/test-report.md),
 [demo script](docs/demo-script.md).
 
-## Use it
+## Install it
 
-    PYTHONPATH=src python3 -m fwcore preview examples/lab.json   # print the rules only
-    sudo sh install.sh                                           # install or update; does not change the active rules
-    sudo fwctl setup-code                                        # prints a one-time link to create an admin
-    sudo fwctl unlock                                            # ends a login lockout
-    sudo fwctl apply my-config.json                              # then open the link it prints
+On a dedicated machine with Ubuntu Server 24.04 or 26.04:
+
+    sh build-deb.sh                               # makes dist/fwcore_1.0.0~rc1_all.deb
+    sudo apt install ./dist/fwcore_*_all.deb      # install or update; does not change the active rules
+
+It prints a one-time link to create your admin login. The [admin guide](docs/admin-guide.md) goes on from there, and
+[upgrading and removing](docs/upgrading.md) covers updates, the way back, and a clean uninstall.
+
+## From the command line
+
     sudo fwctl status
-    sudo fwctl restore                                           # back to the previous version, also with a countdown
-    sudo fwctl recover                                           # from the console: reload the last confirmed version
-    sudo fwctl recover --disable                                 # from the console: remove all rules
+    sudo fwctl setup-code            # prints a one-time link to create an admin, or to replace a lost login
+    sudo fwctl unlock                # ends a login lockout
+    sudo fwctl apply my-config.json  # then open the link it prints
+    sudo fwctl restore               # back to the previous version, also with a countdown
+    sudo fwctl recover               # from the console: reload the last confirmed version
+    sudo fwctl recover --disable     # from the console: remove all rules
 
-Needs Ubuntu 24.04. The installer adds nftables, openssl, `python3-argon2`, `python3-segno` and `dnsmasq-base` when they
-are missing, and creates a self-signed certificate, so the browser warns on the first visit. Port 443 must be in
-`management.tcp_ports`; the firewall refuses a change that would hide its own page.
+    PYTHONPATH=src python3 -m fwcore preview examples/lab.json   # print the rules only; needs no installation
 
 ## How safe apply holds up
 
@@ -55,6 +62,8 @@ are missing, and creates a self-signed certificate, so the browser warns on the 
 
 The second command also sends real traffic between a client, a server and a firewall, each in its own
 network namespace. It does not touch the machine's own interfaces, rules or settings.
+
+`tests/package/run.sh` installs, upgrades and removes the package on a clean Ubuntu in a virtual machine.
 
 ## Limits
 

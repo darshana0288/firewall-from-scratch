@@ -1,0 +1,116 @@
+#!/bin/bash
+# Runs inside a clean Ubuntu, once after each start: installs, uses, removes and upgrades the package. See run.sh.
+exec > /dev/ttyS0 2>&1
+export DEBIAN_FRONTEND=noninteractive HOME=/root
+cd /root || exit 1
+stage=$(cat stage 2>/dev/null || echo 1)
+check() { local what=$1; shift; if "$@" > check.log 2>&1; then echo "OK    $what"; else echo "FAIL  $what"; head -c 1500 check.log; echo x >> failed; fi; }
+same() { diff "$1" "$2"; }
+is() { [ "$1" = "$2" ] || { echo "got: $1, expected: $2"; return 1; }; }
+gone() { for path in "$@"; do [ ! -e "$path" ] || { echo "$path is there"; return 1; }; done; }
+rules() { nft -s list ruleset 2>/dev/null; }
+forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
+state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" 2>/dev/null | sort; id fwcore 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
+page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
+version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
+running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns; }
+wait_for_page() { for _ in $(seq 60); do [ "$(page)" = 200 ] && return; sleep 1; done; return 1; }
+keep() { # apply a configuration and confirm it over a new connection
+    fwctl apply "$1" > applied.log 2>&1 || { cat applied.log; return 1; }
+    local token; token=$(grep -om1 'confirm=[^ ]*' applied.log | cut -d= -f2)
+    for _ in $(seq 40); do
+        sleep 1
+        curl -sk --max-time 10 -H 'Content-Type: application/json' -H 'Origin: https://127.0.0.1' -d "{\"token\": \"$token\"}" https://127.0.0.1/api/confirm > confirm.log
+        grep -q '"version"' confirm.log && return
+    done
+    cat applied.log confirm.log; return 1
+}
+next() { echo "$1" > stage; sync; reboot; exit; }
+wan=$(ip -4 route show default | awk '{ print $5; exit }')
+lan=$(ip -br link | awk -v wan="$wan" '$1 != "lo" && $1 != wan && $1 != "vpn0" { print $1; exit }')
+# shellcheck source=/dev/null
+. /etc/os-release
+echo "=== $VERSION_ID, start $stage, WAN $wan, inside $lan"
+
+case $stage in
+1)
+    echo net.ipv4.ip_forward=1 > /etc/sysctl.d/99-before.conf; sysctl -q -w net.ipv4.ip_forward=1
+    ip link set "$lan" up
+    apt-get update -q > apt.log 2>&1
+    state > before.txt
+    check "installs on a clean system" apt-get install -yq --no-install-recommends ./fwcore.deb
+    grep -A12 "The active rules" check.log
+    check "services run" wait_for_page
+    check "installing changes no rules" is "$(rules)" ""
+    check "installing leaves routing alone" is "$(forwarding)" 1
+    cat > config.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
+ "interface_addresses": {"$lan": {"mode": "static", "address": "192.168.77.1/24"}}, "network_services": {"$lan": {"dhcp": {"from": "192.168.77.100", "to": "192.168.77.199"}}},
+ "dns_servers": ["1.1.1.1"], "vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.7"}}
+EOF
+    check "applies and keeps a configuration" keep config.json
+    check "helper, web page, DHCP and DNS run" running
+    check "the VPN and the address are there" sh -c "ip -br addr show vpn0 | grep 10.8.0.1 && ip -br addr show $lan | grep 192.168.77.1"
+    rules > rules.txt
+    next 2 ;;
+2)
+    check "services run after a restart" wait_for_page
+    check "helper, web page, DHCP and DNS run" running
+    check "the rules load at the start" sh -c "nft -s list ruleset | diff rules.txt -"
+    check "the rules load before the network" python3 -c "
+import subprocess
+a, b = (int(subprocess.check_output(['systemctl', 'show', '-P', p, u])) for p, u in (('ExecMainExitTimestampMonotonic', 'fwcore-boot'), ('ExecMainStartTimestampMonotonic', 'systemd-networkd')))
+print(a, b); assert 0 < a < b"
+    check "installs again over itself" apt-get install -yq --reinstall ./fwcore.deb
+    check "and leaves the rules alone" sh -c "nft -s list ruleset | diff rules.txt -"
+    check "removes" apt-get remove -yq fwcore
+    grep -A3 "no longer" check.log
+    check "no rules after removing" is "$(rules)" ""
+    check "routing is as before the install" is "$(forwarding)" 1
+    check "no services, no VPN, no program" gone /usr/lib/systemd/system/fwcore* /etc/systemd/system/*/fwcore* /usr/share/fwcore /usr/sbin/fwctl /sys/class/net/vpn0
+    check "no process" is "$(pgrep -af 'fwcore|dnsmasq')" ""
+    check "the settings stay" ls /var/lib/fwcore/state.json /var/lib/fwcore-web/cert.pem
+    check "installs again after removing" apt-get install -yq ./fwcore.deb
+    check "services run" wait_for_page
+    check "still no rules" is "$(rules)" ""
+    check "the old version can come back" sh -c "fwctl restore && nft -s list ruleset | diff rules.txt - && fwctl cancel"
+    check "purges" apt-get purge -yq fwcore
+    next 3 ;;
+3)
+    ip link set "$lan" up
+    state > after.txt
+    [ ! -f before.txt ] || check "after purging, all is as before the install" same before.txt after.txt
+
+    dpkg -s nftables > /dev/null 2>&1 || apt-get update -q > apt.log 2>&1
+    mkdir mvp; tar xf mvp.tar -C mvp
+    check "the MVP installs" sh mvp/install.sh
+    wait_for_page
+    PYTHONPATH=/usr/local/lib/fwcore python3 - > made.log 2>&1 <<'EOF'
+import time
+from fwcore.auth import Auth, totp
+auth = Auth("/var/lib/fwcore-web")
+code = auth.new_setup_code()
+auth.finish_setup(code, "fwadmin", "correct horse battery staple", totp(auth.setup_secret(code), int(time.time() // 30)))
+EOF
+    cat made.log; chown fwcore:fwcore /var/lib/fwcore-web/*
+    cat > config.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "LAN"}, "management": {"zones": ["LAN"], "tcp_ports": [22, 443]},
+ "rules": [{"name": "lan-to-internet", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow", "log": true}], "outbound_nat": [{"name": "nat", "src_zone": "LAN"}]}
+EOF
+    check "the MVP keeps a configuration" keep config.json
+    rules > rules.txt; version > version.txt
+    check "upgrades the MVP" apt-get install -yq ./fwcore.deb
+    hash -r  # fwctl is in another folder now
+    check "services run" wait_for_page
+    check "the rules did not change" sh -c "nft -s list ruleset | diff rules.txt -"
+    check "the same version is in use" is "$(version)" "$(cat version.txt)"
+    check "the login is now an admin" is "$(PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.auth import Auth; print(Auth("/var/lib/fwcore-web").role("fwadmin"))')" Admin
+    check "nothing of the old installation is left" gone /usr/local/lib/fwcore /usr/local/sbin/fwctl /etc/systemd/system/fwcore*
+    next 4 ;;
+4)
+    check "services run after a restart" wait_for_page
+    check "the same rules load after a restart" sh -c "nft -s list ruleset | diff rules.txt -"
+    check "no service failed" is "$(systemctl list-units --failed --no-legend | grep fwcore)" ""
+    if [ -s failed ]; then echo "=== $VERSION_ID: $(wc -l < failed) CHECKS FAILED"; else echo "=== $VERSION_ID: ALL CHECKS PASSED"; fi
+    sync; poweroff ;;
+esac

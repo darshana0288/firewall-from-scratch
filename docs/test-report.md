@@ -67,6 +67,13 @@ WireGuard app for Windows. The firewall listed it as connected, DNS answers came
 pings to the Windows client allowed under the rule from VPN to LAN. At first the client did not answer, because Windows
 blocks ping by default. After Darshana allowed ping on the client, all four pings from the laptop were answered.
 
+## Users, versions, static routes, log search and the sign-in screen
+
+2026-12-29, 21:50 New York time, on the lab VM: all 138 tests pass. The update kept the login: `fwadmin` became the first
+user, with the role Admin. On the live page, the search for 10.8.0.2 in the log found the 13 pings of the VPN laptop, and
+"What changed" for version 23 listed exactly the VPN, its device and its rule. Roles were tested by sending every request
+as each role: an auditor and an operator get a refusal for each one above their role.
+
 ## Findings
 
 1. During the lockout, the page did not say that it had lost contact and still offered the change as "not applied yet".

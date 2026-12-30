@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/fwcore /var/lib/fwcore-web /var/lib/fwcore-dns /etc/fwcore
+    rm -f /etc/systemd/network/05-fwcore-*
+    if id fwcore >/dev/null 2>&1; then userdel fwcore; fi
+    echo "Everything of the firewall is gone. Network addresses that you set on its web page end at the next restart; /etc/netplan then counts again."
+elif [ "$1" = remove ]; then
+    echo "The firewall no longer filters or routes. Its settings, users and history stay in /var/lib/fwcore and /var/lib/fwcore-web."
+    if ls /etc/systemd/network/05-fwcore-* >/dev/null 2>&1; then
+        echo "The network addresses that you set on its web page stay too. To delete all of it: sudo apt purge fwcore"
+    fi
+fi
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi

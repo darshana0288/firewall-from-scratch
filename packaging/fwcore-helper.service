@@ -4,7 +4,7 @@ After=fwcore-boot.service
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/sbin/fwctl helper --group fwcore
+ExecStart=/usr/sbin/fwctl helper --group fwcore
 Restart=always
 RestartSec=1
 RuntimeDirectory=fwcore
