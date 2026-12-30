@@ -201,6 +201,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    with 306 Mbit/s down and about 1 Mbit/s up. Large blocks that Hyper-V cuts into packets (TSO) lost many of them (156 sent again in 6 seconds), single packets lost none.
    With TSO off on the internet port the same measurement gave 84 to 153 Mbit/s up (and 18.6 when the program sent small pieces of 1,300 bytes).
    Fixed in 1.3.0~rc2: the firewall turns it off itself on internet ports of Hyper-V, and only there.
+   1.3.0~rc2: 207 unit and web tests, 3 internet connection tests, 72 network tests on the lab VM, and the package on clean Ubuntu 24.04 and 26.04, all passed.
+   Installed on the lab VM. Not seen yet: the firewall turning it off after a real restart of a Hyper-V machine, because it was already off there.
 
 ## Known limits
 
