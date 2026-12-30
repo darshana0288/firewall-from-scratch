@@ -264,6 +264,66 @@ class NetworkdTest(unittest.TestCase):
         self.assertNotIn("vpn0", self.now())
         self.assertTrue(key.exists())  # turning the VPN on again keeps the devices working
 
+    @needs_wireguard
+    def test_vpn_service(self):
+        """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+
+        def far(port):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            run("ip", "link", "set", port, "netns", str(other.pid))
+            there = ["nsenter", "-t", str(other.pid), "-n"]
+            self.addCleanup(run, *there, "ip", "link", "set", port, "netns", str(os.getpid()))
+            return there
+
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        internet, lan = far("far0"), far("far2")
+        ours, theirs = (run("wg", "genkey").stdout.strip() for _ in range(2))
+        public = [run("wg", "pubkey", input=key).stdout.strip() for key in (ours, theirs)]
+        Path("/run/service.key").write_text(theirs)
+        # 9.9.9.9 is a server on the internet, and 203.0.113.2 the one of the VPN service.
+        for line in ("ip link set lo up", "ip addr add 9.9.9.9/32 dev lo", "ip addr add 203.0.113.2/24 dev far0", "ip link set far0 up", "ip link add wg0 type wireguard",
+                     f"wg set wg0 private-key /run/service.key listen-port 51820 peer {public[0]} allowed-ips 10.2.0.2/32", "ip addr add 10.2.0.1/24 dev wg0", "ip link set wg0 up"):
+            run(*internet, *line.split())
+        for line in ("ip addr add 192.168.50.9/24 dev far2", "ip addr add 192.168.50.8/24 dev far2", "ip link set far2 up", "ip route add default via 192.168.50.1"):
+            run(*lan, *line.split())
+        code = "import socket\ns = socket.create_server(('', 80))\nwhile True: c, a = s.accept(); c.sendall(a[0].encode()); c.close()"
+        server = subprocess.Popen([*internet, sys.executable, "-c", code])
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+
+        def seen_as(device, host="9.9.9.9"):
+            """The address that the server on the internet sees."""
+            script = f"import socket; print(socket.create_connection(('{host}', 80), 2, ('{device}', 0)).recv(99).decode())"
+            return subprocess.run([*lan, sys.executable, "-c", script], capture_output=True, text=True).stdout.strip()
+
+        self.assertEqual(self.engine.vpn_key(ours, "")["public_key"], public[0])
+        service = {"name": "proton", "server": "203.0.113.2", "port": 51820, "public_key": public[1], "address": "10.2.0.2/32", "key": public[0], "preshared": False}
+        more = {"vpn_services": [service], "network_templates": [{"name": "private", "devices": ["192.168.50.9"], "service": "proton"}],
+                "rules": [{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}], "outbound_nat": [{"name": "nat", "src_zone": "LAN"}]}
+        ways = {"eth0": {"mode": "static", "address": "203.0.113.1/24", "gateway": "203.0.113.2"}, "eth2": "192.168.50.1/24"}
+        self.keep(more=more, **ways)
+        self.assertNotIn(ours, self.store.read(self.store.state().confirmed))
+        self.until("the VPN service", lambda: seen_as("192.168.50.9") == "10.2.0.2", 25)
+        self.assertEqual(seen_as("192.168.50.8"), "203.0.113.1")
+        found = self.engine.vpn()["services"]
+        self.assertEqual([each["public_key"] for each in found], [public[1]])
+        self.assertGreater(found[0]["seen"], time.time() - 60)
+        # The service does not answer: nothing, and not the normal way.
+        run(*internet, "ip", "link", "set", "wg0", "down")
+        self.assertEqual((seen_as("192.168.50.9"), seen_as("192.168.50.8")), ("", "203.0.113.1"))
+        # The interface itself is gone, so the routing would choose the normal way.
+        name = next(name for name in self.now() if name.startswith("vpnout-"))
+        run("ip", "link", "delete", name)
+        self.assertEqual((seen_as("192.168.50.9"), seen_as("192.168.50.8")), ("", "203.0.113.1"))
+        self.keep(eth2="192.168.50.1/24")
+        self.assertEqual([name for name in self.now() if name.startswith("vpnout-")], [])
+        self.assertNotIn("fwmark", run("ip", "rule").stdout)
+
     def test_wan_and_automatic_addresses(self):
         self.keep(eth0={"mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "dns": ["1.1.1.1"]}, eth2={"mode": "dhcp"})
         end = time.monotonic() + 5
