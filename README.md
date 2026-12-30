@@ -4,7 +4,8 @@ A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
 **Status: MVP complete, v1.0 in progress.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups.
-You can also set the IP address of each network port.
+You can also set the IP address of each network port, and let the firewall give devices their addresses (DHCP) and answer
+name lookups (DNS).
 Changes are applied safely: unless you confirm one over a new connection within 90 seconds, the previous rules
 come back. IPv6 is blocked.
 
@@ -26,8 +27,8 @@ More: [architecture](docs/architecture.md), [security design and threat model](d
     sudo fwctl recover                                           # from the console: reload the last confirmed version
     sudo fwctl recover --disable                                 # from the console: remove all rules
 
-Needs Ubuntu 24.04. The installer adds nftables, openssl, `python3-argon2` and `python3-segno` when they are
-missing, and creates a self-signed certificate, so the browser warns on the first visit. Port 443 must be in
+Needs Ubuntu 24.04. The installer adds nftables, openssl, `python3-argon2`, `python3-segno` and `dnsmasq-base` when they
+are missing, and creates a self-signed certificate, so the browser warns on the first visit. Port 443 must be in
 `management.tcp_ports`; the firewall refuses a change that would hide its own page.
 
 ## How safe apply holds up

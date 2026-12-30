@@ -18,6 +18,7 @@ flowchart LR
 | Compiler | `compiler.py` | Turns the model into one nftables script. |
 | Engine | `engine.py` | Safe apply: countdown, confirm, rollback, boot, recovery. |
 | Addresses | `addresses.py` | Turns the port addresses into files for systemd-networkd. |
+| DHCP and DNS | `services.py` | Turns these settings into a configuration file for dnsmasq. |
 | Kernel | `kernel.py` | The only code that changes the running system. |
 | Helper | `helper.py` | Offers the engine to the web app over a Unix socket. |
 | Web app | `web.py`, `auth.py`, `static/` | HTTPS, login, sessions and the pages. |
@@ -41,7 +42,17 @@ The addresses change 1.5 seconds after the answer to the browser, because the an
 confirm counts only over a connection opened after that. If a port does not get its address, the change is undone at
 once. The boot service writes the files of the confirmed version before the network starts.
 
+## DHCP and DNS
+
+For each inside port with a fixed address, the firewall can answer name lookups and give devices an address. It writes
+`/etc/fwcore/dnsmasq.conf`, and `fwcore-dns.service` runs dnsmasq with it, without root rights. Ubuntu's own
+`dnsmasq` package is not used, because its service would compete with Ubuntu's resolver.
+
+These settings are part of a version, so they are applied and undone together with the rules and addresses. If
+dnsmasq does not start, the change is undone at once. The rules open the two ports only where the service is on.
+Guests may use it. Isolated devices may still ask for an address, but nothing else.
+
 ## Order of checks in the rules
 
-IPv6 block, isolated devices, open connections, guest networks, your rules from top to bottom, port forwards,
+IPv6 block, isolated devices, open connections, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.

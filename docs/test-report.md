@@ -10,6 +10,8 @@ because the project is not on GitHub.
 
 2026-12-30, with the addresses of the network ports: 112 of 112 passed, and the VM's own network was unchanged.
 
+2026-12-30, with DHCP and DNS: 118 of 118 passed, and the VM's own network was unchanged.
+
 ## Smoke tests with a real client
 
 2026-12-29. The numbers are those in [smoke-tests.md](smoke-tests.md).
@@ -32,6 +34,12 @@ because the project is not on GitHub.
 2026-12-30, on the lab VM from the command line: the LAN port went from 192.168.50.1 to 192.168.60.1. Nobody confirmed
 within the 20 seconds set for the test, and the firewall brought 192.168.50.1 back. The other ports kept their
 addresses. Still open: the same from the web page (steps 10 to 12 of the smoke tests).
+
+## DHCP and DNS
+
+2026-12-30, on the lab VM from the command line: both were turned on for the LAN port. The service started without root
+rights and looked up a name on the internet. Nobody confirmed within the 20 seconds set for the test, and the firewall
+turned both off again. Still open: a real client that gets its address from the firewall (step 12 of the smoke tests).
 
 ## Findings
 
