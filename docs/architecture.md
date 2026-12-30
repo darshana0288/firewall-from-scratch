@@ -98,6 +98,23 @@ These settings are part of a version, so they are applied and undone together wi
 dnsmasq does not start, the change is undone at once. The rules open the two ports only where the service is on.
 Guests may use it. Isolated devices may still ask for an address, but nothing else.
 
+## DNS filter
+
+`fwcore-filter.service` runs a second dnsmasq on port 5300, as a user of its own. nftables sends every DNS lookup of the filtered networks there,
+whatever server it was meant for. The names to block are a file that dnsmasq reads again without a gap when a list changes. Everything else goes
+on to the normal DNS service. If the filter fails, the change that turned it on is undone, like any other.
+The lists come from the HaGeZi project. A failed download keeps the previous list. The package itself holds no lists.
+Port 853 and the well-known public DNS servers on port 443 are refused for these networks.
+
+## Measurements and activity
+
+`fwcore-monitor.service` only watches. It has no part in the traffic, so nothing breaks if it stops. It runs without root, with the two rights to send pings and to read counters.
+
+- Every 3 seconds it reads the counters of the internet port, and every 10 seconds it pings three well-known sites. Sums go into a SQLite file:
+  per minute for 26 hours, per 10 minutes for 35 days. The web app can only read that file.
+- With activity on, a DNS service on port 5301, or the filter, tells it which address belongs to which name for a device. It reads the byte counters of
+  the kernel's connection list every 10 seconds, and of each connection when it ends, and adds them up per hour, device and site.
+
 ## Package
 
 `build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and four services in one `.deb`.

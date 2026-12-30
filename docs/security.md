@@ -33,6 +33,10 @@ The rules on the machine, the logins, and access from one zone to another.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.
 - Name lookups to the internet are not encrypted.
 - A device is known by its IP address. If it changes the address, isolation no longer applies.
+- The ad filter works by name. A device with a VPN of its own, or an app with its own encrypted DNS at an unknown address, goes around it.
+- Activity records say which sites a person uses. They are off by default, visible to admins only, deleted on time, and not part of a backup. Someone with
+  root on the machine can read them. The file is overwritten on deletion, but a snapshot of a virtual machine keeps old copies.
+- The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else.
 - IPv6 is blocked, not filtered.
 - The `.deb` file is not signed. Get it from a place you trust, or build it yourself: the same source always gives the same file.
 - Removing the package removes the protection: after that, nothing is filtered.

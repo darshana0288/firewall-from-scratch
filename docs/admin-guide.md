@@ -10,7 +10,7 @@ This guide goes from a fresh Ubuntu machine to a working network, and then cover
 
 ## 1. Install and sign in
 
-    sudo apt install ./fwcore_1.0.0~rc2_all.deb
+    sudo apt install ./fwcore_*_all.deb
 
 At the end it prints one link for every address of the machine. Copy the whole link for the network your computer is in, and
 open it in your browser. The browser warns about the certificate, because the firewall made it itself. Then choose a password and scan the code with your phone.
@@ -29,7 +29,7 @@ A zone says what is behind a port:
 | MGMT | the network you manage the firewall from |
 | VPN | your phones and laptops elsewhere; it exists once the VPN is on |
 
-On **Overview**, under **Interfaces**, choose a zone for each port, and give the inside ports a fixed address such as
+On **Network**, under **Interfaces**, choose a zone for each port, and give the inside ports a fixed address such as
 `192.168.50.1/24`. Leave the WAN port on DHCP if your internet router gives it an address.
 
 Under **Access to the firewall itself**, tick the zone your own computer is in and keep port 443 open. The firewall refuses a change that would
@@ -58,11 +58,40 @@ lookups. **Always this address** next to a device reserves its address, which yo
 
 ## More networks
 
-- **VLANs** (Overview): several separate networks on one cable. Your switch or access point must use the same numbers.
-- **Static routes** (Overview): only if another router inside leads to more networks.
+- **VLANs** (Network): several separate networks on one cable. Your switch or access point must use the same numbers.
+- **Static routes** (Network): only if another router inside leads to more networks.
 - **Guest network** (Templates): internet only, no access to your other zones.
 - **Isolate a device** (Templates, or the Log): cuts one device off at once, also its open connections. It can still reach devices on its own network.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
+
+## Dashboard
+
+The first page shows the firewall at a glance: its internet address, the speed at this moment, how fast well-known sites answer, and a
+**speed test**. The graph shows traffic, response time, packet loss or open connections over an hour, a day, a week or a month. The bar below it is
+red where the internet was gone. The firewall keeps these figures for 35 days, on its own disk.
+
+Below are the devices that are online, what was blocked, and, if **Activity** is on, which devices, apps and sites use the most data.
+
+## Block ads and trackers
+
+1. The network needs DNS from the firewall. That is on if it has DHCP on the page **DHCP and DNS**.
+2. On **Ad blocking**, turn on the network and apply. Every device in it is covered at once, with nothing to install.
+3. If a site or app breaks, look under **Last blocked** and choose **Allow** next to the name it needed.
+
+The lists update themselves every day. A device that asks another DNS server gets its answers from the firewall too, and well-known encrypted DNS
+services are refused, so that the browser goes back to the normal way. A device with a VPN of its own goes around the filter.
+
+YouTube, Facebook and Instagram send ads from the same servers as their videos and posts. No firewall can block those by name. For a Windows PC,
+the page has a file that installs the free blocker uBlock Origin Lite in Chrome and Edge, and one that removes it. It does not work in the apps on phones and TVs.
+
+## Activity of devices
+
+On **Activity**, an admin can turn on, for each network, a record of which sites each device uses, when, and how much data. It is off until you turn it on.
+Tell the people who use the network; in many places you must. Records are deleted after 1, 7 or 30 days, as you choose, and only admins see them.
+
+- It shows sites, not pages, searches or messages, because those are encrypted. Apps are guessed from the sites they use.
+- "Not known" is traffic to a server whose name the device did not ask the firewall for, for example through a VPN of its own.
+- The firewall counts traffic with the internet, not between your own networks.
 
 ## VPN
 
@@ -104,12 +133,14 @@ You cannot change your own role or delete yourself, so one admin always remains.
 | "Too many failed logins" | Wait 15 minutes, or on the console: `sudo fwctl unlock`. |
 | Lost phone or password | Another admin makes a **New login link** for you. If there is none, on the console: `sudo fwctl setup-code`. It makes a new admin, or replaces your login if you enter your own name. |
 | A device has no internet | Look in the **Log** for its address. "No rule allows it" means step 4 is missing. If nothing is listed, check its address and gateway. |
+| One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. |
 | A VPN device does not connect | Check the internet address on the VPN page. The page warns when it has moved. |
 
-What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-boot`.
+What the services did: `journalctl -u fwcore-helper -u fwcore-web -u fwcore-dns -u fwcore-filter -u fwcore-monitor -u fwcore-boot`.
+What is in use: `sudo fwctl show`, or `sudo fwctl show devices`, `dns_filter`, `dashboard` or `activity`.
 
 ## What it does not do
 
 - Devices on the same network talk to each other directly. No firewall between networks can stop that, so put devices you do not trust in a VLAN of their own.
 - IPv6 is blocked, not filtered.
-- It looks at addresses and ports, not at the content of web pages.
+- It looks at addresses, ports and the names that devices look up, not at the content of web pages.
