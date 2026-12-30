@@ -68,7 +68,7 @@ function suggest(box, list, choose, checked = null) {
     popup.replaceChildren(...entries.flatMap((entry, n) => [
       (!n || entries[n - 1].kind !== entry.kind) && entry.kind && h("li", { className: "kind", role: "presentation" }, entry.kind),
       h("li", { id: `${id}-${n}`, role: "option", ariaSelected: String(Boolean(checked && checked(entry))), onclick: (e) => { e.preventDefault(); use(entry); } },
-        checked && h("i", { className: "tick", ariaHidden: "true" }), h("span", {}, entry.title, entry.note && h("small", {}, entry.note))),
+        checked && h("i", { className: "tick", ariaHidden: "true" }), entry.device && picture(deviceKind(entry.device), "device-art tiny"), h("span", {}, entry.title, entry.note && h("small", {}, entry.note))),
     ].filter(Boolean)));
     popup.hidden = !entries.length;
     box.setAttribute("aria-expanded", String(!popup.hidden));
@@ -158,6 +158,13 @@ function addToGroup(address) {
   }, close));
 }
 
+// In the table of groups: what counts for each one.
+function groupSettings(g) {
+  const found = [...draft.network_templates.filter((t) => (t.devices || []).includes(g.name)).map((t) => `template ${t.name}`), ...draft.friction.filter((f) => slowDevices(f).includes(g.name)).map((f) => `Friction Mode ${f.name}`),
+    ...draft.limits.filter((l) => (l.devices || []).includes(g.name)).map((l) => `speed limit ${l.name}`), ...draft.isolated_devices.filter((d) => d.address === g.name).map(() => "blocked"), ...(dnsFilter().skip.includes(g.name) ? ["no ad blocking"] : [])];
+  return found.length ? found.join(", ") : "Nothing";
+}
+
 /* ---------- allowed sites ---------- */
 
 // Exceptions from the lists: { site, devices }, where devices null means every device.
@@ -192,6 +199,13 @@ function allowSite({ site = "", devices = [], why = "", old = null } = {}) {
 
 // In a row about a blocked name: allow it, or show for whom it is allowed.
 function allowCell(name, device, why) {
+  const picked = templateFor(device);
+  if (picked && hasNames(picked.template)) {
+    const { template: t } = picked, at = () => draft.network_templates.find((other) => other.name === t.name), site = (t.allow || []).find((each) => name === each || name.endsWith(`.${each}`));
+    if (site) return h("div", { className: "allowed" }, h("span", {}, `Allowed in the template ${t.name}`), !((active().network_templates.find((other) => other.name === t.name) || {}).allow || []).includes(site) && h("small", {}, "not applied yet"),
+      button("Block again", () => { at().allow = at().allow.filter((each) => each !== site); save(); }, "plain", { ariaLabel: `Block ${site} again in the template ${t.name}` }));
+    return button(`Allow in ${t.name}`, () => { const now = at(); now.allow = [...(now.allow || []), name]; now.block = (now.block || []).filter((each) => each !== name); save(); }, "plain", { ariaLabel: `Allow ${name} in the template ${t.name}` });
+  }
   const found = exceptions().filter((e) => (name === e.site || name.endsWith(`.${e.site}`)) && (!e.devices || e.devices.some((ref) => covers(ref, device))));
   const entry = found.find((e) => !e.devices) || found[0];
   if (!entry) return button("Allow", () => allowSite({ site: name, devices: [device], why }), "plain", { ariaLabel: `Allow ${name}` });
@@ -235,7 +249,7 @@ function looks(node) {
 const looksAlone = (node) => looks(node.cloneNode(false));
 
 // Only in parts whose pieces do not refer to each other. The search field stays, so typing goes on.
-const mayEnter = (node) => node.nodeType === Node.ELEMENT_NODE && node.matches("main, .frame, nav, .columns, :has(input[type=search])") && !node.matches(".suggest") && ![...node.querySelectorAll(".error")].some((e) => e.textContent && !e.closest("section section"));
+const mayEnter = (node) => node.nodeType === Node.ELEMENT_NODE && node.matches("main, .frame, nav, .columns, .split, .split > aside, .settings, :has(input[type=search])") && !node.matches(".suggest") && ![...node.querySelectorAll(".error")].some((e) => e.textContent && !e.closest("section section"));
 
 function patch(old, fresh) {
   const left = new Map();

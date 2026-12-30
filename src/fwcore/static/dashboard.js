@@ -182,6 +182,8 @@ function firewallPart() {
 }
 
 const nameOf = (address) => {
+  const known = [...network, ...draft.reservations, ...leases, ...knownDevices()].find((d) => d.address === address && d.mac), info = draft.device_info.find((d) => d.device === address || known && plainMac(d.device) === plainMac(known.mac));
+  if (info) return info.name;
   const saved = [...draft.reservations, ...draft.vpn_devices].find((d) => d.address === address), found = [...knownDevices(), ...network].find((d) => d.address === address);
   return (saved && saved.name) || (found && (found.name || (found.maker && `${found.maker} device`))) || address;
 };
@@ -229,16 +231,8 @@ const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v)
 
 /* ---------- devices ---------- */
 
-// A guess from the name and from who made the network card.
-const KINDS_OF_DEVICES = [
-  ["Phone or tablet", /iphone|ipad|android|galaxy|pixel|oneplus|tablet|phone/], ["TV or player", /\btv|tv\b|webos|roku|fire-?tv|chromecast|shield|appletv|bravia/], ["Game console", /xbox|playstation|\bps[45]\b|nintendo|switch-?oled/],
-  ["Camera", /camera|\bcam\b|\bc5\d0|hikvision|dahua|reolink|\bring\b|wyze|arlo|amcrest/], ["Printer", /printer|canon|epson|brother|\bhp[0-9a-f]{6}|laserjet|officejet/],
-  ["Speaker", /sonos|echo|homepod|google-?home|\bbose\b/], ["Smart home", /espressif|\besp|tuya|shelly|sonoff|philips|\bhue|\bwiz|kasa|tapo|tp-link|\bnest\b|ecobee|signify|washer|refrigerator|\biot\b/],
-  ["Server or storage", /server|\bnas\b|synology|qnap|proxmox|truenas/], ["Network device", /ubiquiti|unifi|netgear|cisco|mikrotik|aruba|router|switch|\bap\b/],
-  ["Computer", /desktop|laptop|macbook|imac|\bpc\b|ubuntu|windows|microsoft|intel|dell|lenovo|asus|hewlett|micro-star|gigabyte|realtek|vmware|raspberry/], ["Apple device", /apple/],
-];
-const kindOf = (device) => (KINDS_OF_DEVICES.find(([, words]) => words.test(`${nameOf(device.address)} ${device.maker || ""}`.toLowerCase())) || ["Other"])[0];
-const deviceLink = (d) => [button(nameOf(d.address), () => { oneDevice = d.address; go("Devices"); }, "plain reading"), nameOf(d.address) !== d.address && [h("br", {}), h("small", {}, d.address)]];
+const kindOf = (device) => kindName(deviceKind(device));
+const deviceLink = (d) => h("div", { className: "device-link" }, picture(deviceKind(d)), h("div", {}, button(nameOf(d.address), () => { oneDevice = d.address; go("Devices"); }, "plain reading"), nameOf(d.address) !== d.address && h("small", {}, d.address)));
 const safeName = (address) => { const name = nameOf(address).replace(/[^A-Za-z0-9-]+/g, "-").slice(0, 28).replace(/^-+|-+$/g, ""); return /^[A-Za-z]/.test(name) ? name : `device-${address.replaceAll(".", "-")}`; };
 
 const blockedDevice = (address, config = draft) => config.isolated_devices.find((d) => covers(d.address, address)) || config.isolated.some((ref) => covers(ref, address));
@@ -254,47 +248,43 @@ function deviceState(d) {
   return [h("span", { className: before ? "deny" : d.online ? "allow" : "soft" }, before ? "Blocked" : d.online ? "Online" : "Offline"), Boolean(now) !== Boolean(before) && [h("br", {}), h("small", {}, now ? "will be blocked" : "will be unblocked")]];
 }
 
+const FAMILIES = [["Windows", ["windows-pc", "windows-laptop"], "windows-pc"], ["Apple", ["mac", "macbook", "iphone", "ipad", "watch", "apple"], "macbook"], ["Android", ["android"], "android"], ["Linux", ["linux-pc"], "linux-pc"], ["Computers", ["laptop", "computer"], "computer"],
+  ["Phones and tablets", ["phone", "tablet"], "phone"], ["TV and play", ["tv", "console", "speaker"], "tv"], ["Home", ["camera", "printer", "smart-home"], "smart-home"], ["Servers", ["server", "storage", "virtual-machine"], "server"], ["Network", ["router", "switch", "access-point"], "access-point"], ["Not known", ["other"], "other"]];
+const familyOf = (d) => { const kind = deviceKind(d); return (FAMILIES.find(([, kinds]) => kinds.includes(kind)) || FAMILIES.at(-1))[0]; };
+
 function devicesPage() {
   if (!dash) return [h("h1", {}, "Devices"), h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading"))];
   const figures = activity && session.role === "Admin" && Boolean(active().activity), used = {}, now = (activity && activity.now) || {};
   if (figures) for (const [address, down, up] of activity.devices) used[address] = [down, up];
-  if (oneDevice) return oneDevicePage(dash.devices.find((d) => d.address === oneDevice) || { address: oneDevice, name: "", mac: "", maker: "", interface: "", online: false }, figures, used[oneDevice], now[oneDevice]);
-  const words = filter.Devices.toLowerCase().split(/\s+/).filter(Boolean), all = inside(), networks = [...new Set(all.map((d) => d.interface).filter(Boolean))].sort();
-  const shown = all.filter((d) => (!filter.network || d.interface === filter.network) && (!filter.online || d.online) && words.every((word) => [nameOf(d.address), d.address, d.mac, d.maker, kindOf(d)].join(" ").toLowerCase().includes(word)));
-  const sum = (d) => used[d.address] ? used[d.address][0] + used[d.address][1] : 0;
+  const words = filter.Devices.toLowerCase().split(/\s+/).filter(Boolean), all = inside(), networks = [...new Set(all.map((d) => d.interface).filter(Boolean))].sort(), online = all.filter((d) => d.online).length;
+  const here = all.filter((d) => (!filter.network || d.interface === filter.network) && (!filter.online || (filter.online === "online") === d.online) && words.every((word) => [nameOf(d.address), d.address, d.mac, d.maker, kindOf(d), networkName(d.interface)].join(" ").toLowerCase().includes(word)));
+  const families = FAMILIES.map(([name, , art]) => [name, art, here.filter((d) => familyOf(d) === name).length]).filter(([, , count]) => count);
+  if (filter.family && !families.some(([name]) => name === filter.family)) filter.family = "";
+  const shown = here.filter((d) => !filter.family || familyOf(d) === filter.family), sum = (d) => used[d.address] ? used[d.address][0] + used[d.address][1] : 0, most = Math.max(1, ...shown.map(sum));
   shown.sort((a, b) => b.online - a.online || sum(b) - sum(a) || nameOf(a.address).localeCompare(nameOf(b.address)));
+  const opened = oneDevice && (all.find((d) => d.address === oneDevice) || dash.devices.find((d) => d.address === oneDevice) || { address: oneDevice, name: "", mac: "", maker: "", interface: "", online: false });
+  if (!opened) openedPanel = null;
+  const row = (d) => {
+    const badges = policyBadges(d), name = nameOf(d.address), busy = now[d.address], waits = Boolean(blockedDevice(d.address)) !== Boolean(blockedDevice(d.address, active()));
+    return h("tr", { className: `device${d.online ? "" : " away"}${d.address === oneDevice ? " open" : ""}`, onclick: (e) => { if (!e.target.closest("button, a")) showDevice(d.address); } },
+      h("td", { className: "who" }, h("div", {}, h("span", { className: "portrait" }, picture(deviceKind(d)), h("i", { className: `presence ${blockedDevice(d.address, active()) ? "stop" : d.online ? "on" : ""}` })), h("div", {}, h("button", { type: "button", className: "name reading", ariaLabel: `Open ${name}`, onclick: () => showDevice(d.address) }, name), h("small", {}, [kindOf(d), d.maker && !name.startsWith(d.maker) ? d.maker : ""].filter(Boolean).join(", "))))),
+      h("td", {}, networkName(d.interface), h("small", {}, d.address)),
+      h("td", {}, h("span", { className: d.online ? "allow" : "soft" }, d.online ? "Online" : "Offline"), waits && h("small", {}, blockedDevice(d.address) ? "Will be blocked" : "Will be unblocked")),
+      figures && h("td", { className: "flow" }, busy ? [h("span", { className: "flow-down" }, speed(busy[0])), h("span", { className: "flow-up" }, speed(busy[1]))] : h("span", { className: "soft" }, "Quiet")),
+      figures && h("td", { className: "used" }, sum(d) ? [amount(sum(d)), h("div", { className: "meter" }, h("i", { style: `width:${Math.max(2, sum(d) / most * 100).toFixed(1)}%` }))] : ""),
+      h("td", { className: "set" }, h("div", { className: "badges" }, badges.length ? badges : h("span", { className: "soft" }, "Standard"))));
+  };
   return [
-    h("h1", {}, "Devices"),
-    h("section", {},
-      h("div", { className: "filters reading" },
-        field("Search", deviceSearch("Devices", "Name, address, maker…")),
-        field("Network", h("select", { ariaLabel: "Network", onchange: (e) => { filter.network = e.target.value; render(); } }, h("option", { value: "" }, "All networks"), networks.map((name) => h("option", { value: name, selected: name === filter.network }, networkName(name))))),
-        field("Status", h("select", { ariaLabel: "Status", onchange: (e) => { filter.online = e.target.value; render(); } }, h("option", { value: "" }, "All"), h("option", { value: "online", selected: Boolean(filter.online) }, "Online")))),
-      h("p", { className: "soft", role: "status" }, `${shown.length} of ${all.length} ${all.length === 1 ? "device" : "devices"}, ${all.filter((d) => d.online).length} online.`),
-      simpleTable(["Device", "Kind", "Maker", "Network", "Status", ...(figures ? ["Download now", "Upload now", "Data in 24 hours"] : []), ...(canChange() ? [""] : [])], shown.map((d) => [
-        deviceLink(d), kindOf(d), d.maker || "", networkName(d.interface), deviceState(d),
-        ...(figures ? [now[d.address] ? speed(now[d.address][0]) : "", now[d.address] ? speed(now[d.address][1]) : "", sum(d) ? amount(sum(d)) : ""] : []), ...(canChange() ? [blockButton(d.address)] : [])]), "No device matches this."),
-      h("p", { className: "soft" }, "The kind is a guess from the name and the maker. A phone with a private address has no known maker."),
-      session.role === "Admin" && !active().activity && h("p", { className: "soft" }, "Speed and data per device appear here once activity is on."),
-      session.role === "Admin" && !active().activity && h("div", {}, button("Set up activity", () => go("Activity")))),
-  ];
-}
-
-function oneDevicePage(d, figures, data, now) {
-  const fixed = draft.reservations.find((r) => r.address === d.address), slow = draft.friction.filter((f) => slowDevices(f).some((ref) => covers(ref, d.address))), limits = draft.limits.filter((l) => l.devices.some((ref) => covers(ref, d.address)));
-  return [
-    h("h1", {}, nameOf(d.address)),
-    h("div", { className: "choices" }, button("Back to all devices", () => { oneDevice = null; go("Devices"); })),
-    h("div", { className: "columns even" },
-      part("About", null, h("span", {}, deviceState(d)), h("dl", {}, [["Address", d.address], ["Hardware address", d.mac || "Not known"], ["Maker", d.maker || "Not known"], ["Kind", kindOf(d)], ["Network", networkName(d.interface) || "Not known"], ["Fixed address", fixed ? "Yes" : "No"],
-        ...(figures ? [["Speed now", now ? `${speed(now[0])} down, ${speed(now[1])} up` : "No traffic"], ["Data in 24 hours", data ? `${amount(data[0])} down, ${amount(data[1])} up` : "None"]] : [])].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
-      canChange() && part("What you can do", "Nothing changes until you review and apply it.", null, h("div", { className: "deeds" },
-        h("div", {}, blockButton(d.address, "danger"), h("p", { className: "soft" }, "Stops all its traffic through the firewall at once, also open connections. It still reaches devices in its own network.")),
-        !fixed && d.mac && h("div", {}, button("Always give it this address", () => edit("reservations", null, { name: safeName(d.address), mac: d.mac, address: d.address })), h("p", { className: "soft" }, "Do this before you block it or make a rule for it, because its address can change otherwise.")),
-        h("div", {}, button("Add to a group", () => addToGroup(d.address)), h("p", { className: "soft" }, draft.address_groups.some((g) => covers(g.name, d.address)) ? `It is in ${draft.address_groups.filter((g) => covers(g.name, d.address)).map((g) => g.name).join(", ")}.` : "Then one rule or exception can count for several devices.")),
-        h("div", {}, button("Friction Mode", () => edit("friction", null, { name: slow.length ? "" : safeName(d.address), devices: [d.address] })), h("p", { className: "soft" }, slow.length ? `It is on for ${slow.map((f) => slowSites(f).join(", ") || "everything").join("; ")}.` : "Its connection, or only some apps, stops for a few seconds, again and again.")),
-        h("div", {}, button("Limit its speed", () => edit("limits", null, { name: limits.length ? "" : safeName(d.address), devices: [d.address] })), h("p", { className: "soft" }, limits.length ? `It has the limit ${limits.map((l) => l.name).join(", ")}, on the page Templates.` : "It gets only a part of the speed of the internet connection.")),
-        session.role === "Admin" && active().activity && h("div", {}, button("See its sites and apps", () => { activityDevice = d.address; activityRange = "day"; go("Activity"); }), h("p", { className: "soft" }, "Hour by hour, on the page Activity."))))),
+    h("div", { className: "head" }, h("h1", {}, "Devices"), h("p", { className: "soft", role: "status" }, `${online} online, ${all.length - online} offline`)),
+    h("div", { className: opened ? "split" : "split alone" },
+      h("section", { className: "list" },
+        h("div", { className: "toolbar reading" }, h("div", { className: "find" }, deviceSearch("Devices", "Search by name, address or maker")),
+          choice("Status", [["", "All"], ["online", "Online"], ["offline", "Offline"]], filter.online, (value) => { filter.online = value; render(); }),
+          networks.length > 1 && h("select", { ariaLabel: "Network", onchange: (e) => { filter.network = e.target.value; render(); } }, h("option", { value: "" }, "All networks"), networks.map((name) => h("option", { value: name, selected: name === filter.network }, networkName(name))))),
+        h("div", { className: "families reading", role: "group", ariaLabel: "Kind" }, families.map(([name, art, count]) => h("button", { type: "button", ariaPressed: String(filter.family === name), onclick: () => { filter.family = filter.family === name ? "" : name; render(); } }, picture(art), h("span", {}, h("strong", {}, count), name)))),
+        shown.length ? h("div", { className: "scroll" }, h("table", { className: "devices" }, h("thead", {}, h("tr", {}, ["Device", "Network", "Status", ...(figures ? ["Now", "24 hours"] : []), "Settings"].map((t) => h("th", {}, t)))), h("tbody", {}, shown.map(row)))) : h("p", { className: "soft empty" }, all.length ? "No device matches this." : "No device was seen in your networks yet."),
+        session.role === "Admin" && !active().activity && h("p", { className: "soft" }, "Speed and data of each device appear here once activity is on. ", button("Set up activity", () => go("Activity"), "plain"))),
+      opened && devicePanel(opened, figures, used[oneDevice], now[oneDevice])),
   ];
 }
 
