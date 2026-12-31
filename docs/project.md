@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc9. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc10. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -79,6 +79,7 @@ All times are 2026.
 | 31 Dec | Devices without IPv4 reach IPv4 servers (NAT64, DNS64) | 1.4.0~rc7 |
 | 31 Dec | Several servers behind one website, other firewalls on one page | 1.4.0~rc8 |
 | 31 Dec | Older versions of the firewall itself can come back, with their settings | 1.4.0~rc9 |
+| 31 Dec | Rules inside one network, by hardware address | 1.4.0~rc10 |
 
 ## Decisions, and why
 

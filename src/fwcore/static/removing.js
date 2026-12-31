@@ -55,6 +55,7 @@ function takeAway(ref, to, notes, services = false) {
   const aims = destinationNames();
   if (to && MAC.test(to) && aims.has(ref)) to = null;
   each("rules", ["source", "destination"], "The rule");
+  each("inside_rules", ["source", "destination"], "The rule inside a network");
   each("wan_choices", ["source", "destination"], "The internet choice");
   for (const g of draft.vpn_groups) if ((g.devices || []).includes(ref)) {
     g.devices = swap(g.devices);
@@ -154,9 +155,9 @@ function takeNetworkAway(name, network, notes, home = null) {
         draft.isolated, draft.isolated_devices.map((d) => d.address), dnsFilter().skip, dnsFilter().allow_for.flatMap((e) => e.devices)));
     for (const ref of used) if (isInside(ref, network)) takeAway(ref, follow[ref] || null, notes);
   }
-  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["vpn_sites", "The site"], ["ipsec_sites", "The site"], ["openvpn_sites", "The site"]]) {
+  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["inside_rules", "The rule inside a network"], ["vpn_sites", "The site"], ["ipsec_sites", "The site"], ["openvpn_sites", "The site"]]) {
     for (const item of draft[kind]) if ((item[kind.endsWith("_sites") ? "ours" : "networks"] || []).includes(name)) {
-      const only = kind === "limits" && item.networks.length === 1 && !(item.devices || []).length || ["ipsec_sites", "openvpn_sites"].includes(kind) && item.ours.length === 1;
+      const only = kind === "inside_rules" && item.networks.length === 1 || kind === "limits" && item.networks.length === 1 && !(item.devices || []).length || ["ipsec_sites", "openvpn_sites"].includes(kind) && item.ours.length === 1;
       notes.push(`${title} “${item.name}” ${only ? "is deleted, because it was only for this" : "stays, without it"}.`);
     }
   }

@@ -59,7 +59,9 @@ function choices(by, { groups = true, names = true, lists: some = false } = {}) 
   ];
 }
 
-let popups = 0;
+let popups = 0, pressed = false;
+document.addEventListener("pointerdown", () => { pressed = true; }, true);
+for (const name of ["pointerup", "pointercancel"]) document.addEventListener(name, () => { pressed = false; }, true);
 // Shows a list under a text field. list(text) gives the entries, choose(entry) uses one. With checked(entry), the list stays open.
 function suggest(box, list, choose, checked = null) {
   const id = `list-${++popups}`, popup = h("ul", { id, role: "listbox", hidden: true, tabIndex: -1, "data-own": "" });
@@ -90,7 +92,8 @@ function suggest(box, list, choose, checked = null) {
   box.addEventListener("focus", show);
   box.addEventListener("click", () => { if (popup.hidden) show(); });
   box.addEventListener("input", () => { at = -1; if (box.isConnected) show(); });
-  box.addEventListener("blur", close);
+  // In a dialog, closing moves what is below. So wait until the click that ends here is over, or the button would not be under it any more.
+  box.addEventListener("blur", () => pressed ? document.addEventListener("pointerup", () => setTimeout(() => { if (document.activeElement !== box) close(); }), { once: true, capture: true }) : close());
   box.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -116,16 +119,16 @@ function deviceBox(key, value, by = "ip", more = {}) {
 }
 
 // Many devices, with check boxes. use(list) hears about changes; in a form, FormData has them under the key.
-function devicePicker(key, chosen, { macs = true, groups = true, names = true, lists: some = false, use = null, label = "Devices" } = {}) {
-  let list = [...chosen], by = "ip";
-  const chips = h("div", { className: "chips" }), box = input(key, { placeholder: "Search or type an address", ariaLabel: `${label}: search` });
+function devicePicker(key, chosen, { macs = true, ips = true, groups = true, names = true, lists: some = false, use = null, label = "Devices" } = {}) {
+  let list = [...chosen], by = ips ? "ip" : "mac";
+  const chips = h("div", { className: "chips" }), box = input(key, { placeholder: ips ? "Search or type an address" : "Search or type a hardware address", ariaLabel: `${label}: search` });
   const changed = () => { draw(); if (use) use(list); };
   const toggle = (ref) => { list = list.includes(ref) ? list.filter((other) => other !== ref) : [...list, ref]; changed(); };
   const draw = () => chips.replaceChildren(...list.map((ref) => h("span", { className: "chip" }, shownDevice(ref), h("input", { type: "hidden", name: key, value: ref }),
     h("button", { type: "button", ariaLabel: `Remove ${shownDevice(ref)}`, onclick: () => toggle(ref) }, "×"))));
   const typed = () => {
     const text = box.value.trim();
-    return IP.test(text) || RANGE.test(text) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
+    return ips && (IP.test(text) || RANGE.test(text)) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
   };
   const add = (entry) => { box.value = ""; toggle(entry.key); };  // text that stays would count as one more device
   const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names, lists: some })], add, (entry) => list.includes(entry.key));
@@ -138,7 +141,7 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, l
   if (use) box.addEventListener("change", () => { const found = typed(); if (found.length && !list.includes(found[0].key)) add(found[0]); });
   draw();
   return h("div", { className: "picker" }, chips, menu,
-    macs && h("label", { className: "check", "data-own": "" }, h("input", { type: "checkbox", onchange: (e) => { by = e.target.checked ? "mac" : "ip"; box.focus(); } }), "Add devices by hardware (MAC) address"));
+    macs && ips && h("label", { className: "check", "data-own": "" }, h("input", { type: "checkbox", onchange: (e) => { by = e.target.checked ? "mac" : "ip"; box.focus(); } }), "Add devices by hardware (MAC) address"));
 }
 const pickedDevices = (data, key) => [...new Set(data.getAll(key).flatMap((text) => text.split(",")).map((text) => text.trim()).filter(Boolean))];
 

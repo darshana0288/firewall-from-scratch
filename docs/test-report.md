@@ -278,6 +278,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - The package made again from an installed one has the same files and the same rights as the original. When somebody changed a file, it is not kept, and the update goes on.
    - **On a clean Ubuntu:** see the installation test (`tests/package/guest.sh`). It goes to an older version, changes the settings there, and comes back from the web page with the settings from before. A version whose web page does not start is replaced by the present one again.
 
+28. 1.4.0~rc10, the same day: rules inside one network.
+   - **With real traffic between three devices at one switch, and one at a port of its own:** one device does not reach another, but still the third one and the firewall. With "only known devices", an unknown one gets no answer at all, not even to ARP. Rules for a VLAN count only there, also when both networks use the same cable.
+   - Found while testing the page: in dialogs with a list of devices, the first click on "Save to draft" was lost, because closing the list moved the button. This is fixed for all dialogs.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

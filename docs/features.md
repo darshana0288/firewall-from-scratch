@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc9, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc10, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -25,7 +25,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Rules at set times | Yes | |
 | Opening ports with IPv6 | Yes, new | Follows the device when the provider changes the prefix |
 | NAT64 and DNS64 | Yes, new | For each network with IPv6. Only devices without IPv4 use it, and the rules for IPv4 count. Not in a network where something is set for single IPv4 addresses |
-| Filtering inside one network (layer 2) | Partly | The ports of a switch made here can be kept apart, all or none. A single device can be moved into a VLAN of its own |
+| Filtering inside one network (layer 2) | Yes, new | Rules by hardware address and kind of traffic (IPv4, IPv6, ARP, other), for example "only known devices". Between two devices they work at the ports of a switch that is made here; an outside switch does not ask the firewall |
 | VLAN priority tags at the provider | Yes, new | A priority from 0 to 7 for each VLAN |
 | 802.1X at the provider | Yes, new | With a certificate or a password. The firewall signs in itself. It does not pass on the sign-in of a box from the provider |
 

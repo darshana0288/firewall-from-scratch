@@ -422,6 +422,7 @@ function editNeighbor(name = null) {
 /* ---------- websites on servers inside ---------- */
 
 let certificates = {};
+const INSIDE_KIND = { all: "Everything", ipv4: "IPv4", ipv6: "IPv6", arp: "Looking for addresses (ARP)", other: "Anything else, not IP" };
 const SITE_SPREAD = { share: "share the visitors", backup: "wait until the first one fails" };
 
 function siteState(site) {

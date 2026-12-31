@@ -24,7 +24,7 @@ class CompilerTest(unittest.TestCase):
         out = text(LAB)
         self.assertTrue(out.startswith("table inet fwcore\ndelete table inet fwcore\ntable inet fwcore {\n"))
         self.assertNotIn("flush ruleset", out)
-        self.assertEqual(out.count("table "), 3)
+        self.assertEqual(out.count("table "), 5)  # and the two others only if they are there
 
     def test_default_drop_and_order_of_checks(self):
         for name in ["input", "forward"]:

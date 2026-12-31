@@ -552,8 +552,43 @@ def _priorities(config: Config) -> list[str]:
     return lines
 
 
+_ETHER = {"ipv4": "ip", "ipv6": "ip6", "arp": "arp", "other": "!= { ip, ip6, arp, 8021q }"}
+
+
+def _inside(config: Config) -> tuple[list[str], list[str]]:
+    """Rules inside a network: (a chain for our table, tables of their own). They see hardware addresses only.
+
+    Between the ports of a switch that is made here, only a table of the family "bridge" sees anything. From other
+    networks, only what is for the firewall or passes it comes by; what is not IP is in the family "arp".
+    """
+    switches = {group.interface: group.ports for group in config.port_groups if group.kind == "switch"}
+    ours, arp, between, to_us = [], [], [], []
+    for rule in config.inside_rules:
+        what = f'counter {"accept" if rule.allow else "drop"} comment "inside {rule.name}"'
+        source, destination = ([f"ether {side} {{ {', '.join(macs)} }}"] if macs else [] for side, macs in (("saddr", rule.source), ("daddr", rule.destination)))
+        for name in rule.networks:
+            port, _, vlan = name.partition(".")
+            if port in switches:
+                # A frame of a VLAN says so first, and what is in it after that.
+                kind = [] if rule.kind == "all" else [f"{'vlan' if vlan else 'ether'} type {_ETHER[rule.kind]}"]
+                line = " ".join([f"iifname {_names(list(switches[port]))}", f"vlan id {vlan}" if vlan else "ether type != 8021q", *kind, *source, *destination, what])
+                between.append(line)
+                if not destination:
+                    to_us.append(line)
+            elif not destination:
+                if rule.kind in ("all", "ipv4", "ipv6"):
+                    ours.append(" ".join([f'iifname "{name}"', *([f"meta nfproto {rule.kind}"] if rule.kind != "all" else []), *source, what]))
+                if rule.kind in ("all", "arp"):
+                    arp.append(" ".join([f'iifname "{name}"', *source, what]))
+    tables = []
+    for family, chains in (("arp", {"input": arp}), ("bridge", {"input": to_us, "forward": between})):
+        if any(chains.values()):
+            tables += [f"table {family} {TABLE} {{", *(line for hook, lines in chains.items() if lines for line in _chain(hook, f"type filter hook {hook} priority filter; policy accept;", lines)), "}"]
+    return _chain("inside", "type filter hook prerouting priority raw; policy accept;", ours) if ours else [], tables
+
+
 def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), lists: dict[str, tuple[Range, ...]] | None = None, six: Six | None = None) -> str:
-    """Return a script for ``nft -f``. Only our own table is ever touched.
+    """Return a script for ``nft -f``. Only our own tables are ever touched.
 
     Rules whose schedule is off at the local time now are left out. Without a time, all are in it.
     countries holds the addresses of the blocked countries, and lists those of each address list; they are not part of the configuration.
@@ -810,6 +845,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         inspect = [f'{way} {_names(list(config.intrusion.networks))} ct bytes < {INSPECT_BYTES} counter queue flags bypass to {INSPECT_QUEUE} comment "intrusion protection"' for way in ("iifname", "oifname")]
         # Malware asks for names first, and those questions end here. They may have been sent on to the port of the DNS filter.
         asked = [f'iifname {_names(list(config.intrusion.networks))} meta l4proto {{ tcp, udp }} ct original proto-dst 53 counter queue flags bypass to {INSPECT_QUEUE} comment "intrusion protection"']
+    inside, tables = _inside(config)
     steer, first = _choose_wan(config, template_vpn), _priorities(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
@@ -817,6 +853,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         f"delete table inet {TABLE}",
         f"table inet {TABLE} {{",
         *isolated,
+        *inside,
         *portal_chains,
         *_chain("input", "type filter hook input priority filter; policy drop;", inbound),
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
@@ -829,5 +866,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         *_chain("prerouting", "type nat hook prerouting priority dstnat; policy accept;", dnat),
         *_chain("postrouting", "type nat hook postrouting priority srcnat; policy accept;", snat),
         "}",
+        *(f"destroy table {family} {TABLE}" for family in ("arp", "bridge")),  # says nothing if there is none
+        *tables,
     ]
     return "\n".join(lines) + "\n"

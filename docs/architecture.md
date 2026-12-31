@@ -287,3 +287,9 @@ Before an update, `packaging/preinst` makes a package again from the installed f
 Files that somebody changed are not kept. To go back, the helper writes down the wish and starts `fwcore-go-back.service`, which goes on while everything else restarts
 (`programs.py`): it keeps the present program, brings back the old settings with it, so that newer features stop, installs the older package, lets that one read
 the settings, and asks its web page. If one step fails, it installs the present program again.
+
+## Rules inside a network
+
+Section `inside_rules`, compiled by `_inside` in `compiler.py`. For the ports of a switch that is made here they are in a table of the family `bridge`, which sees every
+frame between two ports and to the firewall. For other networks, a chain at the very beginning of our table (`prerouting`, priority `raw`) sees IP, and a table of the family `arp` the rest that matters.
+Both extra tables exist only while such rules do, and are loaded together with ours, all or nothing.

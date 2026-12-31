@@ -111,7 +111,7 @@ class NetLab(unittest.TestCase):
             assert server.stdout.readline() == "ready\n"
 
     def setUp(self):
-        subprocess.run(inside("fw", "nft", "delete", "table", "inet", "fwcore"), capture_output=True)
+        subprocess.run(inside("fw", "nft", "destroy table inet fwcore; destroy table arp fwcore; destroy table bridge fwcore"), capture_output=True)
 
     def load(self, data=LAB):
         run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(data)))

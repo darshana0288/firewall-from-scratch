@@ -16,7 +16,7 @@ const FINDABLE = {
     "Internet (WAN)": "main primary backup failover outage provider isp load balancing multi wan", "Traffic for a chosen internet port": "second wan policy routing load", "Speed of the internet line": "qos bufferbloat shaping traffic cake latency lag", "What goes first": "priority qos voip calls gaming traffic", "Protection of the internet ports": "bogon spoofing private anti", "IPv6": "internet protocol 6 prefix delegation dhcpv6 slaac ra nat64 dns64 only", "Who can reach what": "zones matrix access",
     "Interfaces": "ports ethernet zone wan lan dmz mgmt ip address dhcp static gateway", "Several ports as one": "switch bridge bond lag lacp aggregation link failover trunk ethernet", "Sign-in at a port (802.1X)": "eap peap tls provider certificate authentication supplicant wpa radius", "VLANs": "virtual lan tag trunk network number", "Switches and WiFi": "radius access point ap ssid managed vlan",
     "Dynamic routing": "ospf bgp rip frr neighbor autonomous system learned routes", "Static routes": "gateway router next hop", "Two firewalls": "high availability ha carp vrrp failover redundancy cluster pair standby second machine", "Access to the firewall itself": "management ssh cockpit open ports https login page" }],
-  Rules: ["firewall policy policies allow block deny accept order priority schedule zones", {}],
+  Rules: ["firewall policy policies allow block deny accept order priority schedule zones", { "Rules inside a network": "layer 2 ethernet mac hardware address arp switch known devices only same network" }],
   NAT: ["address translation", { "Websites": "reverse proxy haproxy caddy acme lets encrypt certificate https host name virtual server publish nginx load balancer", "Port forwards": "open port inbound server game destination dnat reflection hairpin loopback inside", "1:1 NAT": "one to one public address binat", "Outbound translation": "masquerade snat source internet address" }],
   Objects: ["names", { "Groups": "device groups kids cameras", "Addresses": "hosts networks ip names", "Address lists": "url table alias blocklist attackers download spamhaus tor", "Services": "ports protocols tcp udp" }],
   "DHCP and DNS": ["ip addresses names", {
@@ -41,13 +41,13 @@ const FINDABLE = {
   Users: ["accounts admins password role", { "Passwords on another server": "radius ldap active directory windows nps freeradius single sign-on domain", "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };
 const MADE = {  // the page of everything that has a name of its own
-  rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", port_groups: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
+  rules: "Rules", inside_rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", port_groups: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
   vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", openvpn_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
   priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls",
 };
 const MAKE = [  // what can be started from here
-  ["Rules", "Add rule", "new allow block", () => edit("rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
+  ["Rules", "Add rule", "new allow block", () => edit("rules")], ["Rules", "Add a rule inside a network", "new layer 2 ethernet mac", () => edit("inside_rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
   ["Network", "Add VLAN", "new network", () => addVlan(), () => Object.keys(draft.interface_addresses).length > 0], ["Network", "Add static route", "new", () => edit("routes")],
   ["Network", "Put ports together", "new switch bridge lag lacp bond", () => editPortGroup(), () => realPorts().length > 1],
   ["Objects", "Add group", "new devices", () => edit("address_groups")], ["Objects", "Add address", "new name", () => edit("addresses")], ["Objects", "Add service", "new port", () => edit("services")],

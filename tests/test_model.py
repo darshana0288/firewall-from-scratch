@@ -34,6 +34,18 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(config.zone_interfaces("LAN"), ["lan0"])
         self.assertEqual(config.rules[0].services, (Service("tcp", ((80, 80), (443, 443))),))
 
+    def test_rules_inside_a_network(self):
+        mac = "00:15:5D:00:00:0A"
+        rule = {"name": "x", "networks": ["lan0"], "action": "deny", "source": ["cams"]}
+        config = parse(lab(address_groups=[{"name": "cams", "members": [mac]}], inside_rules=[rule]))
+        self.assertEqual(config.inside_rules[0].source, (mac.lower(),))
+        for change, message in (({"source": ["10.1.0.5"]}, "hardware address"), ({"networks": []}, "at least one"), ({"networks": ["wan0"]}, "not one of your networks"),
+                                ({"action": "reject"}, "action"), ({"kind": "tcp"}, "traffic"), ({"source": [mac, "cams"], "destination": ["10.1.0.0/24"]}, "hardware address")):
+            with self.subTest(change):
+                self.rejects(lab(address_groups=[{"name": "cams", "members": [mac]}], inside_rules=[{**rule, **change}]), message)
+        # An empty group must not turn into "every device".
+        self.rejects(lab(address_groups=[{"name": "cams", "members": []}], inside_rules=[rule]), "hardware address|group")
+
     def test_merge_joins_overlapping_and_adjacent_ranges(self):
         self.assertEqual(merge([(5, 9), (1, 3), (4, 4), (20, 30), (22, 25)]), ((1, 9), (20, 30)))
 

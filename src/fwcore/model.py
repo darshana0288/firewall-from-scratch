@@ -332,6 +332,18 @@ class Vlan:
 
 
 @dataclass(frozen=True)
+class InsideRule:
+    """A rule inside one network. It looks at the hardware addresses, before anything else does."""
+
+    name: str
+    networks: tuple[str, ...]
+    allow: bool
+    source: tuple[str, ...]
+    destination: tuple[str, ...]
+    kind: str
+
+
+@dataclass(frozen=True)
 class PortGroup:
     """Several ports that work as one: like a switch, or as one faster or safer line (LACP, or one that waits)."""
 
@@ -773,6 +785,7 @@ class Config:
     openvpn_sites: tuple[OpenvpnSite, ...] = ()
     port_groups: tuple[PortGroup, ...] = ()
     port_logins: tuple[PortLogin, ...] = ()
+    inside_rules: tuple[InsideRule, ...] = ()
     routing: Routing | None = None
     openvpn: OpenVpn | None = None
     ike: IkeVpn | None = None
@@ -2134,6 +2147,26 @@ def _limits(items, known: dict, interfaces: dict[str, str]) -> tuple[Limit, ...]
     return tuple(found)
 
 
+INSIDE_KINDS = ("all", "ipv4", "ipv6", "arp", "other")
+
+
+def _inside_rules(items, known: dict, interfaces: dict[str, str]) -> tuple[InsideRule, ...]:
+    found = []
+    for name, item, label in _named(items, "rule inside a network"):
+        item = _fields(item, label, ("name", "networks", "action"), {"source": [], "destination": [], "kind": "all"})
+        networks = _inside(item["networks"], interfaces, label)
+        if not networks or any(interfaces[network] == "VPN" for network in networks):
+            raise ConfigError(f"{label}: choose at least one of your networks. The VPN has no hardware addresses")
+        sides = []
+        for key in ("source", "destination"):
+            ranges, macs = _devices(_list(item[key], label), known, label)
+            if ranges or item[key] and not macs:
+                raise ConfigError(f"{label}: choose the devices by their hardware address, because inside a network that is what counts")
+            sides.append(macs)
+        found.append(InsideRule(name, networks, _choice(item["action"], f"{label}: action", ("allow", "deny")) == "allow", *sides, _choice(item["kind"], f"{label}: traffic", INSIDE_KINDS)))
+    return tuple(found)
+
+
 def _speeds(item: dict, label: str) -> None:
     for key in ("down", "up"):
         speed = item[key]
@@ -2387,6 +2420,7 @@ SECTIONS = {
     "device_vlans": {},
     "port_groups": [],
     "port_logins": {},
+    "inside_rules": [],
     "vlan_switches": [],
     "vlan_others": "main",
     "vpn": None,
@@ -2698,6 +2732,7 @@ def parse(data) -> Config:
         openvpn_sites=openvpn_sites,
         port_groups=port_groups,
         port_logins=_port_logins(top["port_logins"], port_groups),
+        inside_rules=_inside_rules(top["inside_rules"], addresses, interfaces),
         pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
         openvpn=openvpn,

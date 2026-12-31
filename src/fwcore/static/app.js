@@ -12,7 +12,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  port_groups: [], port_logins: {}, vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, ike: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  port_groups: [], port_logins: {}, inside_rules: [], vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, ike: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], openvpn_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null, other_firewalls: [], watched_by: null,
 };
 const app = document.getElementById("app");
@@ -233,8 +233,9 @@ function moveVlan(from, to = null) {
     const networks = draft.intrusion.networks.flatMap((name) => name !== from ? name : to || []);
     draft.intrusion = networks.length ? { ...draft.intrusion, networks } : null;
   }
-  for (const kind of ["limits", "network_templates", "vpn_groups"]) {
+  for (const kind of ["limits", "network_templates", "vpn_groups", "inside_rules"]) {
     for (const item of draft[kind]) if ((item.networks || []).includes(from)) item.networks = item.networks.flatMap((name) => name !== from ? name : to || []);
+    if (kind === "inside_rules") draft.inside_rules = draft.inside_rules.filter((r) => r.networks.length);
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
   }
   for (const key of ["dns_filter", "activity", "time_server", "mdns", "ipv6", "guest_portal", "flow_export"]) {
@@ -253,7 +254,7 @@ function rename(kind, from, to) {
   draft.vpn_groups.forEach((g) => { const key = kind === "services" ? "services" : "devices"; g[key] = swap(g[key]); });
   if (kind === "services") [...draft.vpn_sites, ...draft.ipsec_sites, ...draft.openvpn_sites].forEach((s) => { s.services = swap(s.services); });
   if (kind !== "services") draft.priorities.forEach((p) => { p.devices = swap(p.devices); });
-  for (const rule of [...draft.rules, ...draft.wan_choices, ...draft.priorities]) {
+  for (const rule of [...draft.rules, ...draft.inside_rules, ...draft.wan_choices, ...draft.priorities]) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
     if (kind !== "services" && rule.source) rule.source = swap(rule.source);
     if (kind !== "services" && rule.destination) rule.destination = swap(rule.destination);
@@ -285,6 +286,14 @@ const KINDS = {
       { key: "schedule", label: "When", type: "schedule" },
       { key: "log", label: "Write matches to the log", type: "bool" },
       { key: "enabled", label: "Rule is on", type: "bool", initial: true }],
+  },
+  inside_rules: {
+    title: "rule inside a network", fields: [{ ...NAME, hint: "Of your choice, for example cameras-alone. Letters, digits, - and _" },
+      { key: "networks", label: "In these networks", type: "networks" },
+      { key: "action", label: "What to do", type: "select", options: () => [["deny", "Block"], ["allow", "Allow"]] },
+      { key: "source", label: "From these devices", type: "devices", ips: false, hint: "By hardware address, or groups of them. Empty means every device" },
+      { key: "destination", label: "To these devices", type: "devices", ips: false, hint: "Empty means everything, also the firewall and the internet" },
+      { key: "kind", label: "Traffic", type: "select", options: () => Object.entries(INSIDE_KIND) }],
   },
   port_forwards: {
     title: "port forward", fields: [NAME,
@@ -498,7 +507,7 @@ function control(spec, value, item = {}) {
       : h("span", { className: "hint" }, spec.none || "Nothing to choose yet. Add some on the Objects page")), spec.hint && h("span", { className: "hint" }, spec.hint));
   }
   if (spec.type === "device") return h("label", { className: "field" }, spec.label, deviceBox(spec.key, value ?? "", spec.by, spec.names === false ? { groups: false, names: false } : { names: false }), spec.hint && h("span", { className: "hint" }, spec.hint));
-  if (spec.type === "devices") return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), devicePicker(spec.key, value || [], { macs: spec.macs !== false, groups: spec.groups !== false, lists: spec.lists === true, label: spec.label }), spec.hint && h("span", { className: "hint" }, spec.hint));
+  if (spec.type === "devices") return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), devicePicker(spec.key, value || [], { macs: spec.macs !== false, ips: spec.ips !== false, groups: spec.groups !== false, lists: spec.lists === true, label: spec.label }), spec.hint && h("span", { className: "hint" }, spec.hint));
   if (spec.type === "select") return field(spec.label, h("select", { name: spec.key }, spec.options().map(([key, text]) => h("option", { value: key, selected: key === value }, text))));
   if (spec.type === "secret") return field(spec.label, input(spec.key, { type: "password", autocomplete: "new-password", placeholder: value ? "Saved. Type here only to change it" : "" }), spec.hint);
   if (spec.offers) {
@@ -1082,6 +1091,9 @@ const PAGES = {
         ["Destination", (r) => shownDevices(r.destination)], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
         ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
       ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
+    part("Rules inside a network", "For devices in the same network, by hardware address, before all other rules. Between two devices they work only if the devices are at different ports of a switch that this firewall makes (Network, Ports). Without a match, the traffic goes on to the rules above.", button("Add", () => edit("inside_rules"), "", { ariaLabel: "Add a rule inside a network" }),
+      table("inside_rules", [["Name", (r) => r.name], ["Networks", (r) => r.networks.map(networkName).join(", ")], ["From", (r) => shownDevices(r.source)], ["To", (r) => shownDevices(r.destination)], ["Traffic", (r) => INSIDE_KIND[r.kind || "all"]],
+        ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action])]], "None. To let only known devices into a network: allow them here, and block all others below.", true)),
   ],
   NAT: () => [
     h("h1", {}, "NAT"),
@@ -1295,7 +1307,7 @@ function readOnly(main) {
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
-  interface_addresses: "Address of", port_groups: "Ports as one", port_logins: "Sign-in at", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", ike: "VPN of iPhones, iPads and Macs", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  interface_addresses: "Address of", port_groups: "Ports as one", port_logins: "Sign-in at", inside_rules: "Rule inside a network", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", ike: "VPN of iPhones, iPads and Macs", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
   time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests", ipsec_sites: "Site with IPsec", openvpn_sites: "Site with OpenVPN", routing: "Dynamic routing", intrusion: "Intrusion protection", pair: "Second firewall", websites: "Website", other_firewalls: "Other firewall", watched_by: "Code for another firewall", flow_export: "Records of connections", sign_in_server: "Server for logins",
@@ -1314,12 +1326,12 @@ function labelOf(section, key) {
 }
 
 // The names of ports and pictures as a person knows them.
-const inWords = (key, value) => /^[0-9a-f]{64}$/.test(value) ? `${value.slice(0, 8)}…` : ["networks", "from_networks", "to_networks"].includes(key) && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? GROUP_KIND[value] || kindName(value) : key === "vlan" && value ? networkName(value) : key === "by" && value ? { switch: "Switch or access point", firewall: "This firewall" }[value] : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
+const inWords = (key, value) => /^[0-9a-f]{64}$/.test(value) ? `${value.slice(0, 8)}…` : ["networks", "from_networks", "to_networks"].includes(key) && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? GROUP_KIND[value] || INSIDE_KIND[value] || kindName(value) : key === "vlan" && value ? networkName(value) : key === "by" && value ? { switch: "Switch or access point", firewall: "This firewall" }[value] : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
 
 function changeList(changes, undo = null) {
   if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");
   return h("ul", { className: "changes" }, changes.map((c) => h("li", { className: c.what },
-    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : c.section === "priorities" ? "Order of what goes first" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${MAC.test(c.name) ? shownDevice(c.name) : c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
+    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : c.section === "inside_rules" ? "Order of the rules inside a network" : c.section === "priorities" ? "Order of what goes first" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${MAC.test(c.name) ? shownDevice(c.name) : c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
     c.what !== "removed" && c.fields.map(({ key, before, after }) => {
       const label = labelOf(c.section, key);
       return h("div", {}, label && `${label}: `, c.what !== "added" && [h("del", {}, shownValue(inWords(key, before), after)), " "], h("ins", {}, shownValue(inWords(key, after), before)));

@@ -116,6 +116,16 @@ On a group, only a switch or access point can put a single device into a VLAN, n
 
 For virtual machines: a switch passes on the hardware addresses of other devices, and Hyper-V blocks that until you allow **MAC address spoofing** in the advanced settings of each of these network adapters. A real firewall box needs no such step.
 
+### Rules inside one network (page Rules)
+
+Normal rules decide what goes from one zone to another. **Rules inside a network** look at the hardware addresses, before everything else. The first one that matches decides. Without a match, everything goes on as before.
+
+- **Only known devices:** make a group with the hardware addresses of your devices (Objects, Groups). Add a rule that allows this group in the network, and below it one that blocks everyone. An unknown device then gets no address and no answer.
+  Put your own computer into the group first. If you forget it, the change goes back by itself.
+- **Two devices that must not see each other:** block one as "From" and the other one as "To". This works only when they are at different ports of a switch that this firewall makes. An outside switch or an access point passes the traffic on without asking.
+
+A device can fake its hardware address, and phones use a random one. So this keeps devices in order, but it does not stop an attacker.
+
 ### Two firewalls (page Network)
 
 If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.

@@ -269,7 +269,7 @@ def remove() -> None:
     with contextlib.suppress(KernelError):
         place_devices([])
         shape({})
-    _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
+    _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\ndestroy table arp {TABLE}\ndestroy table bridge {TABLE}\n")
 
 
 def set_forwarding(on: bool, six: bool = False) -> None:
