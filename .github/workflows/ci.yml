@@ -16,7 +16,7 @@ jobs:
       PYTHONPATH: src
       FW_REQUIRE_IPV6: "1"
     steps:
-      - run: apt-get update -q && apt-get install -yq --no-install-recommends curl git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno python3-cryptography dnsmasq-base wireguard-tools systemd udev dbus tcpdump ppp iputils-ping charon-systemd strongswan-swanctl libstrongswan-standard-plugins frr suricata keepalived conntrackd
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends curl git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno python3-cryptography dnsmasq-base wireguard-tools systemd udev dbus tcpdump ppp iputils-ping charon-systemd strongswan-swanctl libstrongswan-standard-plugins frr suricata keepalived conntrackd caddy
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -v -t . -s tests
   package:

@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, intrusion, ipsec, ipv6, lists, local, monitor, page, pair, portal, pppoe, reporter, routing, securedns, services, terminal, vlanserver
+from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -37,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **flows.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -47,7 +47,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion", "flow_export", "sign_in_server"}
 
 
 @dataclass(frozen=True)
@@ -610,6 +610,22 @@ class Engine:
         self._pair_failed = (wanted, self._clock())  # until they are confirmed, or change
         self.apply(text, DEFAULT_SECONDS, who=who)
         return {"same": False}
+
+    def websites(self) -> dict:
+        """The certificate of each website."""
+        return self._kernel.website_status()
+
+    def check_password(self, user: str, password: str) -> dict:
+        """Ask the server for logins. Without the lock, for this can take seconds."""
+        with self._mutex:
+            chosen = self._timed[1].sign_in_server if self._in_use() else None
+        if not chosen:
+            raise ApplyError("no server for logins is set up")
+        try:
+            return {"good": signin.check(str(chosen.server), chosen.port, self._kernel.read_secret(chosen.secret), user, password)}
+        except (signin.NoAnswer, real_kernel.KernelError) as error:
+            log.warning("login: %s", error)
+            raise ApplyError(str(error)) from None
 
     def threats(self) -> dict:
         return self._kernel.threats()

@@ -47,16 +47,20 @@ from .securedns import SECURE_DNS_FILE
 from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
+from .flows import FLOWS_FILE
+from .websites import RUN as WEBSITES_RUN
+from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
 
 RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
 _FORWARD6 = Path("/proc/sys/net/ipv6/conf/all/forwarding")
 _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
+_TIMES = Path("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -273,6 +277,7 @@ def set_forwarding(on: bool, six: bool = False) -> None:
             file.write("1" if on else "0")
         if on and _COUNT.exists():
             _COUNT.write_text("1", encoding="ascii")  # each connection counts its bytes, for the activity page
+            _TIMES.write_text("1", encoding="ascii")  # and knows when it began, for the records that go to other machines
     except OSError as error:
         raise KernelError(f"could not change packet forwarding: {error}") from None
 
@@ -693,7 +698,7 @@ def read_secret(name: str) -> str:
     try:
         return (SECRETS / name).read_text(encoding="utf-8").strip()
     except OSError:
-        raise KernelError("the passphrase is not on this machine; choose Change on the page Backup and type it again") from None
+        raise KernelError("a password is not on this machine; choose Change where it belongs and type it again") from None
 
 
 def save_backup(text: str | None) -> None:
@@ -729,6 +734,13 @@ def routing_status() -> dict:
         return json.loads((ROUTING_RUN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"neighbors": [], "routes": [], "problem": None}
+
+
+def website_status() -> dict:
+    try:
+        return json.loads((WEBSITES_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def threats() -> dict:

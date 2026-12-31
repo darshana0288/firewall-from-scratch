@@ -32,6 +32,7 @@ FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups t
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
 PAIR_PORT, CONNECTIONS_PORT = 5391, 3780  # where the second firewall gets the settings, and (UDP) the open connections
+SITES_PORT, SITES_TLS_PORT = 5382, 5383  # where the websites of your own servers arrive; nftables sends them there
 PORTAL_PORT = 5390  # where guests sign in; nftables sends the first page they open there
 INSPECT_QUEUE = 10  # where Suricata takes the packets
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
@@ -164,6 +165,36 @@ class Syslog:
     server: str
     port: int
     protocol: str
+
+
+@dataclass(frozen=True)
+class Website:
+    """A website on a server inside, which the internet reaches by its name."""
+
+    name: str
+    host: str
+    address: ipaddress.IPv4Address
+    port: int
+    https: bool  # how the server itself speaks
+
+
+@dataclass(frozen=True)
+class FlowExport:
+    """Another machine that gets a record of every connection."""
+
+    server: ipaddress.IPv4Address
+    port: int
+    kind: str  # netflow or ipfix
+    networks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SignInServer:
+    """A RADIUS server that checks the passwords of some users of the web page."""
+
+    server: ipaddress.IPv4Address
+    port: int
+    secret: str
 
 
 @dataclass(frozen=True)
@@ -646,6 +677,9 @@ class Config:
     guest_portal: GuestPortal | None = None
     ipsec_sites: tuple[IpsecSite, ...] = ()
     routing: Routing | None = None
+    websites: tuple[Website, ...] = ()
+    flow_export: FlowExport | None = None
+    sign_in_server: SignInServer | None = None
     intrusion: Intrusion | None = None
     pair: Pair | None = None
     ipv6: Ipv6 | None = None
@@ -1077,6 +1111,50 @@ def _syslog(item) -> Syslog | None:
     return Syslog(_server(item["server"], "remote log"), _port(item["port"], "remote log"), _choice(item["protocol"], "remote log: protocol", ("udp", "tcp")))
 
 
+def _websites(items, taken: dict) -> tuple[Website, ...]:
+    found, hosts = [], set()
+    for name, item, label in _named(items, "website"):
+        item = _fields(item, label, ("name", "host", "to_address"), {"to_port": 80, "https": False})
+        host = item["host"].strip().lower().rstrip(".") if isinstance(item["host"], str) else ""
+        if not _HOST_NAME.fullmatch(host) or "." not in host or _is_address(host) or host.endswith((".local", ".lan", ".internal", ".localhost", ".home")):
+            raise ConfigError(f"{label}: enter the whole name that people type, without https, such as cloud.duckdns.org. It must be a name on the internet")
+        if host in hosts:
+            raise ConfigError(f"{label}: another website has the name {host} already")
+        hosts.add(host)
+        found.append(Website(name, host, ipaddress.IPv4Address(_host(item["to_address"], f"{label}: address of the server")), _port(item["to_port"], label), _bool(item["https"], f"{label}: https")))
+    for port in (80, 443) if found else ():
+        if ("tcp", port) in taken:
+            raise ConfigError(f"websites: TCP port {port} is already forwarded by {taken['tcp', port]!r}. Delete that port forward, and add its server as a website")
+    return tuple(found)
+
+
+def _flow_export(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> FlowExport | None:
+    if item is None:
+        return None
+    where = "records of connections"
+    item = _fields(item, where, ("server", "networks"), {"port": 2055, "kind": "netflow"})
+    networks = _list(item["networks"], where)
+    if not networks:
+        raise ConfigError(f"{where}: choose at least one network")
+    for name in networks:
+        if not isinstance(name, str) or zones.get(name, "WAN") == "WAN":
+            raise ConfigError(f"{where}: {name!r} is not one of your networks")
+        if name != VPN_INTERFACE and (name not in ports or not ports[name].address):
+            raise ConfigError(f"{where}: give {name} a fixed address on the page Network first")
+    return FlowExport(ipaddress.IPv4Address(_host(item["server"], f"{where}: server")), _port(item["port"], where), _choice(item["kind"], f"{where}: kind", ("netflow", "ipfix")), tuple(sorted(set(networks))))
+
+
+def _sign_in_server(item) -> SignInServer | None:
+    if item is None:
+        return None
+    where = "server for logins"
+    item = _fields(item, where, ("server", "secret"), {"port": 1812})
+    secret = _secret(item["secret"], where)
+    if secret is None:
+        raise ConfigError(f"{where}: type the secret that the server knows too")
+    return SignInServer(ipaddress.IPv4Address(_host(item["server"], where)), _port(item["port"], where), secret)
+
+
 def _auto_backup(item, notices) -> AutoBackup | None:
     if item is None:
         return None
@@ -1438,7 +1516,7 @@ def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
 
 
 # What both firewalls would do at the same time, so it cannot be used with a pair yet.
-_NOT_WITH_A_PAIR = {"ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "device_vlans": "choosing the VLAN of a device here"}
+_NOT_WITH_A_PAIR = {"ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
 
 
 def _pair(top: dict, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Pair | None:
@@ -1998,6 +2076,9 @@ SECTIONS = {
     "routing": None,
     "intrusion": None,
     "pair": None,
+    "websites": [],
+    "flow_export": None,
+    "sign_in_server": None,
 }
 
 
@@ -2248,6 +2329,9 @@ def parse(data) -> Config:
         ipsec_sites=ipsec_sites,
         pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
+        websites=_websites(top["websites"], taken),
+        flow_export=_flow_export(top["flow_export"], interfaces, ports),
+        sign_in_server=_sign_in_server(top["sign_in_server"]),
         routing=_routing(top["routing"], ports, vpn, interfaces),
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),

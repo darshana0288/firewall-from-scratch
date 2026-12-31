@@ -16,7 +16,7 @@ from .compiler import TABLE
 
 ADMIN_SECONDS = 5 * 60  # after the password and phone code
 MOST_TEXT = 60_000
-SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service", "vlans": "fwcore-vlans.service", "time": "fwcore-local.service", "notices": "fwcore-report.service"}
+SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service", "vlans": "fwcore-vlans.service", "time": "fwcore-local.service", "notices": "fwcore-report.service", "websites": "fwcore-websites.service"}
 _HOST = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)*")
 
 
@@ -141,6 +141,27 @@ def reach(host: str, number: str = "443") -> str:
     return f"TCP port {number} of {host} ({address}) is open. It answered in {(time.monotonic() - start) * 1000:.0f} ms."
 
 
+def iperf(host: str) -> str:
+    """How fast the network between this machine and another one is. That one must run iperf3 -s."""
+    import json
+
+    address = _address(host)
+    lines = [f"Speed between the firewall and {host} ({address})"]
+    for words, title in ((["-R"], "from there to the firewall"), ([], "from the firewall to there")):
+        try:
+            done = subprocess.run(["iperf3", "-c", address, "-t", "4", "-J", "--connect-timeout", "3000", *words], text=True, capture_output=True, timeout=12, stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            raise TerminalError("iperf3 is not installed on this machine. Run there: sudo apt install iperf3") from None
+        try:
+            found = json.loads(done.stdout)
+            if "error" in found:
+                raise TerminalError(f"No measurement: {found['error']}. Start this on the other machine first: iperf3 -s")
+            lines.append(f"  {found['end']['sum_received']['bits_per_second'] / 1e6:8.0f} Mbit/s  {title}")
+        except (ValueError, KeyError, TypeError):
+            raise TerminalError("The other machine did not finish the measurement.") from None
+    return "\n".join(lines)
+
+
 # --- looking at this machine ---
 
 CAPTURE_SECONDS, CAPTURE_PACKETS = 10, 60
@@ -241,6 +262,7 @@ COMMANDS = {
     "trace": Command("trace google.com", "The routers on the way there", trace, here=True),
     "lookup": Command("lookup google.com", "The addresses behind a name", lookup, here=True),
     "reach": Command("reach google.com 443", "Is this TCP port open", reach, here=True),
+    "iperf": Command("iperf 192.168.50.10", "How fast is the network to this device. Start iperf3 -s there first", iperf, here=True),
     "connections": Command("connections 192.168.50.10", "The open connections, of all devices or of one", connections),
     "interfaces": Command("interfaces", "The network ports and their addresses", lambda: _tool("ip", "-br", "-4", "addr")),
     "routes": Command("routes", "Where traffic goes", lambda: _tool("ip", "-4", "route")),

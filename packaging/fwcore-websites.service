@@ -1,0 +1,45 @@
+[Unit]
+Description=Firewall: websites on your own servers
+After=network.target caddy.service
+ConditionPathExists=/etc/fwcore/websites.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl websites
+User=fwcore-websites
+# The certificates and their keys.
+StateDirectory=fwcore-websites
+RuntimeDirectory=fwcore-websites
+RuntimeDirectoryMode=0755
+StateDirectoryMode=0700
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=8
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=384M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

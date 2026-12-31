@@ -1,14 +1,17 @@
 """1:1 NAT, port forwards from inside, address lists, protection of the internet port, line speed, time and mDNS, with real packets."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
+from fwcore import websites
 from fwcore.compiler import Six, compile_config
 from fwcore.model import parse
 from tests.netns.lab import DMZ, FW_WAN, HAS_IPV6, LAN, SECOND_PC, WAN, NetLab, inside, needs_root, run
@@ -273,3 +276,77 @@ class EdgeTest(NetLab):
         self.use(**{**settings, "guest_portal": {**portal, "exempt": [LAN]}})
         self.assertOpen("lan", WAN, 443)
         self.assertBlocked("lan", WAN, 443, source=SECOND_PC, reason="ConnectionRefusedError")
+
+    @unittest.skipUnless(shutil.which("caddy"), "this machine has no Caddy")
+    def test_websites_get_real_certificates(self):
+        """A certificate authority on the internet side checks that the name leads here, and gives the certificate."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        hosts = folder / "hosts"
+        hosts.write_text(f"127.0.0.1 localhost\n{FW_WAN} cloud.darshana.net nas.darshana.net\n{WAN} ca.darshana.net\n")
+        for name in ("ca", "run", "state"):
+            (folder / name).mkdir()
+        (folder / "Caddyfile").write_text("{\n admin off\n skip_install_trust\n auto_https disable_redirects\n http_port 4480\n}\nhttps://ca.darshana.net:4443 {\n tls internal\n acme_server\n}\n")
+        with_names = lambda ns, *command: inside(ns, "unshare", "--mount", "sh", "-c", f'mount --bind {hosts} /etc/hosts && exec "$@"', "sh", *command)  # noqa: E731
+        environment = {**{name: value for name, value in os.environ.items() if "proxy" not in name.lower()}, "HOME": str(folder / "ca"), "XDG_DATA_HOME": str(folder / "ca"), "PYTHONPATH": SRC}
+
+        def start(*command):
+            log = open(folder / f"log{len(list(folder.glob('log*')))}", "w")  # noqa: SIM115
+            self.addCleanup(log.close)
+            process = subprocess.Popen(command, env=environment, stdout=log, stderr=log)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.terminate)
+
+        def until(what, check, seconds=30):
+            end = time.monotonic() + seconds
+            while not (found := check()):
+                self.assertLess(time.monotonic(), end, what + "\n" + "\n".join(path.read_text()[-3000:] for path in folder.glob("log*")))
+                time.sleep(0.5)
+            return found
+        start(*with_names("wan", "caddy", "run", "--config", str(folder / "Caddyfile"), "--adapter", "caddyfile"))
+        root = folder / "ca/caddy/pki/authorities/local/root.crt"
+        until("the certificate authority", root.exists)
+        sites = [{"name": "cloud", "host": "cloud.darshana.net", "to_address": DMZ, "to_port": 8000}]
+        in_background(self, "dmz", """
+            import http.server
+            class Answer(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    text = f"{self.headers['Host']} {self.headers['X-Forwarded-For']} {self.headers['X-Forwarded-Proto']}".encode()
+                    self.send_response(200); self.send_header("Content-Length", str(len(text))); self.end_headers(); self.wfile.write(text)
+                def log_message(self, *_): pass
+            server = http.server.ThreadingHTTPServer(("", 8000), Answer); print("ready", flush=True); server.serve_forever()
+        """)
+        self.use(websites=sites, port_forwards=[], rules=[rule()])
+        settings = folder / "websites.json"
+        settings.write_text(websites.render(parse(lab(interface_addresses=PORTS, websites=sites, port_forwards=[], rules=[rule()])))[websites.WEBSITES_FILE])
+        extra = f"acme_ca https://ca.darshana.net:4443/acme/local/directory\n acme_ca_root {root}"
+        start(*with_names("fw", sys.executable, "-c", "import sys; from pathlib import Path; from fwcore import websites as w; f = Path(sys.argv[1]); w.RUN, w.STATE = f / 'run', f / 'state'; w.serve(str(f / 'websites.json'), sys.argv[2])", str(folder), extra))
+        state = lambda: json.loads((folder / "run/status.json").read_text()) if (folder / "run/status.json").exists() else {}  # noqa: E731
+        until("the certificate", lambda: state().get("cloud.darshana.net", {}).get("until"), 45)
+        visit = "import socket, ssl, sys\nc = ssl.create_default_context(cafile=sys.argv[1])\ns = c.wrap_socket(socket.create_connection((sys.argv[2], 443), 5), server_hostname=sys.argv[3])\ns.sendall(b'GET / HTTP/1.1\\r\\nHost: ' + sys.argv[3].encode() + b'\\r\\nConnection: close\\r\\n\\r\\n'); print(s.recv(4000))"
+        for ns, address in (("wan", WAN), ("lan", LAN)):
+            with self.subTest(ns):
+                self.assertIn(f"cloud.darshana.net {address} https", run(*inside(ns, sys.executable, "-c", visit, str(root), FW_WAN, "cloud.darshana.net")).stdout)
+        self.assertNotEqual(subprocess.run(inside("wan", sys.executable, "-c", visit, str(root), FW_WAN, "nas.darshana.net"), capture_output=True).returncode, 0)  # a name that we do not have
+        self.assertBlocked("wan", FW_WAN, 5383)  # only through the usual port
+        self.assertOpen("lan", WAN, 443, seen=FW_WAN)  # what goes to others is not caught
+
+    def test_records_of_connections(self):
+        self.use(rules=[rule()])
+        run(*inside("fw", "sysctl", "-w", "net.netfilter.nf_conntrack_acct=1", "net.netfilter.nf_conntrack_timestamp=1"))
+        listener = in_background(self, "dmz", """
+            import socket, sys
+            sys.path.insert(0, sys.argv[1])
+            from tests.test_websites import parse_packet
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("", 2055)); s.settimeout(30); print("ready", flush=True)
+            lan, wan = (int.from_bytes(socket.inet_aton(a), "big") for a in ("10.1.0.10", "198.51.100.10"))
+            wanted, found = {(lan, wan), (wan, lan)}, {}
+            while not wanted <= found.keys():
+                for r in parse_packet(s.recv(4096)): found[r[8], r[12]] = r[1], r[7], r[11]
+            print(found[lan, wan][2], found[wan, lan][1], min(found[pair][0] for pair in wanted) > 100, flush=True)
+        """, str(Path(__file__).parents[2]))
+        sender = subprocess.Popen(inside("fw", sys.executable, "-c", "import threading; from fwcore import flows; flows.follow({'server': '%s', 'port': 2055, 'kind': 'netflow', 'networks': ['10.1.0.0/24']}, threading.Event(), 2, 1)" % DMZ), env={**os.environ, "PYTHONPATH": SRC})
+        self.addCleanup(sender.wait)
+        self.addCleanup(sender.kill)
+        time.sleep(1)
+        self.assertOpen("lan", WAN, 80, seen=FW_WAN)  # the internet sees another address than the record
+        self.assertEqual(listener.stdout.readline(), "80 80 True\n")

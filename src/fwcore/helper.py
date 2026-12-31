@@ -40,6 +40,8 @@ _ARGUMENTS = {
     "reports": ("test", "who"),
     "routing": (),
     "threats": (),
+    "websites": (),
+    "check_password": ("user", "password"),
     "pair": (),
     "pair_give": (),
     "pair_take": ("text", "files", "opened_at"),

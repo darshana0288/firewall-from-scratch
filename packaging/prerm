@@ -2,7 +2,7 @@
 # Before the package goes: no rules, no VPN, and routing as it was before the firewall.
 set -e
 [ "$1" = remove ] || exit 0
-systemctl disable -q --now fwcore-web.service fwcore-monitor.service fwcore-helper.service fwcore-boot.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-ipsec.service fwcore-routing.service fwcore-intrusion.service fwcore-pair.service fwcore-dns.service || true
+systemctl disable -q --now fwcore-web.service fwcore-monitor.service fwcore-helper.service fwcore-boot.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-ipsec.service fwcore-routing.service fwcore-intrusion.service fwcore-pair.service fwcore-websites.service fwcore-flows.service fwcore-dns.service || true
 fwctl recover --disable || nft delete table inet fwcore || true
 if [ -f /var/lib/fwcore/forwarding-before ]; then
     cat /var/lib/fwcore/forwarding-before > /proc/sys/net/ipv4/ip_forward

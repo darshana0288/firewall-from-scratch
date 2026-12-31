@@ -86,6 +86,9 @@ class FakeKernel:
     def end_guest(self, network, mac, now):
         self.guests_ended = {(network, mac): now}
 
+    def website_status(self):
+        return {}
+
     def routing_status(self):
         return {"neighbors": [], "routes": [], "problem": None}
 

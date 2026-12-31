@@ -261,7 +261,7 @@ class _Handler(BaseHTTPRequestHandler):
     def setup_start(self, data):
         setup = self.server.auth.setup(data.get("code"))
         link = f"otpauth://totp/Firewall:{setup['user'] or 'admin'}?secret={setup['secret']}&issuer=Firewall"
-        self._json(200, {"user": setup["user"], "role": setup["role"], "secret": setup["secret"], "qr": segno.make(link, micro=False).svg_data_uri(scale=4, border=3, light="#fff")})
+        self._json(200, {"user": setup["user"], "role": setup["role"], "outside": setup.get("outside", False), "secret": setup["secret"], "qr": segno.make(link, micro=False).svg_data_uri(scale=4, border=3, light="#fff")})
 
     def _signed_in(self, user: str) -> None:
         token, session = self.server.sessions.start(user)
@@ -298,7 +298,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def user_invite(self, data):
         user = data.get("user")
-        code = self.server.auth.invite(self.session["user"], user, data.get("role"), data.get("until"))
+        code = self.server.auth.invite(self.session["user"], user, data.get("role"), data.get("until"), data.get("outside"))
         self._record("login link made", detail=f"for {user}, {next(u['role'] for u in self.server.auth.users() if u['user'] == user)}")
         self._json(200, {"code": code})
 
@@ -389,6 +389,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def secret(self, data):
         self._json(200, self._ask("save_secret", value=data.get("value"), who=self._who()))
+
+    def websites(self, _):
+        self._json(200, self._ask("websites"))
 
     def routing(self, _):
         self._json(200, self._ask("routing"))
@@ -599,6 +602,7 @@ _ROUTES = {
     ("GET", "/api/reports"): (_Handler.reports, "Auditor"),
     ("POST", "/api/reports/test"): (_Handler.test_reports, "Operator"),
     ("POST", "/api/secret"): (_Handler.secret, "Operator"),
+    ("GET", "/api/websites"): (_Handler.websites, "Auditor"),
     ("GET", "/api/routing"): (_Handler.routing, "Auditor"),
     ("GET", "/api/pair"): (_Handler.pair, "Auditor"),
     ("GET", "/api/threats"): (_Handler.threats, "Auditor"),
@@ -682,7 +686,8 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(folder / "cert.pem", folder / "key.pem")
     server = _Server((host, port), _Handler)
-    server.tls, server.helper, server.auth, server.sessions = tls, helper, Auth(folder), Sessions()
+    server.tls, server.helper, server.sessions = tls, helper, Sessions()
+    server.auth = Auth(folder, elsewhere=lambda user, password: ask("check_password", helper, user=user, password=password)["good"])
     server.folder, server.reader, server.testing = folder, Reader(), threading.Lock()
     server.places, server.terminals = countries.Lookup(), threading.BoundedSemaphore(4)
     server.open_connections = set()

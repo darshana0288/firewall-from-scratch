@@ -188,6 +188,7 @@ const noticeParts = () => [
   part("Send the log to another machine", "To a syslog server, for example on a NAS. Then the log survives if the firewall breaks.", null,
     draft.syslog ? simpleTable(["Server", "Status", ""], [[`${draft.syslog.server}, port ${draft.syslog.port} ${draft.syslog.protocol.toUpperCase()}`, [reportOf("remote log"), unapplied("syslog")], [button("Change", editSyslog, "plain", { ariaLabel: "Change the log server" }), button("Stop", () => { draft.syslog = null; save(); }, "plain danger", { ariaLabel: "Stop sending the log" })]]])
       : h("div", {}, button("Choose a server", editSyslog))),
+  flowPart(),
 ];
 
 function editSyslog() {
@@ -399,4 +400,62 @@ function editNeighbor(name = null) {
     const now = ((draft.routing || {}).bgp || { neighbors: [] }).neighbors, neighbors = name ? now.map((n) => n.name === name ? next : n) : [...now, next];
     await keepRouting({ bgp: { as: numberOr(text("ours")), neighbors } }, close);
   }, close));
+}
+
+/* ---------- websites on servers inside ---------- */
+
+let certificates = {};
+
+function siteState(site) {
+  if (!same(draft.websites, active().websites)) return h("span", { className: "soft" }, "Not applied yet");
+  const found = certificates[site.host.toLowerCase()];
+  if (!found) return h("span", { className: "soft" }, "Starting…");
+  if (found.problem) return h("span", { className: "deny" }, found.problem);
+  return found.until ? ["Certificate works", h("br", {}), h("small", {}, `Until ${new Date(found.until * 1000).toLocaleDateString()}. It is renewed by itself`)] : h("span", { className: "soft" }, "Getting a certificate…");
+}
+
+const websitesPart = () => part("Websites", "Several websites on your own servers behind one internet address, each found by its name. The firewall gets a free certificate for each name from Let's Encrypt and renews it. For this, the ports 80 and 443 must arrive here from the internet.",
+  button("Add website", () => edit("websites")),
+  table("websites", [["Name", (s) => s.name], ["On the internet", (s) => h("a", { href: `https://${s.host}`, target: "_blank", rel: "noreferrer" }, s.host)], ["Goes to", (s) => `${s.to_address}:${s.to_port || 80}${s.https ? ", https" : ""}`], ["Certificate", siteState]], "No websites. With this, you need no port forward for a web server."),
+  draft.websites.length > 0 && h("p", { className: "soft" }, "Everybody on the internet can open these websites, so each needs a good login of its own. By adding one, you accept the terms of Let's Encrypt."));
+
+/* ---------- records of connections ---------- */
+
+const flowPart = () => part("Send records of connections to another machine", "Who talked to whom, when, and how much, for programs such as ntopng or Grafana (NetFlow or IPFIX). Not what was said.", null,
+  draft.flow_export ? simpleTable(["Server", "Kind", "Networks", ""], [[`${draft.flow_export.server}, port ${draft.flow_export.port || 2055}`, draft.flow_export.kind === "ipfix" ? "IPFIX" : "NetFlow 9", [draft.flow_export.networks.map(networkName).join(", "), " ", unapplied("flow_export")],
+    [button("Change", editFlows, "plain", { ariaLabel: "Change where the records go" }), button("Stop", () => { draft.flow_export = null; save(); }, "plain danger", { ariaLabel: "Stop sending the records" })]]])
+    : h("div", {}, button("Choose a machine", editFlows)));
+
+function editFlows() {
+  const names = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] !== "WAN" && (planned(draft, name) || {}).mode === "static").sort(), old = draft.flow_export || { server: "", port: 2055, kind: "netflow", networks: names };
+  dialog("Send records of connections", (close) => form([
+    field("Address of the machine", input("server", { value: old.server }), "For example 192.168.50.20"), field("Port", input("port", { value: old.port || 2055 }), "Mostly 2055"),
+    field("Kind", h("select", { name: "kind" }, [["netflow", "NetFlow 9"], ["ipfix", "IPFIX"]].map(([value, text]) => h("option", { value, selected: value === old.kind }, text)))),
+    boxes("networks", names, old.networks, "Networks", "Connections from and to these are reported"),
+    h("p", { className: "hint" }, "The records are not encrypted on their way, so keep them inside your own network."),
+  ], "Save to draft", (data) => tryDraft("flow_export", { server: data.get("server").trim(), port: numberOr(data.get("port").trim()), kind: data.get("kind"), networks: data.getAll("networks") }, close), close));
+}
+
+async function tryDraft(key, value, close) {
+  const before = clone(draft);
+  draft[key] = value;
+  try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+  close();
+  save();
+}
+
+/* ---------- passwords on another server ---------- */
+
+const signInPart = () => part("Passwords on another server", "People can sign in here with the password that they have on your Windows Server or another one with RADIUS. The role and the phone code stay on this firewall. Keep one admin whose password is here, for the day when that server is off.", null,
+  draft.sign_in_server ? simpleTable(["Server", "Used by", ""], [[[`${draft.sign_in_server.server}, port ${draft.sign_in_server.port || 1812} `, unapplied("sign_in_server")], users.filter((u) => u.outside).map((u) => u.user).join(", ") || "Nobody yet. Tick it when you add a user",
+    [button("Change", editSignIn, "plain", { ariaLabel: "Change the server for logins" }), button("Remove", () => { draft.sign_in_server = null; save(); }, "plain danger", { ariaLabel: "Remove the server for logins" })]]])
+    : h("div", {}, button("Choose a server", editSignIn, "", { ariaLabel: "Choose a server for logins" })));
+
+function editSignIn() {
+  const old = draft.sign_in_server || { server: "", port: 1812, secret: null };
+  dialog("Passwords on another server", (close) => form([
+    field("Address of the server", input("server", { value: old.server }), "For example 192.168.50.10. Best in your own network"), field("Port", input("port", { value: old.port || 1812 }), "Mostly 1812"),
+    field("Secret", input("secret", { type: "password", autocomplete: "new-password", placeholder: old.secret ? "Saved. Type here only to change it" : "" }), "The one that you set there for this firewall. Make it long: 20 characters or more"),
+    h("p", { className: "hint" }, "On the server, add this firewall as a RADIUS client, allow the method PAP, and turn on Message-Authenticator."),
+  ], "Save to draft", async (data) => tryDraft("sign_in_server", { server: data.get("server").trim(), port: numberOr(data.get("port").trim()), secret: await secretFrom(data, old.secret, 8, 128, "Secret") }, close), close));
 }

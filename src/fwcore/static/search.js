@@ -11,13 +11,13 @@ const FINDABLE = {
   Devices: ["clients computers phones online offline name picture", {}],
   Blocked: ["denied refused websites reason", { "Most blocked sites": "", "What was blocked": "reason why", "Records": "turn on keep days", "Page for blocked sites": "message contact admin https certificate" }],
   "Intrusion prevention": ["ips ids suricata snort attack malware threat security virus", { "Protection": "turn on emerging threats rules", "What was found": "attacks malware alerts", "Ignored": "false positive suppress" }],
-  Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Notifications": "email mail smtp telegram pushover slack discord webhook tell message", "Send the log to another machine": "syslog remote server siem", "Decoy addresses": "honeypot trap intruder" }],
+  Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Notifications": "email mail smtp telegram pushover slack discord webhook tell message", "Send the log to another machine": "syslog remote server siem", "Send records of connections to another machine": "netflow ipfix ntopng grafana flows sflow", "Decoy addresses": "honeypot trap intruder" }],
   Network: ["ports ethernet", {
     "Internet (WAN)": "main primary backup failover outage provider isp load balancing multi wan", "Traffic for a chosen internet port": "second wan policy routing load", "Speed of the internet line": "qos bufferbloat shaping traffic cake latency lag", "What goes first": "priority qos voip calls gaming traffic", "Protection of the internet ports": "bogon spoofing private anti", "IPv6": "internet protocol 6 prefix delegation dhcpv6 slaac ra", "Who can reach what": "zones matrix access",
     "Interfaces": "ports ethernet zone wan lan dmz mgmt ip address dhcp static gateway", "VLANs": "virtual lan tag trunk network number", "Switches and WiFi": "radius access point ap ssid managed vlan",
     "Dynamic routing": "ospf bgp frr neighbor autonomous system learned routes", "Static routes": "gateway router next hop", "Two firewalls": "high availability ha carp vrrp failover redundancy cluster pair standby second machine", "Access to the firewall itself": "management ssh cockpit open ports https login page" }],
   Rules: ["firewall policy policies allow block deny accept order priority schedule zones", {}],
-  NAT: ["address translation", { "Port forwards": "open port inbound server game destination dnat reflection hairpin loopback inside", "1:1 NAT": "one to one public address binat", "Outbound translation": "masquerade snat source internet address" }],
+  NAT: ["address translation", { "Websites": "reverse proxy haproxy caddy acme lets encrypt certificate https host name virtual server publish nginx", "Port forwards": "open port inbound server game destination dnat reflection hairpin loopback inside", "1:1 NAT": "one to one public address binat", "Outbound translation": "masquerade snat source internet address" }],
   Objects: ["names", { "Groups": "device groups kids cameras", "Addresses": "hosts networks ip names", "Address lists": "url table alias blocklist attackers download spamhaus tor", "Services": "ports protocols tcp udp" }],
   "DHCP and DNS": ["ip addresses names", {
     "Networks": "dhcp range pool lease server gateway", "Devices with an address from the firewall": "dhcp leases clients", "Devices that always get the same address": "reservation fixed static ip mac",
@@ -37,7 +37,7 @@ const FINDABLE = {
   Terminal: ["command console shell ping colors", {}],
   Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
   History: ["audit changes undo", { "Versions": "undo go back restore changes", "Who did what": "audit logins events" }],
-  Users: ["accounts admins password role", { "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
+  Users: ["accounts admins password role", { "Passwords on another server": "radius ldap active directory windows nps freeradius single sign-on domain", "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };
 const MADE = {  // the page of everything that has a name of its own
   rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",

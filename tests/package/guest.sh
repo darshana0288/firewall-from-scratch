@@ -36,10 +36,10 @@ found = ask("dns_filter"); print(found); assert found["size"] > 100000 or found[
 asks() { PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c "from fwcore.helper import ask; $1"; }
 others() { # the services that use programs of other packages run inside their limits, and their stock services stay off
     local unit
-    for unit in portal ipsec routing pppoe intrusion; do
+    for unit in portal ipsec routing pppoe intrusion websites flows; do
         systemctl is-active "fwcore-$unit" && [ "$(systemctl show -P NRestarts "fwcore-$unit")" = 0 ] || { journalctl -u "fwcore-$unit" --no-pager | tail -20; return 1; }
     done
-    for unit in strongswan frr suricata keepalived conntrackd; do ! systemctl is-active $unit || return 1; done
+    for unit in strongswan frr suricata keepalived conntrackd caddy; do ! systemctl is-active $unit || return 1; done
 }
 shares() { # this firewall works, because the other one is silent
     for _ in $(seq 40); do
@@ -257,13 +257,20 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
  "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "pppoe", "user": "me", "secret": "$key"}}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
  "guest_portal": {"networks": ["dev0"], "title": "Hello guests"}, "ipsec_sites": [{"name": "branch", "networks": ["10.30.0.0/16"], "endpoint": "203.0.113.9", "ours": ["dev0"], "secret": "$key"}],
  "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
+ "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
 EOF
-    check "applies PPPoE, IPsec, dynamic routing, a page for guests and intrusion protection" keep others.json
+    check "applies PPPoE, IPsec, dynamic routing, websites, records of connections, a page for guests and intrusion protection" keep others.json
     sleep 20
     check "their services run" others
     check "guests see the page" signs_in
     check "the routers are asked" asks 'found = ask("routing"); print(found); assert not found["problem"] and [n["name"] for n in found["neighbors"]] == ["core"]'
+    check "the websites are ready" asks 'found = ask("websites"); print(found); assert list(found) == ["cloud.duckdns.org"]'
+    check "a visitor by http is sent to https" is "$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: cloud.duckdns.org' http://127.0.0.1:5382/)" https://cloud.duckdns.org/
+    check "the server for logins is asked" asks 'from fwcore.engine import ApplyError
+try: ask("check_password", user="bob", password="x")
+except ApplyError as error: print(error); assert "does not answer" in str(error) or "cannot be reached" in str(error)
+else: raise SystemExit(1)'
     check "the other firewall is asked" asks 'found = ask("vpn"); print(found["ipsec"]); assert "branch" in str(found["ipsec"])'
     check "Suricata works with the public rules" inspects; cat check.log | cut -c1-600 | tail -20
     cat > pair.json <<EOF
@@ -279,7 +286,7 @@ EOF
     check "the services for the pair were not restarted by themselves" is "$(systemctl show -P NRestarts fwcore-pair)" 0
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
-    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json
+    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
     check "the web app can read the measurements" measuring

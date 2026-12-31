@@ -1,4 +1,4 @@
-"""The users: a role, a password (Argon2id) and a code from a phone (TOTP)."""
+"""The users: a role, a password (Argon2id) and a code from a phone (TOTP). For some, another server knows the password."""
 import base64
 import datetime
 import hashlib
@@ -51,8 +51,9 @@ def totp(secret: str, step: int) -> str:
 class Auth:
     """All in one file: {"users": {name: ...}, "invitations": [...]}. An invitation is a setup link that nobody used yet."""
 
-    def __init__(self, directory: str | Path, clock=time.time):
-        self._folder, self._clock = Path(directory), clock
+    def __init__(self, directory: str | Path, clock=time.time, elsewhere=None):
+        """elsewhere(user, password) asks the server for logins; it raises an error if that cannot say."""
+        self._folder, self._clock, self._elsewhere = Path(directory), clock, elsewhere
         # One at a time: each password check needs 64 MB of memory.
         self._mutex = threading.Lock()
         self._decoy = _HASHER.hash(secrets.token_urlsafe(16))
@@ -95,11 +96,11 @@ class Auth:
 
     def users(self) -> list[dict]:
         data, now = self._load(), self._clock()
-        found = {name: {"user": name, "role": u["role"], "active": True, "locked_until": u["locked_until"] if u["locked_until"] > now else 0, "invited_until": 0, "until": u.get("until"), "over": self._over(u)}
+        found = {name: {"user": name, "role": u["role"], "active": True, "locked_until": u["locked_until"] if u["locked_until"] > now else 0, "invited_until": 0, "until": u.get("until"), "over": self._over(u), "outside": bool(u.get("outside"))}
                  for name, u in data["users"].items()}
         for i in data["invitations"]:
             if i["user"]:
-                found.setdefault(i["user"], {"user": i["user"], "role": i["role"], "active": False, "locked_until": 0, "until": i.get("until"), "over": False})["invited_until"] = i["expires"]
+                found.setdefault(i["user"], {"user": i["user"], "role": i["role"], "active": False, "locked_until": 0, "until": i.get("until"), "over": False, "outside": bool(i.get("outside"))})["invited_until"] = i["expires"]
         return sorted(found.values(), key=lambda u: u["user"].lower())
 
     def _load_as(self, admin: str) -> dict:
@@ -109,16 +110,16 @@ class Auth:
             raise AuthError("Only an admin can manage users")
         return data
 
-    def invite(self, admin: str, user, role, until=None) -> str:
-        """A setup link for a new user, or a new password and phone for one who exists."""
+    def invite(self, admin: str, user, role, until=None, outside=False) -> str:
+        """A setup link for a new user, or a new password and phone for one who exists. outside: the server for logins knows the password."""
         with self._mutex:
             data = self._load_as(admin)
             _check_name(user)
             if user in data["users"]:
-                role, until = data["users"][user]["role"], data["users"][user].get("until")
+                role, until, outside = data["users"][user]["role"], data["users"][user].get("until"), data["users"][user].get("outside", False)
             elif any(user.lower() == name.lower() for name in data["users"]):
                 raise AuthError("Another user has the same name with other capitals")
-            return self._invite(data, user, _check_role(role), self._check_end(data, admin, role, until))
+            return self._invite(data, user, _check_role(role), self._check_end(data, admin, role, until), outside is True)
 
     def _check_end(self, data: dict, admin: str, role, until) -> str | None:
         """The last day of a login. An admin who stays forever always remains."""
@@ -130,7 +131,7 @@ class Auth:
             raise AuthError("Your own login ends too, so it cannot set an end for another admin")
         return until
 
-    def _invite(self, data: dict, user: str | None, role: str, until: str | None = None) -> str:
+    def _invite(self, data: dict, user: str | None, role: str, until: str | None = None, outside: bool = False) -> str:
         code = secrets.token_urlsafe(18)
         data["invitations"] = [i for i in data["invitations"] if (i["user"] or "").lower() != (user or "").lower()] + [{
             "code": hashlib.sha256(code.encode()).hexdigest(),
@@ -139,6 +140,7 @@ class Auth:
             "user": user,
             "role": role,
             **({"until": until} if until else {}),
+            **({"outside": True} if outside else {}),
         }]
         self._save(data)
         return code
@@ -186,13 +188,16 @@ class Auth:
             setup = self.setup(code)
             user = setup["user"] or user
             _check_name(user)
-            if not isinstance(password, str) or not 12 <= len(password) <= 128:
+            outside = setup.get("outside", False)
+            if not outside and (not isinstance(password, str) or not 12 <= len(password) <= 128):
                 raise AuthError("Use a password of 12 to 128 characters")
             step = self._step(setup["secret"], otp, 0)
             if step is None:
                 raise AuthError("That phone code is not right. Check the clock on your phone and on the firewall, then use a new code")
+            if outside and not self._ask_elsewhere(user, password):
+                raise AuthError("That is not your password. Use the one that you have for your other work here")
             data = self._load()
-            data["users"][user] = {"role": setup["role"], "password": _HASHER.hash(password), "secret": setup["secret"],
+            data["users"][user] = {"role": setup["role"], **({"outside": True, "password": self._decoy} if outside else {"password": _HASHER.hash(password)}), "secret": setup["secret"],
                                    "last_step": step, "failures": 0, "locked_until": 0, "until": setup.get("until")}
             data["invitations"] = [i for i in data["invitations"] if i["code"] != setup["code"]]
             self._save(data)
@@ -246,6 +251,9 @@ class Auth:
         except (VerificationError, InvalidHash):
             good = False
         step = self._step(entry["secret"], otp, entry["last_step"])
+        if entry.get("outside"):
+            # Only with the right phone code, so nobody can lock an account on that server from here, or keep us waiting for it.
+            good = step is not None and self._ask_elsewhere(user, password)
         if account and good and step is not None and self._over(account):
             raise AuthError("Your access has ended. Ask an admin")
         if account and good and step is not None:
@@ -260,6 +268,16 @@ class Auth:
         if locked:
             raise Locked("Too many failed logins. Try again in 15 minutes")
         raise AuthError("Wrong user name, password or code. Each phone code works only once")
+
+    def _ask_elsewhere(self, user: str, password) -> bool:
+        if not isinstance(password, str) or not password or len(password) > 128:
+            return False
+        try:
+            if self._elsewhere:
+                return self._elsewhere(user, password) is True
+        except RuntimeError as error:
+            raise AuthError(f"Your password could not be checked: {error}") from None
+        raise AuthError("Your password could not be checked: no server for logins is set up")
 
     def _stranger(self, name: str) -> dict:
         if name not in self._strangers and len(self._strangers) >= MAX_STRANGERS:

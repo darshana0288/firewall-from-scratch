@@ -285,7 +285,7 @@ class WebTest(unittest.TestCase):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 22)
+        self.assertEqual(len(reads), 23)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
         self.assertEqual((len(changes), len(managing)), (16, 7))

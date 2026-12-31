@@ -27,6 +27,41 @@ class AuthTest(unittest.TestCase):
         self.now += 60
         return code
 
+    def test_a_password_that_another_server_knows(self):
+        asked, answers = [], {"bob": "his password at work"}
+
+        def elsewhere(user, password):
+            asked.append(user)
+            if answers is None:
+                raise RuntimeError("the server for logins does not answer")
+            return answers.get(user) == password
+        self.auth = Auth(self.folder, lambda: self.now, elsewhere)
+        self.create()
+        code = self.auth.invite("ana", "bob", "Operator", None, True)
+        self.secret = self.auth.setup(code)["secret"]
+        with self.assertRaisesRegex(AuthError, "not your password"):
+            self.auth.finish_setup(code, "bob", "wrong", self.otp())
+        self.auth.finish_setup(code, "bob", "his password at work", self.otp())
+        self.assertNotIn("his password", (self.folder / "users.json").read_text())
+        self.now += 60
+        asked.clear()
+        with self.assertRaisesRegex(AuthError, "Wrong user name"):
+            self.auth.login("bob", "his password at work", "000000")
+        self.assertEqual(asked, [])  # without the phone code nobody can lock the account there
+        with self.assertRaisesRegex(AuthError, "Wrong user name"):
+            self.auth.login("bob", "wrong", self.otp())
+        self.assertEqual(self.auth.login("bob", "his password at work", self.otp()), "bob")
+        self.assertEqual((self.auth.role("bob"), [u["outside"] for u in self.auth.users()]), ("Operator", [False, True]))
+        self.now += 60
+        answers = None
+        with self.assertRaisesRegex(AuthError, "does not answer"):
+            self.auth.login("bob", "his password at work", self.otp())
+        self.secret = json.loads((self.folder / "users.json").read_text())["users"]["bob"]["secret"]
+        code = self.auth.invite("ana", "bob", "Operator")  # a new phone; the password stays there
+        self.assertTrue(self.auth.setup(code)["outside"])
+        with self.assertRaisesRegex(AuthError, "no server"):
+            Auth(self.folder, lambda: self.now).login("bob", "his password at work", self.otp())
+
     def test_totp_matches_the_standard(self):
         secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # RFC 6238, appendix B
         for seconds, code in ((59, "287082"), (1111111109, "081804"), (20000000000, "353130")):

@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -404,6 +404,21 @@ def _reflection(config: Config) -> tuple[list[str], list[str], list[str]]:
     return dnat, forward, snat
 
 
+def _websites(config: Config) -> tuple[list[str], list[str]]:
+    """(input, dnat) for websites on servers inside. From inside, their names lead to our internet address, so that way counts too."""
+    wan, inside = config.zone_interfaces("WAN"), [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)]
+    if not config.websites or not wan:
+        return [], []
+    own = sorted(str(item.address.ip) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN")
+    others = f" ip daddr != {{ {', '.join(own)} }}" if own else ""
+    dnat = []
+    for port, to in ((80, SITES_PORT), (443, SITES_TLS_PORT)):
+        dnat.append(f'iifname {_names(wan)} fib daddr type local meta nfproto ipv4 tcp dport {port} redirect to :{to} comment "websites"')
+        if inside:
+            dnat.append(f'iifname {_names(inside)} fib daddr type local fib daddr . iif type != local{others} meta nfproto ipv4 tcp dport {port} redirect to :{to} comment "websites, from inside"')
+    return [f'iifname {_names([*wan, *inside])} ct status dnat tcp dport {{ {SITES_PORT}, {SITES_TLS_PORT} }} counter accept comment "websites"'], dnat
+
+
 @dataclass(frozen=True)
 class Six:
     """What the rules for IPv6 need and the configuration does not hold."""
@@ -611,6 +626,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         where = f'iifname {_names(config.zone_interfaces("WAN"))}'
         inbound += [f'{where} udp dport {{ 500, 4500 }} counter accept comment "ipsec"', f'{where} ip protocol esp counter accept comment "ipsec"']
 
+    site_in, site_to = _websites(config)
+    inbound += site_in
     if config.routing:
         if config.routing.ospf_networks:
             inbound.append(f'iifname {_names(list(config.routing.ospf_networks))} ip protocol ospf counter accept comment "ospf"')
@@ -695,7 +712,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
             dnat.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} tcp dport {port} counter redirect to :{to} comment "block page"')
             dnat.append(f"iifname {_names(inside)} meta nfproto ipv4 tcp dport {port} jump blocked_{port}")
     # The page for blocked sites takes what goes to a web server; a forwarded port is no blocked site.
-    dnat = portal_visit + reflect_to + dnat
+    dnat = portal_visit + site_to + reflect_to + dnat
     snat += reflect_from
     if wan:
         for item in config.one_to_one:

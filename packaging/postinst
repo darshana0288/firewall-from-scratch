@@ -2,7 +2,7 @@
 # Installs or updates the services. It never changes the active rules.
 set -e
 [ "$1" = configure ] || exit 0
-units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-ipsec.service fwcore-routing.service fwcore-intrusion.service fwcore-pair.service fwcore-monitor.service"
+units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-ipsec.service fwcore-routing.service fwcore-intrusion.service fwcore-pair.service fwcore-websites.service fwcore-flows.service fwcore-monitor.service"
 state=/var/lib/fwcore web=/var/lib/fwcore-web
 
 systemd-sysusers fwcore.conf
@@ -30,7 +30,7 @@ if [ ! -f "$web/cert.pem" ]; then
 fi
 
 # Packages that we need start services of their own. Ours use the same programs, and start them only when they have settings.
-for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service ipvsadm.service; do
+for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service ipvsadm.service caddy.service; do
     if systemctl is-enabled -q $unit 2>/dev/null; then systemctl disable -q --now $unit || true; fi
 done
 
@@ -40,7 +40,7 @@ systemctl reenable -q $units
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl restart fwcore-helper.service fwcore-monitor.service fwcore-web.service
-    systemctl try-restart fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-portal.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service
+    systemctl try-restart fwcore-websites.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-portal.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service
 fi
 echo "The active rules did not change; see: sudo fwctl status"
 if [ ! -f "$web/users.json" ] && [ ! -f "$web/account.json" ]; then
