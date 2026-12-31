@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, pppoe, reporter, securedns, services, terminal, vlanserver
+from . import addresses, backup, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, pppoe, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -46,7 +46,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup"}
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,7 @@ class Engine:
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
         self._lists: tuple = (None, None, {})  # the address lists, when they were updated, and their addresses
+        self._locked: tuple | None = ()  # the version in the locked backup, and the file with its passphrase. () is not known yet
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
         self._placed: tuple = (None, None, 0)  # the version whose devices are in their VLAN, these devices, and when to look again
@@ -231,6 +232,28 @@ class Engine:
             if device["public_key"] in named and self._wall() - device["seen"] > VPN_PROOF:
                 self._kernel.call_site(device["public_key"], named[device["public_key"]])  # without the lock, for this can take seconds
         return 60
+
+    def follow_backup(self) -> float | None:
+        """Lock a backup of the version in use, for the service that sends it."""
+        with self._mutex, self._store.lock():
+            chosen = self._timed[1].auto_backup if self._in_use() else None
+            version = self._store.state().confirmed
+            wanted = (version, chosen.passphrase) if chosen and version else None
+            if wanted == self._locked:
+                return None if wanted is None else 5
+            if chosen and version is None:
+                return 5
+            try:
+                if wanted is None:
+                    self._kernel.save_backup(None)
+                else:
+                    settings = json.dumps({"firewall_backup": 1, "created": int(self._wall()), "config": json.loads(self._store.read(version))})
+                    self._kernel.save_backup(backup.seal(settings, self._kernel.read_secret(chosen.passphrase), version, self._wall()))
+            except real_kernel.KernelError as error:
+                log.warning("automatic backup: %s", error)
+                return 60
+            self._locked = wanted
+            return 5
 
     def follow_ports(self) -> float | None:
         """Keep uploads fast on Hyper-V. Looked at again and again, because a port that is made new forgets it."""

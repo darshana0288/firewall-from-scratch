@@ -34,7 +34,7 @@ const FINDABLE = {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],
   Terminal: ["command console shell ping colors", {}],
-  Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file" }],
+  Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
   History: ["audit changes undo", { "Versions": "undo go back restore changes", "Who did what": "audit logins events" }],
   Users: ["accounts admins password role", { "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };

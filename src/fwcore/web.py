@@ -19,6 +19,7 @@ import segno
 
 from . import __version__, countries, lists, page, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Ignored, Locked
+from .backup import BackupError, unseal
 from .compiler import compile_config
 from .diff import compare
 from .engine import DEFAULT_SECONDS, MAX_ENTRIES, ApplyError
@@ -295,14 +296,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def user_invite(self, data):
         user = data.get("user")
-        code = self.server.auth.invite(self.session["user"], user, data.get("role"))
+        code = self.server.auth.invite(self.session["user"], user, data.get("role"), data.get("until"))
         self._record("login link made", detail=f"for {user}, {next(u['role'] for u in self.server.auth.users() if u['user'] == user)}")
         self._json(200, {"code": code})
 
     def user_role(self, data):
-        user, role = data.get("user"), data.get("role")
-        self.server.auth.set_role(self.session["user"], user, role)
-        self._record("role changed", detail=f"{user} is now {role}")
+        user, role, until = data.get("user"), data.get("role"), data.get("until")
+        self.server.auth.set_role(self.session["user"], user, role, until)
+        self._record("role changed", detail=f"{user} is now {role}" + (f", until {until}" if until else ""))
         self._json(200, {})
 
     def user_delete(self, data):
@@ -513,6 +514,11 @@ class _Handler(BaseHTTPRequestHandler):
     def open_backup(self, data):
         """Check a backup file. It becomes a draft, so it goes through review and safe apply."""
         backup = data.get("backup")
+        if isinstance(backup, dict) and backup.get("kind"):  # a locked one
+            try:
+                backup = json.loads(unseal(json.dumps(backup), str(data.get("passphrase") or "")))
+            except BackupError as error:
+                raise ApplyError(str(error)) from None
         if not isinstance(backup, dict) or backup.get("firewall_backup") != 1:
             raise ApplyError("This file is not a backup of this firewall")
         parse(backup.get("config"))

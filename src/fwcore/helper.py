@@ -129,7 +129,7 @@ def serve(engine: Engine, path: str = SOCKET, group: str | None = None) -> None:
     # The countdown runs here, in the main thread, whatever clients do.
     while not stopping.is_set():
         try:
-            waits = [engine.tick(), engine.follow_schedules(), engine.follow_friction(), engine.follow_countries(), engine.follow_lists(), engine.follow_lines(), engine.follow_ipv6(), engine.follow_internet(), engine.follow_sites(), engine.follow_ports(), engine.follow_devices()]
+            waits = [engine.tick(), engine.follow_schedules(), engine.follow_friction(), engine.follow_countries(), engine.follow_lists(), engine.follow_lines(), engine.follow_ipv6(), engine.follow_internet(), engine.follow_sites(), engine.follow_backup(), engine.follow_ports(), engine.follow_devices()]
             left = min((wait for wait in waits if wait is not None), default=None)
         except Exception:
             log.exception("changing the rules failed; trying again")

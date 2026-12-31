@@ -71,6 +71,12 @@ class FakeKernel:
     def list_ranges(self, entries):
         return {entry.name: ((1 << 25, (1 << 25) + 255),) if self.list_date else () for entry in entries}
 
+    def save_backup(self, text):
+        self.backup = text
+
+    def read_secret(self, name):
+        return "correct horse"
+
     def pppoe_status(self):
         return {"state": "connected", "address": "203.0.113.50", "since": 1, "problem": None}
 

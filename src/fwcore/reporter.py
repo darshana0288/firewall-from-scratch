@@ -24,6 +24,7 @@ import urllib.request
 from base64 import b64encode
 from pathlib import Path
 
+from .backup import BACKUP_FILE
 from .model import Config
 from .store import write_file
 
@@ -39,9 +40,11 @@ log = logging.getLogger("fwcore")
 
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content}, or nothing when nobody is told anything."""
-    if not config.dynamic_dns and not config.notices and not config.syslog:
+    if not config.dynamic_dns and not config.notices and not config.syslog and not config.auto_backup:
         return {}
     chosen = {"dns": [vars(entry) for entry in config.dynamic_dns], "notices": [{**vars(entry), "events": list(entry.events)} for entry in config.notices], "syslog": vars(config.syslog) if config.syslog else None}
+    if config.auto_backup:
+        chosen["backup"] = vars(config.auto_backup)
     return {REPORT_FILE: json.dumps(chosen, indent=2) + "\n"}
 
 
@@ -194,11 +197,13 @@ def words(kind: str, detail: str) -> tuple[str, str] | None:
     return None
 
 
-def _mail(entry, secret, subject, text):
+def _mail(entry, secret, subject, text, file=None):
     message = email.message.EmailMessage()
     message["Subject"], message["From"], message["To"] = subject, entry["sender"] or entry["user"], entry["to"]
     message["Date"] = email.utils.formatdate(localtime=True)
     message.set_content(text)
+    if file:
+        message.add_attachment(file[1], maintype="application", subtype="octet-stream", filename=file[0])
     safe = ssl.create_default_context()
     try:
         if entry["port"] == 465:
@@ -287,6 +292,63 @@ class Notices:
             self._status[entry["name"]] = {"ok": True, "text": f"{len(waiting)} sent" if len(waiting) > 1 else waiting[0][1], "time": int(now)}
 
 
+# --- backups ---
+
+
+def _upload(chosen: dict, secret: str, name: str, data: bytes) -> None:
+    headers = {"Content-Type": "application/octet-stream"}
+    if chosen["user"] or secret:
+        headers["Authorization"] = "Basic " + b64encode(f"{chosen['user']}:{secret}".encode()).decode()
+    _call(f"{chosen['url'].rstrip('/')}/{name}", data, headers, "PUT")
+
+
+class Backups:
+    """Sends the locked backup after every change. It cannot open it."""
+
+    def __init__(self, chosen: dict, notices, status: dict, state: Path, folder: Path = Path("/etc/fwcore"), secrets: Path | None = None, upload=_upload, mail=_mail, host: str | None = None):
+        self._chosen, self._status, self._file, self._folder, self._secrets, self._upload, self._mail = chosen, status, state / "last-backup.json", folder, secrets, upload, mail
+        self._notice = next((entry for entry in notices if entry["name"] == chosen["notice"]), None)
+        self._host = re.sub(r"[^A-Za-z0-9-]", "-", host or socket.gethostname())
+        self._tried = float("-inf")
+        self._where = [chosen["url"], chosen["user"], chosen["notice"]]
+        try:
+            self._done = json.loads(self._file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._done = {}
+
+    def forget(self) -> None:
+        self._done, self._tried = {}, float("-inf")
+
+    def once(self, now: float) -> None:
+        try:
+            data = (self._folder / BACKUP_FILE).read_bytes()
+            head = json.loads(data)
+        except (OSError, ValueError):
+            return
+        this = {"version": head["version"], "locked": head["time"], "where": self._where}
+        if {key: self._done.get(key) for key in this} == this:
+            self._status["automatic backup"] = {"ok": True, "text": self._done["text"], "time": self._done["time"]}
+            return
+        if now - self._tried < RETRY_SECONDS:
+            return
+        self._tried = now
+        name = f"firewall-{self._host}-{time.strftime('%Y-%m-%d', time.localtime(head['time']))}-v{head['version']}.fwbackup"
+        try:
+            if self._chosen["notice"]:
+                if not self._notice:
+                    raise ValueError("its email notification is gone")
+                self._mail(self._notice, _secret(self._notice["secret"], self._secrets), f"Backup of the firewall {self._host}", "The settings of your firewall are in the file. It opens on the page Backup, with your passphrase.", (name, data))
+            else:
+                self._upload(self._chosen, _secret(self._chosen["secret"], self._secrets), name, data)
+        except ValueError as error:
+            self._status["automatic backup"] = {"ok": False, "text": str(error)[:200], "time": int(now)}
+            log.warning("automatic backup: %s", error)
+            return
+        self._done = {**this, "text": name, "time": int(now)}
+        self._status["automatic backup"] = {"ok": True, "text": name, "time": int(now)}
+        write_file(self._file, json.dumps(self._done))
+
+
 # --- the log ---
 
 
@@ -350,6 +412,7 @@ def serve(settings: str, run: Path = RUN, state: Path = STATE) -> None:
     chosen = json.loads(Path(settings).read_text(encoding="utf-8"))
     status: dict[str, dict] = {}
     names, notices = Names(chosen["dns"], status, state), Notices(chosen["notices"], status, state)
+    backups = Backups(chosen["backup"], chosen["notices"], status, state) if chosen.get("backup") else None
     if chosen["syslog"]:
         threading.Thread(target=forward_log, args=(chosen["syslog"], status), daemon=True).start()
     looked, before = 0.0, None
@@ -361,11 +424,15 @@ def serve(settings: str, run: Path = RUN, state: Path = STATE) -> None:
             wake.clear()
             notices.test(now)
             names.forget()
+            if backups:
+                backups.forget()
             looked = 0.0
         if chosen["dns"] and (now - looked >= ADDRESS_SECONDS or now < looked):
             names.once(now)
             looked = now
         notices.once(now)
+        if backups:
+            backups.once(now)
         text = json.dumps(dict(status))
         if text != before:
             write_file(run / "status.json", text, 0o640)

@@ -1,5 +1,6 @@
 """The users: a role, a password (Argon2id) and a code from a phone (TOTP)."""
 import base64
+import datetime
 import hashlib
 import hmac
 import json
@@ -84,38 +85,52 @@ class Auth:
 
     def role(self, user: str) -> str | None:
         """Read again for every request, so a change of role counts at once."""
-        return self._load()["users"].get(user, {}).get("role")
+        found = self._load()["users"].get(user, {})
+        return None if self._over(found) else found.get("role")
+
+    def _over(self, account: dict) -> bool:
+        return bool(account.get("until")) and self._clock() >= _end_of(account["until"])
 
     # --- managing users ---
 
     def users(self) -> list[dict]:
         data, now = self._load(), self._clock()
-        found = {name: {"user": name, "role": u["role"], "active": True, "locked_until": u["locked_until"] if u["locked_until"] > now else 0, "invited_until": 0}
+        found = {name: {"user": name, "role": u["role"], "active": True, "locked_until": u["locked_until"] if u["locked_until"] > now else 0, "invited_until": 0, "until": u.get("until"), "over": self._over(u)}
                  for name, u in data["users"].items()}
         for i in data["invitations"]:
             if i["user"]:
-                found.setdefault(i["user"], {"user": i["user"], "role": i["role"], "active": False, "locked_until": 0})["invited_until"] = i["expires"]
+                found.setdefault(i["user"], {"user": i["user"], "role": i["role"], "active": False, "locked_until": 0, "until": i.get("until"), "over": False})["invited_until"] = i["expires"]
         return sorted(found.values(), key=lambda u: u["user"].lower())
 
     def _load_as(self, admin: str) -> dict:
         """Only an admin changes users, and never their own role. So one admin always remains."""
         data = self._load()
-        if data["users"].get(admin, {}).get("role") != "Admin":
+        if data["users"].get(admin, {}).get("role") != "Admin" or self._over(data["users"][admin]):
             raise AuthError("Only an admin can manage users")
         return data
 
-    def invite(self, admin: str, user, role) -> str:
+    def invite(self, admin: str, user, role, until=None) -> str:
         """A setup link for a new user, or a new password and phone for one who exists."""
         with self._mutex:
             data = self._load_as(admin)
             _check_name(user)
             if user in data["users"]:
-                role = data["users"][user]["role"]
+                role, until = data["users"][user]["role"], data["users"][user].get("until")
             elif any(user.lower() == name.lower() for name in data["users"]):
                 raise AuthError("Another user has the same name with other capitals")
-            return self._invite(data, user, _check_role(role))
+            return self._invite(data, user, _check_role(role), self._check_end(data, admin, role, until))
 
-    def _invite(self, data: dict, user: str | None, role: str) -> str:
+    def _check_end(self, data: dict, admin: str, role, until) -> str | None:
+        """The last day of a login. An admin who stays forever always remains."""
+        if not until:
+            return None
+        if _end_of(until) <= self._clock():
+            raise AuthError("The last day must not be in the past")
+        if role == "Admin" and data["users"][admin].get("until"):
+            raise AuthError("Your own login ends too, so it cannot set an end for another admin")
+        return until
+
+    def _invite(self, data: dict, user: str | None, role: str, until: str | None = None) -> str:
         code = secrets.token_urlsafe(18)
         data["invitations"] = [i for i in data["invitations"] if (i["user"] or "").lower() != (user or "").lower()] + [{
             "code": hashlib.sha256(code.encode()).hexdigest(),
@@ -123,11 +138,12 @@ class Auth:
             "expires": self._clock() + SETUP_SECONDS,
             "user": user,
             "role": role,
+            **({"until": until} if until else {}),
         }]
         self._save(data)
         return code
 
-    def set_role(self, admin: str, user, role) -> None:
+    def set_role(self, admin: str, user, role, until=None) -> None:
         with self._mutex:
             data = self._load_as(admin)
             if user == admin:
@@ -136,8 +152,9 @@ class Auth:
             found += [i for i in data["invitations"] if i["user"] == user]
             if not found:
                 raise AuthError("There is no such user")
+            until = self._check_end(data, admin, _check_role(role), until)
             for item in found:
-                item["role"] = _check_role(role)
+                item["role"], item["until"] = role, until
             self._save(data)
 
     def remove(self, admin: str, user) -> None:
@@ -176,7 +193,7 @@ class Auth:
                 raise AuthError("That phone code is not right. Check the clock on your phone and on the firewall, then use a new code")
             data = self._load()
             data["users"][user] = {"role": setup["role"], "password": _HASHER.hash(password), "secret": setup["secret"],
-                                   "last_step": step, "failures": 0, "locked_until": 0}
+                                   "last_step": step, "failures": 0, "locked_until": 0, "until": setup.get("until")}
             data["invitations"] = [i for i in data["invitations"] if i["code"] != setup["code"]]
             self._save(data)
             return user
@@ -229,6 +246,8 @@ class Auth:
         except (VerificationError, InvalidHash):
             good = False
         step = self._step(entry["secret"], otp, entry["last_step"])
+        if account and good and step is not None and self._over(account):
+            raise AuthError("Your access has ended. Ask an admin")
         if account and good and step is not None:
             account.update(last_step=step, failures=0)
             self._save(data)
@@ -256,6 +275,15 @@ class Auth:
         if data["users"]:
             self._save(data)
         return bool(data["users"])
+
+
+def _end_of(day) -> float:
+    """The end of a day such as 2027-01-31, on the clock of the firewall."""
+    try:
+        start = datetime.date.fromisoformat(day)
+        return time.mktime((start + datetime.timedelta(days=1)).timetuple())
+    except (ValueError, TypeError, OverflowError):
+        raise AuthError("Enter the last day as a date") from None
 
 
 def _check_name(user) -> None:

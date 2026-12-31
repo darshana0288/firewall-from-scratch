@@ -162,6 +162,17 @@ class Syslog:
 
 
 @dataclass(frozen=True)
+class AutoBackup:
+    """Where a locked backup goes after every change: to a folder on a web server (WebDAV), or with an email."""
+
+    passphrase: str  # the file with it
+    url: str
+    user: str
+    secret: str | None
+    notice: str | None
+
+
+@dataclass(frozen=True)
 class Ipv6:
     """IPv6 from one internet port for some of our networks."""
 
@@ -535,6 +546,7 @@ class Config:
     dynamic_dns: tuple[DynamicDns, ...] = ()
     notices: tuple[Notice, ...] = ()
     syslog: Syslog | None = None
+    auto_backup: AutoBackup | None = None
     ipv6: Ipv6 | None = None
 
     @property
@@ -943,6 +955,24 @@ def _syslog(item) -> Syslog | None:
         return None
     item = _fields(item, "remote log", ("server",), {"port": 514, "protocol": "udp"})
     return Syslog(_server(item["server"], "remote log"), _port(item["port"], "remote log"), _choice(item["protocol"], "remote log: protocol", ("udp", "tcp")))
+
+
+def _auto_backup(item, notices) -> AutoBackup | None:
+    if item is None:
+        return None
+    where = "automatic backup"
+    item = _fields(item, where, ("passphrase",), {"url": "", "user": "", "secret": None, "notice": None})
+    passphrase, secret = _secret(item["passphrase"], f"{where}: passphrase"), _secret(item["secret"], where)
+    if passphrase is None:
+        raise ConfigError(f"{where}: choose a passphrase")
+    if item["notice"] is not None:
+        if not any(notice.name == item["notice"] and notice.kind == "email" for notice in notices):
+            raise ConfigError(f"{where}: {item['notice']!r} is not an email notification. Add one on the page Alerts first")
+        if item["url"]:
+            raise ConfigError(f"{where}: choose one way, a folder or an email")
+    elif not isinstance(item["url"], str) or len(item["url"]) > 500 or not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[!-~]*)?", item["url"]):
+        raise ConfigError(f"{where}: enter the full address of the folder, such as https://192.168.50.20:5006/backup")
+    return AutoBackup(passphrase, item["url"], _line(item["user"], f"{where}: user name"), secret, item["notice"])
 
 
 def _some_networks(item, where: str, services: dict[str, NetworkService]) -> tuple[str, ...]:
@@ -1622,6 +1652,7 @@ SECTIONS = {
     "dynamic_dns": [],
     "notices": [],
     "syslog": None,
+    "auto_backup": None,
 }
 
 
@@ -1812,6 +1843,7 @@ def parse(data) -> Config:
     if dnssec and top["secure_dns"] is None and not top["dns_servers"]:
         raise ConfigError("DNSSEC: choose a DNS server on the page DHCP and DNS first, best with encryption. The one of an internet provider often cannot do this, and then no site would open")
     _device_info(top["device_info"])
+    notices = _notices(top["notices"], top["dynamic_dns"])
     if signs_in:
         interfaces[PPPOE_INTERFACE] = "WAN"
     interfaces |= {service.interface: "WAN" for service in vpn_services}  # the same rules count for the internet behind it
@@ -1862,8 +1894,9 @@ def parse(data) -> Config:
         dnssec=dnssec,
         time_networks=_some_networks(top["time_server"], "time server", network_services),
         dynamic_dns=_dynamic_dns(top["dynamic_dns"]),
-        notices=_notices(top["notices"], top["dynamic_dns"]),
+        notices=notices,
         syslog=_syslog(top["syslog"]),
+        auto_backup=_auto_backup(top["auto_backup"], notices),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),
     )
 

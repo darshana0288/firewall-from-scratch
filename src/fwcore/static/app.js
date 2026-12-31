@@ -10,7 +10,7 @@ const EMPTY = {
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
   vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
-  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null,
+  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null,
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -215,6 +215,7 @@ function moveVlan(from, to = null) {
 }
 
 function rename(kind, from, to) {
+  if (kind === "notices" && draft.auto_backup && draft.auto_backup.notice === from) draft.auto_backup.notice = to;
   if (!["addresses", "address_groups", "address_lists", "services", "vpn_users", "vpn_groups"].includes(kind)) return;
   const swap = (list) => (list || []).map((name) => name === from ? to : name);
   if (kind === "vpn_users") keysOf(from).forEach((key) => { key.user = to; });
@@ -896,17 +897,25 @@ async function download() {
   } catch (error) { problem.textContent = error.message; }
 }
 
-async function openBackup(input) {
+async function openBackup(chosen) {
   const problem = document.getElementById("restore-error");
   problem.textContent = "";
   try {
     let backup;
-    try { backup = JSON.parse(await input.files[0].text()); } catch { throw new Error("This file is not a backup of this firewall"); }
-    const { config } = await call("/api/backup/open", { backup });
-    draft = { ...clone(EMPTY), ...config };
-    page = "Network";
-    save();
-  } catch (error) { problem.textContent = error.message; input.value = ""; }
+    try { backup = JSON.parse(await chosen.files[0].text()); } catch { throw new Error("This file is not a backup of this firewall"); }
+    const open = async (more) => {
+      const { config } = await call("/api/backup/open", { backup, ...more });
+      draft = { ...clone(EMPTY), ...config };
+      page = "Network";
+      save();
+    };
+    if (!backup || !backup.kind) return await open({});
+    chosen.value = "";
+    dialog("Open the locked backup", (close) => form([
+      h("p", { className: "soft" }, `Version ${Number(backup.version)}, from ${new Date(backup.time * 1000).toLocaleString()}.`),
+      field("Passphrase", input("passphrase", { type: "password", autocomplete: "off" }), "The one that you chose for the automatic backup"),
+    ], "Open", async (data) => { await open({ passphrase: data.get("passphrase") }); close(); }, close));
+  } catch (error) { problem.textContent = error.message; chosen.value = ""; }
 }
 
 const PAGES = {
@@ -1150,8 +1159,9 @@ const PAGES = {
     h("h1", {}, "Backup"),
     part("Save a backup", "The file holds all settings of the firewall. It does not hold your password, phone code or certificate, or the private key of the VPN. On a new machine, VPN devices need new settings.", null,
       h("div", {}, button("Download backup", download, "main")), h("p", { className: "error", id: "backup-error", role: "alert" })),
+    autoBackupPart(),
     part("Restore a backup", "The file opens as a draft. Nothing changes until you review and apply it.", null,
-      field("Backup file", h("input", { type: "file", accept: ".json", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
+      field("Backup file", h("input", { type: "file", accept: ".json,.fwbackup", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
   ],
   History() {
     const all = everything.History || audit, shown = searched(all, "History", auditLine);
@@ -1202,9 +1212,9 @@ const SECTIONS = {
   interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
-  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6",
+  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup",
 };
-const LABELS = { user: "User name", ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
+const LABELS = { passphrase: "Passphrase", url: "Address of the folder", notice: "Sent with the email notification", user: "User name", ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : SECURE_DNS[item] || item;
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || { main: "They join the main network", refuse: "They are not let in" }[value] || String(value);
@@ -1281,13 +1291,17 @@ const auditLine = (e) => [new Date(e.time * 1000).toLocaleString(), e.event, e.u
 /* ---------- users ---------- */
 
 function editUser(user = null) {
+  const forever = !user || !user.until, last = field("Last day", input("until", { type: "date", value: user && user.until || "" }), "On the next day, the login and open pages stop working");
+  last.hidden = forever;
   dialog(user ? `Role of ${user.user}` : "Add user", (close) => form([
     !user && field("User name", input("user"), "Letters, digits, dots and dashes"),
     field("Role", h("select", { name: "role" }, Object.entries(ROLES).reverse().map(([role, text]) => h("option", { value: role, selected: user && user.role === role }, `${role}: ${text}`)))),
+    field("How long", h("select", { ariaLabel: "How long", onchange: (e) => { last.hidden = !e.target.value; if (last.hidden) last.querySelector("input").value = ""; } }, h("option", { value: "" }, "Without an end"), h("option", { value: "day", selected: !forever }, "Until a day"))),
+    last,
   ], user ? "Change role" : "Make login link", async (data) => {
     const role = data.get("role"), name = user ? user.user : data.get("user").trim();
     if (!user && users.some((u) => u.user === name)) throw new Error("There is a user with this name already.");
-    const made = await call(user ? "/api/users/role" : "/api/users/invite", { user: name, role });
+    const made = await call(user ? "/api/users/role" : "/api/users/invite", { user: name, role, until: data.get("until") || null });
     close();
     if (!user) showLink(name, made.code);
     await refresh();
@@ -1324,7 +1338,8 @@ function deleteUser(user) {
 
 function userState(u) {
   const until = (t) => new Date(t * 1000).toLocaleString();
-  return [u.locked_until ? `Locked until ${until(u.locked_until)}` : u.active ? "Active" : "Not set up yet", u.invited_until > 0 && [h("br", {}), h("small", {}, `Login link works until ${until(u.invited_until)}`)]];
+  const end = u.until && new Date(`${u.until}T12:00`).toLocaleDateString();
+  return [u.over ? h("span", { className: "deny" }, `Ended after ${end}`) : u.locked_until ? `Locked until ${until(u.locked_until)}` : u.active ? "Active" : "Not set up yet", u.invited_until > 0 && [h("br", {}), h("small", {}, `Login link works until ${until(u.invited_until)}`)], end && !u.over && [h("br", {}), h("small", {}, `Ends after ${end}`)]];
 }
 
 /* ---------- applying a change ---------- */
@@ -1515,7 +1530,7 @@ async function refresh(background = false) {
     if (active().block_page && active().block_page.https) certificate = await call("/api/block-certificate", undefined, background).catch(() => certificate);
   }
   if (canChange() || ["Dashboard", "Devices"].includes(page)) network = await call("/api/devices", undefined, background).catch(() => network);
-  if (["Network services", "Alerts"].includes(page)) reports = await call("/api/reports", undefined, background).catch(() => reports);
+  if (["Network services", "Alerts", "Backup"].includes(page)) reports = await call("/api/reports", undefined, background).catch(() => reports);
   if (page === "Objects" && draft && draft.address_lists.length) lists = await call("/api/lists", undefined, background).catch(() => lists);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);

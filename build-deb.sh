@@ -26,7 +26,7 @@ Maintainer: Firewall From Scratch <root@localhost>
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: python3 (>= 3.12), python3-argon2, python3-segno, nftables, iproute2, openssl, dnsmasq-base, wireguard-tools, systemd, ppp
+Depends: python3 (>= 3.12), python3-argon2, python3-segno, python3-cryptography, nftables, iproute2, openssl, dnsmasq-base, wireguard-tools, systemd, ppp
 Recommends: ieee-data, tcpdump
 Description: firewall for a dedicated machine, with a web interface
  Zones, rules, NAT, DHCP, DNS, VLANs and a WireGuard VPN, based on nftables.

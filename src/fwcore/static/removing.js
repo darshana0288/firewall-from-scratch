@@ -195,6 +195,11 @@ const REMOVALS = {
     if (users.length) notes.push(`${users.map((u) => u.name).join(", ")} ${users.length === 1 ? "stays a user" : "stay users"}, but ${users.length === 1 ? "loses" : "lose"} what this group allows.`);
     takeAway(item.name, null, notes);
   },
+  notices(item, notes) {
+    if (!draft.auto_backup || draft.auto_backup.notice !== item.name) return;
+    draft.auto_backup = null;
+    notes.push("The automatic backup stops, because it uses this mailbox.");
+  },
   vpn_sites(item) { return `${item.networks.join(", ")} and your networks no longer reach each other. If you connect it again, the router there may need a new key.`; },
   vpn_services(item, notes) {
     draft.network_templates.filter((t) => t.service === item.name).forEach((t) => {

@@ -19,6 +19,7 @@ from . import countries, lists
 from .countries import COUNTRIES_FILE
 from . import addresses
 from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY, key_file
+from .backup import BACKUP_FILE
 from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
@@ -594,6 +595,27 @@ def save_secret(value: str) -> str:
     except (OSError, KeyError) as error:
         raise KernelError(f"could not save the password: {error}") from None
     return name
+
+
+def read_secret(name: str) -> str:
+    try:
+        return (SECRETS / name).read_text(encoding="utf-8").strip()
+    except OSError:
+        raise KernelError("the passphrase is not on this machine; choose Change on the page Backup and type it again") from None
+
+
+def save_backup(text: str | None) -> None:
+    """Put the locked backup where the service that sends it finds it."""
+    path = DNS_FILES / BACKUP_FILE
+    try:
+        if text is None:
+            path.unlink(missing_ok=True)
+            return
+        write_file(path, text, 0o600)
+        os.chown(path, 0, grp.getgrnam("fwcore-report").gr_gid)
+        path.chmod(0o640)
+    except (OSError, KeyError) as error:
+        raise KernelError(f"could not save the backup: {error}") from None
 
 
 def pppoe_status() -> dict:

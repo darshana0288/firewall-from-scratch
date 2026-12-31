@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -148,6 +149,29 @@ class AuthTest(unittest.TestCase):
         self.now += 25 * 3600
         self.assertEqual([u["user"] for u in self.auth.users()], ["ana", "bob"])
         self.assertNotIn("password", json.dumps(self.auth.users()))
+
+    def test_a_login_can_end_on_a_day(self):
+        self.create()
+        day = lambda days: time.strftime("%Y-%m-%d", time.localtime(self.now + days * 86400))
+        for bad in ("tomorrow", 5, day(-1)):
+            with self.assertRaises(AuthError):
+                self.auth.invite("ana", "bob", "Operator", bad)
+        code = self.auth.invite("ana", "bob", "Operator", day(1))
+        secret = self.auth.setup(code)["secret"]
+        self.auth.finish_setup(code, None, PASSWORD, totp(secret, int(self.now // 30)))
+        self.assertEqual((self.auth.role("bob"), self.auth.users()[1]["until"]), ("Operator", day(1)))
+        self.auth.set_role("ana", "bob", "Admin", day(1))
+        with self.assertRaisesRegex(AuthError, "Your own login ends"):
+            self.auth.set_role("bob", "ana", "Admin", day(1))
+        self.now += 2 * 86400
+        self.assertIsNone(self.auth.role("bob"))  # open pages stop too
+        self.assertTrue(self.auth.users()[1]["over"])
+        with self.assertRaisesRegex(AuthError, "access has ended"):
+            self.auth.login("bob", PASSWORD, totp(secret, int(self.now // 30)))
+        with self.assertRaisesRegex(AuthError, "Only an admin"):
+            self.auth.invite("bob", "eve", "Admin")
+        self.auth.set_role("ana", "bob", "Auditor")  # without an end again
+        self.assertEqual(self.auth.role("bob"), "Auditor")
 
     def test_only_admins_manage_users_and_one_always_remains(self):
         self.create()

@@ -187,3 +187,43 @@ async function wake(device) {
     toast(`The signal to start was sent to ${nameOf(device.address)}. It works only if Wake-on-LAN is on in that device.`);
   } catch (error) { toast(error.message); }
 }
+
+/* ---------- automatic backups ---------- */
+
+const emailNotices = () => draft.notices.filter((n) => n.kind === "email");
+
+function autoBackupPart() {
+  const now = draft.auto_backup;
+  return part("Automatic backups", "After every change, the firewall sends its settings to a NAS, a cloud folder or your mailbox. The file is locked with your passphrase, so nobody else can read it. Keep the passphrase somewhere else than on this firewall.", null,
+    now ? simpleTable(["Goes to", "Status", ""], [[now.notice ? `Email, as set in ${now.notice}` : now.url, [reportOf("automatic backup"), unapplied("auto_backup")], [button("Change", editAutoBackup, "plain", { ariaLabel: "Change the automatic backup" }), button("Stop", () => { draft.auto_backup = null; save(); }, "plain danger", { ariaLabel: "Stop the automatic backup" })]]])
+      : h("div", {}, button("Set up", editAutoBackup, "", { ariaLabel: "Set up automatic backups" })));
+}
+
+function editAutoBackup() {
+  const old = draft.auto_backup || {};
+  dialog("Automatic backups", (close) => {
+    const saved = "Saved. Type here only to change it", secret = (name, has) => input(name, { type: "password", autocomplete: "new-password", placeholder: has ? saved : "" });
+    const web = h("div", { className: "stack" }, field("Address of the folder", input("url", { value: old.url || "" }), "The WebDAV address of your NAS or Nextcloud, for example https://192.168.50.20:5006/backup. The folder must exist"),
+      field("User name", input("user", { value: old.user || "" })), field("Password", secret("secret", old.secret)));
+    const mail = h("div", { className: "stack" }, emailNotices().length ? field("With the settings of", h("select", { name: "notice" }, emailNotices().map((n) => h("option", { value: n.name, selected: n.name === old.notice }, `${n.name}, to ${n.to}`)))) : h("p", { className: "notice" }, "First add an email notification on the page Alerts. The backup then uses its mail server."));
+    const show = (way) => { web.hidden = way !== "web"; mail.hidden = way !== "mail"; };
+    show(old.notice ? "mail" : "web");
+    return form([
+      field("Where it goes", h("select", { name: "way", onchange: (e) => show(e.target.value) }, h("option", { value: "web" }, "A folder on a NAS or in a cloud (WebDAV)"), h("option", { value: "mail", selected: Boolean(old.notice) }, "My mailbox"))),
+      web, mail,
+      field("Passphrase", secret("passphrase", old.passphrase), "At least 12 characters. Without it, nobody can open the backups, not even you"),
+      field("Passphrase again", secret("again", old.passphrase)),
+    ], "Save to draft", async (data) => {
+      const typed = data.get("passphrase"), keep = async (value, before) => value ? (await call("/api/secret", { value })).secret : before;
+      if (typed !== data.get("again")) throw new Error("The two passphrases are different.");
+      if (typed ? typed.length < 12 : !old.passphrase) throw new Error("Choose a passphrase of at least 12 characters.");
+      const mailed = data.get("way") === "mail";
+      if (mailed && !data.get("notice")) throw new Error("First add an email notification on the page Alerts.");
+      const passphrase = await keep(typed, old.passphrase), secretName = mailed ? null : await keep(data.get("secret"), old.secret), before = clone(draft);
+      draft.auto_backup = { passphrase, ...(mailed ? { notice: data.get("notice") } : { url: data.get("url").trim(), user: data.get("user").trim(), ...(secretName && { secret: secretName }) }) };
+      try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+      close();
+      save();
+    }, close);
+  });
+}

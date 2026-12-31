@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from fwcore import helper, monitor, web
+from fwcore import backup, helper, monitor, web
 from fwcore.audit import Audit
 from fwcore.auth import MAX_FROM_ONE as MAX_FAILED
 from fwcore.auth import totp
@@ -121,6 +121,13 @@ class WebTest(unittest.TestCase):
         for _ in range(web.MAX_FROM_ONE):
             self.server._leave(("10.1.0.66", 1))
         self.assertTrue(opened("10.1.0.66"))
+
+    def test_a_locked_backup_opens_with_its_passphrase(self):
+        self.sign_in()
+        locked = json.loads(backup.seal(json.dumps({"firewall_backup": 1, "config": self.config}), "correct horse", 3, 1000))
+        self.assertEqual(self.post("/api/backup/open", {"backup": locked, "passphrase": "correct horse"}), (200, {"config": self.config}))
+        for passphrase in ("wrong", None, ["x"]):
+            self.assertEqual(self.post("/api/backup/open", {"backup": locked, "passphrase": passphrase})[0], 409)
 
     def test_nothing_works_without_login(self):
         for path in ("/api/overview", "/api/audit", "/api/traffic"):
