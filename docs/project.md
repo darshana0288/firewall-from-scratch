@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 30 December 2026, version 1.3.0~rc11. This page collects the whole project in one place. For using the firewall, see the
+State: 30 December 2026, version 1.3.0~rc12. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short

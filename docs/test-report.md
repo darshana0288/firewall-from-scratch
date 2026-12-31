@@ -230,6 +230,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    installs, prints the link for the first admin, and the package then passes restart, update, removal and the upgrade from the MVP.
    Three things were found. On Ubuntu 26.04, a change to the VPN makes connected users connect anew, because systemd-networkd sets all keys again; on 24.04 it does not. This is now in the guide. The tests of the page for blocked sites needed `curl`,
    which was missing there. And the login prompt of the test machine cut off the last results of the package test, which now have a serial port of their own.
+17. 1.3.0~rc12 shows about a minute after a VPN user disconnected that they are gone; before, it took up to three. The owner noticed it on the lab VM. A unit test, and a test with real WireGuard on GitHub: a device that turns its VPN off counts as gone, and as connected again when it is back.
 
 ## Known limits
 

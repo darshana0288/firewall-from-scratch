@@ -243,6 +243,7 @@ On Ubuntu 26.04, a change to the VPN or its users interrupts everyone who is con
 Keys from before version 1.3.0~rc11 have no user and keep working through your rules. Choose **Edit** next to a key to give it to a user.
 
 Next to the title, and as a dot in the menu, the page shows the state: green **Live** or **Ready**, yellow while something is not applied or only reachable nearby, and red when nobody can get in yet. While users are connected, it shows how many, with a small link to each key.
+WireGuard does not say goodbye, so after somebody disconnects, it takes about a minute until the page shows it.
 
 ### Send traffic through a VPN service
 

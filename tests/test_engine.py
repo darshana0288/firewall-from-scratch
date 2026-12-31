@@ -1,7 +1,7 @@
 import json
-import json
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -105,7 +105,7 @@ class FakeKernel:
         return "c2VydmVy"
 
     def vpn_devices(self):
-        return []
+        return [dict(device) for device in getattr(self, "peers", [])]
 
     def vpn_services(self):
         return []
@@ -159,6 +159,24 @@ class EngineTest(unittest.TestCase):
         self.engine.cancel()
         self.assertEqual(self.engine.follow_devices(), 30)
         self.assertEqual((self.kernel.placed[-1], self.engine.follow_devices()), ([], None))
+
+    def test_a_vpn_device_that_went_quiet_is_gone_after_a_minute(self):
+        def online(received, seen=0, after=5):
+            self.now += after
+            self.kernel.peers = [{"public_key": "a", "seen": time.time() - seen, "received": received}]
+            return self.engine.vpn()["devices"][0]["online"]
+
+        self.assertTrue(online(100, 30))  # the first look cannot know better
+        self.assertTrue(online(100, 60, 30))
+        self.assertTrue(online(132, 65, 25))  # a sign of life
+        self.assertTrue(online(132, 120, 55))
+        self.assertFalse(online(132, 126))
+        self.assertTrue(online(280, 1))  # back again
+        self.assertFalse(online(132, 200))  # no proof of the key for too long
+        self.kernel.peers = [{"public_key": "b", "seen": 0, "received": 0}]
+        self.assertFalse(self.engine.vpn()["devices"][0]["online"])  # was never there
+        self.kernel.peers = []
+        self.assertEqual(self.engine.vpn()["devices"], [])
 
     def test_internet_ports_send_single_packets(self):
         self.assertIsNone(self.engine.follow_ports())  # without a version nobody knows which port that is

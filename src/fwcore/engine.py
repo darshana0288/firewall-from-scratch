@@ -25,6 +25,7 @@ CONSOLE = {"user": "console", "source": "local"}
 DEFAULT_SECONDS = 90
 MIN_SECONDS, MAX_SECONDS = 10, 600
 MAX_ENTRIES = 5000  # of a log, in one answer
+VPN_PROOF, VPN_QUIET = 180, 60  # seconds without a new proof of the key, and without any data, until a VPN device counts as gone
 MOVE_DELAY = 1.5  # the answer must reach the browser before the address it came from is gone
 log = logging.getLogger("fwcore")
 
@@ -69,6 +70,7 @@ class Engine:
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
         self._macs: tuple[dict[str, str], float] = ({}, 0)  # the hardware address of each device, and until when to believe that
+        self._heard: dict[str, tuple[int, float]] = {}  # what each VPN key has sent so far, and when that last grew
         self._audit = audit
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
@@ -419,8 +421,17 @@ class Engine:
         return self._kernel.filter_status()
 
     def vpn(self) -> dict:
-        """The public key of the VPN, and when each device was last there."""
-        return {"public_key": self._kernel.vpn_public_key(), "devices": self._kernel.vpn_devices(), "services": self._kernel.vpn_services()}
+        """The public key of the VPN, when each device was last there, and which ones are there now."""
+        devices, now = self._kernel.vpn_devices(), self._clock()
+        with self._mutex:
+            before, self._heard = self._heard, {}
+            for device in devices:
+                # WireGuard has no goodbye. A device that is there sends something every 25 seconds, and proves its key again every two minutes.
+                received, heard = before.get(device["public_key"], (None, now))
+                heard = heard if received == device["received"] else now
+                self._heard[device["public_key"]] = (device["received"], heard)
+                device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
+        return {"public_key": self._kernel.vpn_public_key(), "devices": devices, "services": self._kernel.vpn_services()}
 
     def vlans(self, addresses: list) -> dict:
         """The secrets for these switches, and what the switches asked last."""

@@ -238,6 +238,16 @@ class NetworkdTest(unittest.TestCase):
         seen = {d["public_key"]: d for d in self.engine.vpn()["devices"]}[first["public_key"]]
         self.assertGreater(seen["seen"], time.time() - 60)
         self.assertTrue(seen["from"].startswith("203.0.113.2:"))
+        # A device that turns its VPN off goes quiet, without a word to the firewall.
+        there = lambda: self.engine.vpn()["devices"][0]["online"]  # noqa: E731
+        with mock.patch("fwcore.engine.VPN_QUIET", 2):
+            self.assertTrue(there())
+            run(*phone, "ip", "link", "set", "wg0", "down")
+            self.until("the device to be gone", lambda: not there())
+            run(*phone, "ip", "link", "set", "wg0", "up")
+            run(*phone, "ip", "route", "add", "192.168.50.0/24", "dev", "wg0")
+            self.until("the device to be back", lambda: reaches("192.168.50.9", 80) and there(), 30)
+        seen = {d["public_key"]: d for d in self.engine.vpn()["devices"]}[first["public_key"]]
 
         # A second device does not disturb the first one.
         self.keep(**vpn(first, second))

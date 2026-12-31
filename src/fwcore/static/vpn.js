@@ -143,7 +143,7 @@ function userParts() {
 }
 
 /* How the VPN in use is doing: [colour, short text, explanation]. Red: it cannot work like this. Yellow: something is still open. */
-const isConnected = (device) => { const found = vpn.devices.find((d) => d.public_key === device.public_key); return Boolean(found && found.seen) && Date.now() / 1000 - found.seen < 180; };  // it proves its key again every two minutes
+const isConnected = (device) => { const found = vpn.devices.find((d) => d.public_key === device.public_key); return Boolean(found && found.online); };
 const vpnConnected = () => (active().vpn_devices || []).filter(isConnected);
 function vpnState() {
   const used = active(), on = used.vpn && used.vpn.enabled !== false, online = vpnConnected().length;
