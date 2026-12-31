@@ -162,3 +162,18 @@ class SignInTest(unittest.TestCase):
         for more, words in (({"signed": False}, "sign"), ({"key": "another"}, "another secret"), ({"silent": 9}, "not answer"), ({"code": 11}, "second code")):
             with self.subTest(words), self.assertRaisesRegex(signin.NoAnswer, words):
                 self.ask(**more)
+
+
+class CertificateTest(unittest.TestCase):
+    def test_until_when_it_counts(self):
+        import tempfile
+        import time
+        from pathlib import Path
+
+        from fwcore import openvpn
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertIsNone(websites.certificate("cloud.duckdns.org", state))
+        path = state / "certificates/acme/cloud.duckdns.org/cloud.duckdns.org.crt"
+        path.parent.mkdir(parents=True)
+        path.write_text(openvpn.certificate("cloud.duckdns.org", True)[1])
+        self.assertAlmostEqual(websites.certificate("cloud.duckdns.org", state), time.time() + 7300 * 86400, delta=60)
