@@ -11,8 +11,8 @@ refuses() { local why=$1; shift; if "$@" > refused.log 2>&1; then cat refused.lo
 gone() { for path in "$@"; do [ ! -e "$path" ] || { echo "$path is there"; return 1; }; done; }
 rules() { nft -s list ruleset 2>/dev/null; }
 forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
-# ipvsadm comes with keepalived. Without settings of its own it does nothing.
-state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" -not -name ipvsadm.service 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
+# ipvsadm comes with keepalived. Without settings of its own it does nothing, and neither does the service of the package openvpn.
+state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" -not -name ipvsadm.service -not -name openvpn.service 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
 page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
 version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
 running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns fwcore-filter fwcore-monitor; }
@@ -258,6 +258,7 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
  "guest_portal": {"networks": ["dev0"], "title": "Hello guests"}, "ipsec_sites": [{"name": "branch", "networks": ["10.30.0.0/16"], "endpoint": "203.0.113.9", "ours": ["dev0"], "secret": "$key"}],
  "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
  "vpn": {"address": "10.18.0.1/24", "endpoint": "192.168.78.1"}, "openvpn": {"address": "10.19.0.1/24"},
+ "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}],
  "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
 EOF
@@ -274,6 +275,13 @@ for _ in range(30):
 assert list(found) == ["cloud.duckdns.org"]'
     check "a visitor by http is sent to https" is "$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: cloud.duckdns.org' http://127.0.0.1:5382/)" https://cloud.duckdns.org/
     check "OpenVPN has its interface" sh -c "ip -4 addr show ovpn0 | grep 10.19.0.1/24"
+    check "the page sees the key for OpenVPN" asks 'import time
+for _ in range(30):
+    import os
+    if os.path.exists("/run/fwcore-openvpn/status.json"): break
+    time.sleep(2)
+open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; print(len(found)); assert [d["online"] for d in found] == [False]'
+    check "the page may read the states" sh -c 'stat -c %a /run/fwcore-openvpn/status.json /run/fwcore-websites/status.json | sort -u | grep -x 644'
     check "OpenVPN gives its certificate, and keeps its key" asks 'found = ask("openvpn"); assert "BEGIN CERTIFICATE" in found["cert"] and "PRIVATE" not in str(found)'
     check "the server for logins is asked" asks 'from fwcore.engine import ApplyError
 try: ask("check_password", user="bob", password="x")

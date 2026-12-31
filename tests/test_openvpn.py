@@ -59,6 +59,26 @@ class OpenVpnTest(unittest.TestCase):
         self.assertNotIn(server["key"].splitlines()[1], text)
         self.assertIn("redirect-gateway def1\nblock-ipv6\n", openvpn.device_file(config, key, cert, server, networks, True))
 
+    def test_it_waits_for_the_first_key(self):
+        import os
+        import signal
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "run").mkdir()
+        (folder / "key").write_text(openvpn.server_keys())
+        (folder / "openvpn.json").write_text(openvpn.render(parse(settings(vpn_devices=[])))[openvpn.OPENVPN_FILE])
+        code = "import logging, sys; logging.basicConfig(level=20); from pathlib import Path; from fwcore import openvpn as o; f = Path(sys.argv[1]); o.RUN, o.KEY = f / 'run', f / 'key'; o.serve(str(f / 'openvpn.json'))"
+        process = subprocess.Popen([sys.executable, "-c", code, str(folder)], env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.kill)
+        self.assertIn("waits for the first key", process.stderr.readline())
+        self.assertIsNone(process.poll())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(10), 0)
+
     def test_who_is_there(self):
         line = "CLIENT_LIST\tk0123456789abcdef\tudp4:203.0.113.5:4000\t10.9.0.2\t\t900\t1200\t2026-12-31 10:00:00\t1798700000\tUNDEF\t0\t0\tAES-256-GCM"
         there = openvpn.clients(f"TITLE\tx\n{line}\nEND\n")

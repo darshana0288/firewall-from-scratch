@@ -147,10 +147,15 @@ def serve(path: str) -> None:
         write_file(folder / device["id"], f"ifconfig-push {device['address']} {mask}\n", 0o600)
     (RUN / "state").unlink(missing_ok=True)
     write_file(RUN / "openvpn.conf", settings(chosen), 0o600)
-    process = subprocess.Popen(["openvpn", "--config", str(RUN / "openvpn.conf")], cwd=RUN, env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")},
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stopping.set())
+    if not chosen["devices"]:  # OpenVPN does not start without a key that it may let in
+        write_file(status, "{}", 0o644)
+        log.info("OpenVPN waits for the first key")
+        stopping.wait()
+        return
+    process = subprocess.Popen(["openvpn", "--config", str(RUN / "openvpn.conf")], cwd=RUN, env={"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     threading.Thread(target=_watch, args=(process,), daemon=True).start()
     log.info("OpenVPN for %d keys", len(chosen["devices"]))
     try:
