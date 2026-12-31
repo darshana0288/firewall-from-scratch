@@ -1,5 +1,5 @@
 name: tests
-on: [push, pull_request]
+on: workflow_dispatch  # only when started by hand, because minutes on GitHub cost money. All of this also runs on any Linux machine
 permissions:
   contents: read
 jobs:

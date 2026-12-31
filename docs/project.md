@@ -103,7 +103,7 @@ All times are 2026.
 - **381 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
-- **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
+- **Each new version** passes the unit, network and package tests, on both versions of Ubuntu, before it is installed. GitHub ran them for every change up to 1.4.0~rc13; since 31 December 2026 it only stores the code, and they run on another machine (`tests/package/run.sh`).
 - **Browser tests** click through the page and fail on any script error.
 - **The lab:** a Hyper-V machine as the firewall, with a Windows client and a Linux client behind it.
 
