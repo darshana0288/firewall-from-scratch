@@ -265,6 +265,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - On Ubuntu 24.04, ports did not go back into a line when only its kind changed, from a spare to LACP or back. The firewall now puts them in itself.
    - The network tests of rc5 on GitHub had one failure: a test had left a folder behind that the next one needed. The firewall itself was not affected, and the tests clean up now.
 
+25. 1.4.0~rc7, the same day: devices without IPv4 (NAT64 and DNS64). 373 unit and web tests passed.
+   - **With a real networkd, dnsmasq and TAYGA:** a device that has only IPv6 looks up a server that has only IPv4, over UDP and TCP, and through another DNS server too. It opens its page and loads 200 KB. Rules that deny the server, the device or everything stop it. Once the device has IPv4 too, it gets no translated names.
+   - **Found while building it:** in a network with both IPv6 and a sign-in page for guests, guests who had not signed in could use the internet over IPv6. Such a network now stays on IPv4. This was so since 1.4.0~rc2.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

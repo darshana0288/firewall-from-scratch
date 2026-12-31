@@ -29,6 +29,8 @@ def waiting(config: Config) -> dict[str, str]:
             why[name] = "it has a network template"
         elif any(name in limit.networks for limit in config.limits):
             why[name] = "it has a speed limit"
+        elif config.guest_portal and name in config.guest_portal.networks:
+            why[name] = "it has a sign-in page for guests"
     return why
 
 
@@ -47,6 +49,34 @@ def _held(config: Config, name: str) -> tuple[list[Range], set[str]]:
     parts += [chosen for template in config.templates for chosen in (template.singles, template.groups)]
     parts.append(((), tuple(item.mac for item in config.placed if not item.by_switch)))
     return [entry for ranges, _ in parts for entry in ranges], {mac for _, macs in parts for mac in macs}
+
+
+def _denied(config: Config, name: str) -> list:
+    """The rules that take something away from devices in this network."""
+    return [rule for rule in config.rules if rule.enabled and rule.action != "allow" and name in config.rule_ports(rule)[0]]
+
+
+def not_translated(config: Config) -> dict[str, str]:
+    """{network where devices without IPv4 were let in, but cannot be: why}. Nobody could say which of them a rule for one IPv4 address is about."""
+    why = waiting(config)
+    for name in networks(config):
+        network = config.interface_addresses[name].address.network
+        ranges = [*_held(config, name)[0], *(entry for rule in _denied(config, name) if not covers(config, name, rule.source) for entry in rule.source)]
+        if any(low <= int(network[-1]) and high >= int(network[0]) for low, high in ranges):
+            why[name] = "something is set for single IPv4 addresses there. Choose those devices by their hardware address"
+    return {name: why[name] for name in config.ipv6.translated if name in why} if config.ipv6 else {}
+
+
+def translated(config: Config) -> list[str]:
+    """The networks where devices without IPv4 reach servers that have only IPv4."""
+    refused = not_translated(config)
+    return [name for name in config.ipv6.translated if name not in refused] if config.ipv6 else []
+
+
+def without(config: Config, name: str) -> tuple[list[str], list[str]]:
+    """The hardware addresses in a translated network that may not use IPv6, and those that may not use the translator."""
+    held = _held(config, name)[1]
+    return sorted(held), sorted(held | {mac for rule in _denied(config, name) for mac in rule.source_macs})
 
 
 def allowed(config: Config, known) -> frozenset[tuple[str, str]]:

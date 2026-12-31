@@ -1,0 +1,42 @@
+[Unit]
+Description=Firewall: IPv4 servers for devices without IPv4 (NAT64)
+After=network.target
+ConditionPathExists=/etc/fwcore/nat64.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl nat64
+User=fwcore-nat64
+RuntimeDirectory=fwcore-nat64
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=8
+Restart=always
+RestartSec=3
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=192M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

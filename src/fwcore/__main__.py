@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, vlanserver, websites
+from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, vlanserver, websites
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     add("pair", "work together with a second firewall")
     add("intrusion", "look into the traffic for known attacks")
     add("portal", "show the sign-in page for guests")
+    add("nat64", "let devices without IPv4 reach servers that have only IPv4")
     add("port-login", "sign in at a network port")
     add("pppoe", "sign in at the internet provider")
     add("report", "keep public names on our address, and send notices")
@@ -147,6 +148,8 @@ def run(args) -> None:
         portal.serve("/etc/fwcore/portal.json")
     elif args.command == "local":
         local.serve("/etc/fwcore/local.json")
+    elif args.command == "nat64":
+        nat64.serve("/etc/fwcore/nat64.json")
     elif args.command == "port-login":
         portlogin.serve("/etc/fwcore/port-logins.json")
     elif args.command == "pppoe":
@@ -179,7 +182,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "page", "portal", "intrusion", "secure-dns", "vlans", "monitor", "local", "report", "websites", "flows", "openvpn", "openvpn-sites") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "portal", "intrusion", "secure-dns", "vlans", "monitor", "local", "report", "websites", "flows", "openvpn", "openvpn-sites", "nat64") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

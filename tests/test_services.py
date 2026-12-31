@@ -18,7 +18,7 @@ class ServicesTest(unittest.TestCase):
         found = {}
         for file in (Path(__file__).parent.parent / "packaging").glob("*.service"):
             text = file.read_text()
-            command = re.search(r"^ExecStart=/usr/sbin/fwctl ([a-z-]+)", text, re.M)
+            command = re.search(r"^ExecStart=/usr/sbin/fwctl ([a-z0-9-]+)", text, re.M)
             if command and re.search(r"^(User=fwcore|DynamicUser=yes)", text, re.M):
                 with self.subTest(file.name), mock.patch.object(__main__.os, "geteuid", return_value=1000), mock.patch.object(__main__, "run") as run, mock.patch("sys.argv", ["fwctl", command[1]]):
                     __main__.main()

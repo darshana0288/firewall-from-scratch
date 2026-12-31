@@ -63,7 +63,7 @@ function editIpv6(wans) {
       const before = clone(draft), text = (key) => data.get(key).trim();
       if (data.get("mode") && !(text("address") && text("gateway") && text("prefix"))) throw new Error("Enter the address, the gateway and the prefix. Your provider wrote them down for you. If not, “Automatic” is right.");
       const inside = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN" && (planned(draft, name) || {}).mode === "static").sort();
-      draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, openings: old.openings || [], ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
+      draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, openings: old.openings || [], nat64: old.nat64 || [], ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
       close();
       save();
@@ -72,7 +72,14 @@ function editIpv6(wans) {
 }
 
 // Why a network has to stay on IPv4. The same words as in ipv6.py.
-const onIpv4 = (name) => draft.network_templates.some((t) => (t.networks || []).includes(name)) ? "Stays on IPv4, because it has a network template" : draft.limits.some((l) => (l.networks || []).includes(name)) ? "Stays on IPv4, because it has a speed limit" : "";
+const onIpv4 = (name) => draft.network_templates.some((t) => (t.networks || []).includes(name)) ? "Stays on IPv4, because it has a network template" : draft.limits.some((l) => (l.networks || []).includes(name)) ? "Stays on IPv4, because it has a speed limit" : draft.guest_portal && draft.guest_portal.networks.includes(name) ? "Stays on IPv4, because it has a sign-in page for guests" : "";
+
+function withoutIpv4(name, running) {
+  if (!draft.network_services[name]) return "Turn on DNS for this network first";
+  if (!(draft.ipv6.nat64 || []).includes(name)) return "";
+  const why = running && (live.not_translated || {})[name];
+  return !running ? "Not applied yet" : why ? `Not possible now, because ${why}` : "On";
+}
 
 function ipv6Part(wans) {
   const now = draft.ipv6, names = Object.keys(draft.interfaces).filter((name) => ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[name]) && (planned(draft, name) || {}).mode === "static").sort();
@@ -84,7 +91,11 @@ function ipv6Part(wans) {
       simpleTable(["Internet port", "How", "Address"], [[now.port, now.address ? "Fixed" : "Automatic", running ? received(now.port) || h("span", { className: "deny" }, "None yet. Not every provider offers IPv6.") : [now.address || "", " ", h("small", { className: "soft" }, "not applied yet")]]], ""),
       names.length ? h("div", { className: "options" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `IPv6 on ${name}`, checked: now.networks.includes(name), onchange: (e) => { if (e.target.checked) draft.ipv6 = { ...draft.ipv6, networks: toggled(draft.ipv6.networks, name, true).sort() }; else networkOff("ipv6", name); save(); } }),
         h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, note(name)))))) : h("p", { className: "soft" }, "First give a network a fixed address below."),
-      now.networks.length > 0 && [h("h3", {}, "Open to the internet"),
+      now.networks.length > 0 && [h("h3", {}, "Devices without IPv4"),
+        h("p", { className: "soft" }, "Many servers on the internet still have only IPv4. In the networks you tick, a device that has only IPv6 reaches them too: the firewall translates (NAT64 and DNS64), and your rules for IPv4 count. Devices with IPv4 go on as before. To run a network without IPv4, also turn DHCP off there, but leave DNS on."),
+        h("div", { className: "options" }, now.networks.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Devices without IPv4 on ${name}`, checked: (now.nat64 || []).includes(name), disabled: !draft.network_services[name] && !(now.nat64 || []).includes(name), onchange: (e) => { draft.ipv6 = { ...draft.ipv6, nat64: toggled(draft.ipv6.nat64 || [], name, e.target.checked).sort() }; save(); } }),
+          h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, withoutIpv4(name, running)))))),
+        h("h3", {}, "Open to the internet"),
         simpleTable(["Name", "Device", "Port", ""], (now.openings || []).map((o) => [o.name, [o.device, h("br", {}), h("small", {}, networkName(o.network))], `${o.port} ${o.protocol.toUpperCase()}`,
           [button("Edit", () => editOpening(o.name), "plain", { ariaLabel: `Edit ${o.name}` }), button("Delete", () => { draft.ipv6 = { ...draft.ipv6, openings: draft.ipv6.openings.filter((other) => other.name !== o.name) }; save(); }, "plain danger", { ariaLabel: `Delete ${o.name}` })]]), "Nothing. Nobody on the internet can start a connection to your devices with IPv6."),
         h("div", {}, button("Open a port", () => editOpening(), "", { ariaLabel: "Open a port with IPv6" }))],

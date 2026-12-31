@@ -5,6 +5,7 @@ and files are out of reach.
 """
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -19,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import ike, intrusion, kernel, openvpn, ovpnsites, portlogin, pppoe
+from fwcore import ike, intrusion, kernel, nat64, openvpn, ovpnsites, portlogin, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
@@ -1025,6 +1026,103 @@ disable-dco
         for word in ("Unknown", "ignoring assignment", "Failed to parse"):
             self.assertNotIn(word, self.log.read())
             self.log.seek(0)
+
+    @unittest.skipUnless(HAS_IPV6 and shutil.which("tayga") and shutil.which("dnsmasq"), "needs IPv6, tayga and dnsmasq")
+    def test_devices_without_ipv4(self):
+        """A device that has only IPv6 asks for a name, and opens the page of a server that has only IPv4."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        if not os.path.exists("/run/tun"):
+            os.mknod("/run/tun", stat.S_IFCHR | 0o666, os.makedev(10, 200))
+            os.chmod("/run/tun", 0o666)  # as udev leaves it on a real machine
+        run("mount", "--bind", "/run/tun", "/dev/net/tun")
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        others = []
+        for port in ("far0", "far2"):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "200"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda other=other: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            run("ip", "link", "set", port, "netns", str(other.pid))
+            there = ["nsenter", "-t", str(other.pid), "-n"]
+            self.addCleanup(run, *there, "ip", "link", "set", port, "netns", str(os.getpid()))
+            others.append(there)
+        internet, device = others
+        for line in ("ip link set lo up", "ip link set far0 up", "ip addr add 203.0.113.2/24 dev far0", "ip addr add 2001:db8:1::1/64 dev far0 nodad"):
+            run(*internet, *line.split())
+        server = subprocess.Popen([*internet, sys.executable, "-c", """import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(self.client_address[0].encode() + b"." * (200000 if "big" in self.path else 0))
+http.server.ThreadingHTTPServer(("203.0.113.2", 80), H).serve_forever()"""], stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        run(*device, "sysctl", "-w", "net.ipv6.conf.far2.accept_ra=2")
+        run(*device, "ip", "link", "set", "far2", "up")
+        mac = json.loads(run(*device, "ip", "-j", "link", "show", "far2").stdout)[0]["address"]
+        ways = {"eth0": "203.0.113.1/24", "eth2": "192.168.50.1/24"}
+        allow = {"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}
+        more = {"network_services": {"eth2": {}}, "dns_names": [{"name": "shop.example.org", "address": "203.0.113.2"}, {"name": "desk.example.org", "address": "10.10.10.50"}], "rules": [allow], "outbound_nat": [{"name": "lan", "src_zone": "LAN"}],
+                "ipv6": {"port": "eth0", "networks": ["eth2"], "nat64": ["eth2"], "address": "2001:db8:1::2/64", "gateway": "2001:db8:1::1", "prefix": "2001:db8:88::/56"}}
+        run("chmod", "755", "/etc/fwcore")
+        with mock.patch.object(nat64, "netdev", lambda: "[Tun]\nUser=nobody\nGroup=nogroup\n"):
+            self.keep(more=more, **ways)
+            self.until("the way into the translator", lambda: "fd6e:a35b:91c4::/96 dev nat64-0" in run("ip", "-6", "route").stdout, why=lambda: run("ip", "-6", "route").stdout)
+            Path("/run/systemd/resolve").mkdir(exist_ok=True)
+            Path("/run/systemd/resolve/resolv.conf").touch()
+            names = subprocess.Popen(["dnsmasq", "--keep-in-foreground", "--user=root", "--pid-file=", f"--conf-file={kernel.DNS_FILES / 'dnsmasq.conf'}"], stderr=subprocess.DEVNULL)
+            self.addCleanup(names.wait)
+            self.addCleanup(names.kill)
+            nat64.RUN.mkdir(exist_ok=True)
+            run("chown", "nobody", str(nat64.RUN))
+            us = subprocess.Popen(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--bounding-set=-all", "--no-new-privs", sys.executable, "-m", "fwcore", "nat64"])
+            self.addCleanup(us.wait)
+            self.addCleanup(us.terminate)
+            self.until("an address of the device", lambda: any(a["local"].startswith("2001:db8:88:") and not a.get("tentative") for item in json.loads(run(*device, "ip", "-j", "-6", "addr", "show", "dev", "far2", "scope", "global").stdout) for a in item.get("addr_info", []) if "local" in a), 30)
+            gateway = json.loads(run(*device, "ip", "-j", "-6", "route", "show", "default").stdout)[0]["gateway"]
+
+            def looked_up(name="shop.example.org", server=f"{gateway}%far2", tcp=False):
+                """What the device hears about a name."""
+                query = b"\x12\x34\1\0\0\1\0\0\0\0\0\0" + b"".join(bytes([len(part)]) + part.encode() for part in name.split(".")) + b"\0\0\x1c\0\1"
+                script = f"""import socket, struct
+s = socket.socket(socket.AF_INET6, socket.{"SOCK_STREAM" if tcp else "SOCK_DGRAM"}); s.settimeout(2)
+s.connect(socket.getaddrinfo({server!r}, 53)[0][4]); q = {query!r}
+s.sendall({"struct.pack('!H', len(q)) + q" if tcp else "q"}); print(s.recv(4096){"[2:]" if tcp else ""}.hex())"""
+                done = subprocess.run([*device, sys.executable, "-c", script], text=True, capture_output=True)
+                if not done.stdout.strip():
+                    return done.stderr[-200:]
+                said = nat64.read(bytes.fromhex(done.stdout))
+                return f"error {said[0] & 15}" if said[0] & 15 else [str(ipaddress.IPv6Address(r.data)) for r in said[4]]
+
+            def page(address="fd6e:a35b:91c4::cb00:7102", path=""):
+                done = subprocess.run([*device, sys.executable, "-c", f"import urllib.request; print(urllib.request.urlopen('http://[{address}]/{path}', timeout=3).read().decode())"], text=True, capture_output=True)
+                return done.stdout.strip()
+            self.until("the names", lambda: looked_up() == ["fd6e:a35b:91c4::cb00:7102"], 20, why=looked_up)
+            self.assertEqual(looked_up(tcp=True), ["fd6e:a35b:91c4::cb00:7102"])
+            self.assertEqual(looked_up(server="2001:4860:4860::8888"), ["fd6e:a35b:91c4::cb00:7102"])  # whichever server it asks
+            self.assertEqual(page(), "203.0.113.1")
+            self.assertEqual(len(page(path="big")), 200011)
+            # The rules for IPv4 decide: nothing allows the way to the other network.
+            self.assertEqual(looked_up("desk.example.org"), ["fd6e:a35b:91c4::a0a:a32"])
+            self.assertEqual(run(*device, "sh", "-c", "ping -6 -c 1 -W 2 fd6e:a35b:91c4::cb00:7102 | grep -c ' 0% packet loss'").stdout.strip(), "1")
+            for changed in ({"rules": [{**allow, "name": "no", "action": "deny", "destination": ["shop"]}, allow], "addresses": [{"name": "shop", "value": "203.0.113.2"}]},
+                            {"rules": [{**allow, "name": "no", "action": "deny", "source": ["it"]}, allow], "addresses": [{"name": "it", "value": mac}]}, {"rules": []}):
+                self.keep(more={**more, **changed}, **ways)
+                self.assertEqual(page(), "")
+            self.keep(more=more, **ways)
+            self.until("the page again", lambda: page() == "203.0.113.1")
+            # Once it has IPv4 too, it hears only the truth.
+            run(*device, "ip", "addr", "add", "192.168.50.9/24", "dev", "far2")
+            run(*device, "sh", "-c", "ping -c 1 -W 2 192.168.50.1 || true")
+            self.until("no more translated names", lambda: looked_up() == [], why=looked_up)
+            us.terminate()
+            self.assertEqual(us.wait(10), 0)
+            self.keep(**ways)
+        self.assertNotIn("nat64", run("ip", "link").stdout)
+        self.log.seek(0)
+        said = self.log.read()
+        for word in ("Unknown", "ignoring assignment", "Failed to parse"):
+            self.assertNotIn(word, said)
 
     def test_wan_and_automatic_addresses(self):
         self.keep(eth0={"mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "dns": ["1.1.1.1"]}, eth2={"mode": "dhcp"})

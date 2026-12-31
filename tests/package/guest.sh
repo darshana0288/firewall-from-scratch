@@ -329,8 +329,15 @@ EOF
         check "puts two ports together ($kind)" keep group.json
         check "both ports are in it, with its address and VLAN ($kind)" sh -c "[ \"\$(ls -d /sys/class/net/$group/lower_p1 /sys/class/net/$group/lower_p2 | wc -l)\" = 2 ] && ip -4 addr show $group | grep 192.168.81.1/24 && ip -4 addr show $group.8 | grep 192.168.82.1/24"
     done
+    cat > six.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "WAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
+ "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "static", "address": "10.9.0.1/30"}},
+ "ipv6": {"port": "pp0", "networks": ["dev0"], "nat64": ["dev0"], "address": "2001:db8:1::2/64", "gateway": "2001:db8:1::1", "prefix": "2001:db8:88::/56"}}
+EOF
+    check "lets devices without IPv4 in" keep six.json
+    check "the way to IPv4 servers is there, and its program has no rights" sh -c 'for _ in $(seq 20); do pgrep -u fwcore-nat64 tayga > /dev/null && break; sleep 1; done; ip -6 route | grep "dev nat64-0" && grep CapEff "/proc/$(pgrep -u fwcore-nat64 tayga)/status" | grep 0000000000000000 && [ "$(systemctl show -P NRestarts fwcore-nat64)" = 0 ] || { journalctl -u fwcore-nat64 --no-pager | tail; exit 1; }'
     check "applies and keeps a configuration" keep config.json
-    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /sys/class/net/ike0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn "/sys/class/net/ovs-$(echo "$office" | cut -c2-9)" /etc/fwcore/openvpn-sites.json /etc/fwcore/port-logins.json /run/fwcore-port-login /sys/class/net/sw-box /sys/class/net/lag-box /sys/class/net/p1/master
+    check "nothing is left of the others" gone /etc/fwcore/nat64.json /run/fwcore-nat64 /sys/class/net/nat64-0 /sys/class/net/nat64 /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /sys/class/net/ike0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn "/sys/class/net/ovs-$(echo "$office" | cut -c2-9)" /etc/fwcore/openvpn-sites.json /etc/fwcore/port-logins.json /run/fwcore-port-login /sys/class/net/sw-box /sys/class/net/lag-box /sys/class/net/p1/master
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
     check "the web app can read the measurements" measuring

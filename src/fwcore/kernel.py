@@ -30,7 +30,7 @@ from .ipsec import IPSEC_FILE
 from .ipsec import RUN as IPSEC_RUN
 from .lists import LISTS_FILE
 from .local import LOCAL_FILE
-from .model import GROUP_KINDS, IKE_INTERFACE, IPSEC_INTERFACE, OPENVPN_SITE, SERVICE_PREFIX, VPN_INTERFACE
+from .model import GROUP_KINDS, IKE_INTERFACE, IPSEC_INTERFACE, NAT64_INTERFACE, OPENVPN_SITE, SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .pair import PAIR_FILE
@@ -50,7 +50,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
-from . import ike, openvpn, ovpnsites
+from . import ike, nat64, openvpn, ovpnsites
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -63,7 +63,7 @@ _TIMES = Path("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", ovpnsites.OVPN_SITES_FILE: "fwcore-openvpn-sites.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service", LOGIN_FILE: "fwcore-port-login.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", ovpnsites.OVPN_SITES_FILE: "fwcore-openvpn-sites.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service", LOGIN_FILE: "fwcore-port-login.service", nat64.NAT64_FILE: "fwcore-nat64.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -454,7 +454,7 @@ def interfaces() -> list[dict]:
             "ipv6": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a.get("family") == "inet6" and a.get("scope") == "global"],
         }
         for item in found
-        if item["ifname"] != "lo" and not item["ifname"].startswith(INCOMING)
+        if item["ifname"] != "lo" and not item["ifname"].startswith((INCOMING, NAT64_INTERFACE))
     ]
 
 
@@ -579,7 +579,7 @@ def _exists(name: str) -> bool:
 
 def _remove_device(name: str) -> None:
     if _exists(name):
-        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name in (IPSEC_INTERFACE, IKE_INTERFACE) else "tun" if name.startswith(OPENVPN_SITE) else "bridge" if name.startswith(GROUP_KINDS["switch"]) else "bond" if name.startswith(GROUP_KINDS["lacp"]) else "vlan")
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name in (IPSEC_INTERFACE, IKE_INTERFACE) else "tun" if name.startswith((OPENVPN_SITE, NAT64_INTERFACE)) else "bridge" if name.startswith(GROUP_KINDS["switch"]) else "bond" if name.startswith(GROUP_KINDS["lacp"]) else "vlan")
 
 
 # --- the VPN ---

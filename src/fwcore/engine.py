@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -37,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **ovpnsites.render(config), **flows.render(config), **portlogin.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **ovpnsites.render(config), **flows.render(config), **portlogin.render(config), **nat64.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -522,7 +522,7 @@ class Engine:
             if (config or {}).get("port_logins"):
                 signed = self._kernel.port_logins()
                 ports = [{**item, "login": signed.get(item["name"]) or {"open": False, "problem": None}} if item["name"] in config["port_logins"] else item for item in ports]
-            return {**status, "config": config, "warnings": found, "interfaces": ports, "clock": time.strftime("%H:%M %Z", self._local())}
+            return {**status, "config": config, "warnings": found, "interfaces": ports, "not_translated": ipv6.not_translated(loads(json.dumps(config))) if (config or {}).get("ipv6") else {}, "clock": time.strftime("%H:%M %Z", self._local())}
 
     def versions(self) -> list:
         """The stored versions, newest first, with when and by whom they were applied and if they were kept."""

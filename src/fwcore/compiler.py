@@ -3,8 +3,8 @@ import ipaddress
 import itertools
 from dataclasses import dataclass, field
 
-from . import ipv6
-from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE, OPENVPN_INTERFACE, VPN_INTERFACES, OPENVPN_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from . import ipv6, nat64
+from .model import FILTER_PORT, NAT64_INTERFACE, NAT64_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE, OPENVPN_INTERFACE, VPN_INTERFACES, OPENVPN_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -166,9 +166,9 @@ def _filtered(config: Config) -> list[str]:
     if not chosen.skip_macs:
         return [f"iifname {_names(list(chosen.networks))}{skip}"]
     # The VPN has no hardware addresses, and nothing there would match a rule that asks for one.
-    cable = [name for name in chosen.networks if name not in VPN_INTERFACES]
+    cable = [name for name in chosen.networks if name not in VPN_INTERFACES and not name.startswith(NAT64_INTERFACE)]
     found = [f"iifname {_names(cable)}{skip} ether saddr != {{ {', '.join(chosen.skip_macs)} }}"] if cable else []
-    return found + ([f'iifname {_names([name for name in chosen.networks if name not in cable])}{skip}'] if VPN_INTERFACE in chosen.networks else [])
+    return found + ([f'iifname {_names([name for name in chosen.networks if name not in cable])}{skip}'] if len(cable) < len(chosen.networks) else [])
 
 
 def _interrupted(config: Config) -> list[str]:
@@ -448,10 +448,22 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
         return [], [], []
     wan, inside = f'oifname "{config.ipv6.port}"', f"iifname {_names(networks)}"
     refuse = _VERDICTS["reject"]  # an answer, so that the device takes IPv4 at once
-    lines = ["ct state invalid counter drop",
-             f'{inside} iifname . ether saddr != @ipv6_devices counter {refuse} comment "not known yet, or with settings of its own: IPv4 only"',
-             "ct state established,related accept",
-             f'{inside} fib saddr . iif oif missing counter drop comment "address of somebody else"']
+    ways = nat64.ways(config)
+    known = [name for name in networks if name not in {way.network for way in ways}]
+    lines, translate = ["ct state invalid counter drop"], []
+    if known:
+        lines.append(f'iifname {_names(known)} iifname . ether saddr != @ipv6_devices counter {refuse} comment "not known yet, or with settings of its own: IPv4 only"')
+    for way in ways:
+        # Here nobody needs an IPv4 address, so only hardware addresses can say who may not.
+        held, more = ipv6.without(config, way.network)
+        lines += [f'iifname "{way.network}" ether saddr {{ {", ".join(held)} }} counter {refuse} comment "with settings of its own: IPv4 only"'] if held else []
+        into = f'iifname "{way.network}" oifname "{way.interface}"'
+        translate += [f'{into} ether saddr {{ {", ".join(more)} }} counter {refuse} comment "with settings of its own: IPv4 only"'] if more else []
+        translate.append(f'{into} ip6 daddr {way.prefix} counter accept comment "to IPv4"')  # and there the rules for IPv4 decide
+    lines += ["ct state established,related accept",
+              f'{inside} fib saddr . iif oif missing counter drop comment "address of somebody else"', *translate]
+    if ways:
+        lines.append(f'ip6 daddr {nat64.PREFIX} counter {refuse} comment "to IPv4, but not from here"')
     sets = _set("ipv6_devices", "ifname . ether_addr", ", ".join(f'"{name}" . {mac}' for name, mac in sorted(six.devices) if name in networks))
     places = config.countries if config.countries and config.countries.codes else None
     if places:
@@ -501,6 +513,8 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
                f'iifname "{config.ipv6.port}" icmpv6 type {{ nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query }} accept',
                f'iifname "{config.ipv6.port}" ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "dhcp for ipv6"',
                "ct state established,related accept"]
+    if ways:
+        inbound.append(f'iifname {_names([way.network for way in ways])} ct status dnat meta l4proto {{ tcp, udp }} th dport {NAT64_PORT} counter accept comment "dns for ipv6"')
     parts = [*sets, *_chain("ipv6_input", "", inbound), *_chain("ipv6_forward", "", lines)]
     return parts, ["meta nfproto ipv6 jump ipv6_input"], ["meta nfproto ipv6 jump ipv6_forward"]
 
@@ -572,6 +586,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
     six_parts, six_in, six_through = _ipv6(config, now, six or Six())
+    plain, tunnels = config, {way.network: way.interface for way in nat64.ways(config)}
+    config = nat64.behind(config)  # from here on it is about IPv4
     inbound = ['iifname "lo" accept', *six_in, block_ipv6, *from_isolated]
     if config.decoys:
         to_decoy = f"ip daddr {{ {', '.join(str(decoy.address) for decoy in config.decoys)} }}"
@@ -618,7 +634,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         # Only what the rules below sent there.
         found = sorted({FILTER_PORT, *(port for port, *_ in config.dns_filter.exceptions)})
         ports = f"{{ {', '.join(map(str, found))} }}" if len(found) > 1 else FILTER_PORT
-        inbound += [f'{devices} ct status dnat meta l4proto {{ tcp, udp }} th dport {ports} counter accept comment "dns filter"' for devices in _filtered(config)]
+        inbound += [f'{devices} ct status dnat meta l4proto {{ tcp, udp }} th dport {ports} counter accept comment "dns filter"' for devices in _filtered(plain)]
 
     slowed = _interrupted(config)
     listens = sorted(config.network_services) if slowed else config.watched
@@ -669,6 +685,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         refuse = f'counter {_VERDICTS["reject"]} comment "encrypted dns"'
         for match in ("meta l4proto { tcp, udp } th dport 853", f"ip daddr {{ {', '.join(_PUBLIC_DNS)} }} meta l4proto {{ tcp, udp }} th dport 443"):
             forward += [f"{devices} {match} {end}" for devices in [*(_filtered(config) if config.dns_filter else []), *slowed] for end in (note, refuse) if end]
+    asked = [interface for name, interface in tunnels.items() if slowed or name in config.watched or config.dns_filter and name in config.dns_filter.networks]
+    if asked:
+        forward.append(f'iifname {_names(asked)} meta l4proto {{ tcp, udp }} th dport {{ 53, 853 }} counter {_VERDICTS["reject"]} comment "dns goes through the firewall"')
     # Before the admin's rules, so no other rule can widen what a guest reaches.
     for guest in config.guests:
         to_firewall, through = _guest(config, guest)
@@ -718,7 +737,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     dnat += template_lookups
     if config.dns_filter:
         # Whichever DNS server a device asks, this one answers.
-        for devices in _filtered(config):
+        for devices in _filtered(plain):
             for port, ranges, macs, _ in config.dns_filter.exceptions:
                 who = " ".join([*_match_ip("saddr", ranges), *([f"ether saddr {{ {', '.join(macs)} }}"] if macs else [])])
                 dnat.append(" ".join(f'{devices} {who} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{port} comment "dns filter, own exceptions"'.split()))
@@ -732,6 +751,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         for port, (to, _) in pages.items():
             dnat.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} tcp dport {port} counter redirect to :{to} comment "block page"')
             dnat.append(f"iifname {_names(inside)} meta nfproto ipv4 tcp dport {port} jump blocked_{port}")
+    if tunnels:
+        # Also here: whichever DNS server a device asks, this one answers.
+        dnat.append(f'meta nfproto ipv6 iifname {_names(list(tunnels))} meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{NAT64_PORT} comment "dns for ipv6"')
     # The page for blocked sites takes what goes to a web server; a forwarded port is no blocked site.
     dnat = portal_visit + site_to + reflect_to + dnat
     snat += reflect_from
@@ -765,6 +787,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
             inside = config.zone_interfaces(guest.zone)
             if inside:
                 snat += [f'iifname {_names(inside)} ip saddr {{ {_elements((guest.addresses,), _ip)} }} oifname {_names(names)} {target} comment "guest {guest.name}"' for names, target in hidden]
+        if tunnels:  # nobody outside knows the addresses that the translator gives
+            snat += [f'iifname {_names(list(tunnels.values()))} oifname {_names(names)} {target} comment "from IPv6"' for names, target in hidden]
 
     isolated = ["\tset isolated {", "\t\ttype ipv4_addr", "\t\tflags interval"]
     if config.isolated:

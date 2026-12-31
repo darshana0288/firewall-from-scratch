@@ -238,8 +238,8 @@ function moveVlan(from, to = null) {
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
   }
   for (const key of ["dns_filter", "activity", "time_server", "mdns", "ipv6", "guest_portal", "flow_export"]) {
-    const kept = key === "ipv6" && draft.ipv6 && draft.ipv6.openings;
-    if (from !== to && networkOff(key, from) && to) draft[key] = { ...draft[key], networks: [...(draft[key] || { networks: [] }).networks, to], ...(kept && { openings: kept.map((o) => o.network === from ? { ...o, network: to } : o) }) };
+    const kept = key === "ipv6" && draft.ipv6 && draft.ipv6.openings, without = key === "ipv6" && draft.ipv6 && draft.ipv6.nat64;
+    if (from !== to && networkOff(key, from) && to) draft[key] = { ...draft[key], networks: [...(draft[key] || { networks: [] }).networks, to], ...(kept && { openings: kept.map((o) => o.network === from ? { ...o, network: to } : o) }), ...(without && { nat64: without.map((other) => other === from ? to : other) }) };
   }
   for (const key of ["time_server", "mdns", "guest_portal", "flow_export"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
 }
@@ -736,6 +736,7 @@ function editService(name) {
         if (data.get("mode")) { draft.network_services[name] = {}; return; }
         delete draft.network_services[name];
         networkOff("dns_filter", name);
+        if (draft.ipv6 && draft.ipv6.nat64) draft.ipv6 = { ...draft.ipv6, nat64: draft.ipv6.nat64.filter((other) => other !== name) };
         for (const key of ["activity", "time_server", "mdns", "guest_portal"]) networkOff(key, name);
         for (const key of ["time_server", "mdns", "guest_portal", "flow_export"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
       };
@@ -797,7 +798,7 @@ const toggleFilter = (key, name, on) => setFilter({ [key]: toggled(dnsFilter()[k
 // Takes a network out of the ad filter or the activity, and says if it was in there.
 function networkOff(key, name) {
   const on = Boolean(draft[key]) && draft[key].networks.includes(name);
-  if (on) draft[key] = { ...draft[key], networks: draft[key].networks.filter((other) => other !== name), ...(draft[key].openings && { openings: draft[key].openings.filter((o) => o.network !== name) }) };
+  if (on) draft[key] = { ...draft[key], networks: draft[key].networks.filter((other) => other !== name), ...(draft[key].openings && { openings: draft[key].openings.filter((o) => o.network !== name) }), ...(draft[key].nat64 && { nat64: draft[key].nat64.filter((other) => other !== name) }) };
   return on;
 }
 

@@ -37,6 +37,8 @@ MAX_LEASES = 1000  # dnsmasq does not hand out more
 FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
+NAT64_INTERFACE = "nat64-"  # and a number: where the traffic of devices without IPv4 becomes IPv4 (see nat64.py)
+NAT64_PORT = 5305  # where these devices ask for names; nftables sends the lookups there
 PAIR_PORT, CONNECTIONS_PORT = 5391, 3780  # where the second firewall gets the settings, and (UDP) the open connections
 SITES_PORT, SITES_TLS_PORT = 5382, 5383  # where the websites of your own servers arrive; nftables sends them there
 OPENVPN_PORT = 5384  # where OpenVPN listens; nftables sends the port of your choice there
@@ -255,6 +257,7 @@ class Ipv6:
     gateway: ipaddress.IPv6Address | None
     prefix: ipaddress.IPv6Network | None
     openings: tuple[Opening, ...] = ()
+    translated: tuple[str, ...] = ()  # the networks where devices without IPv4 still reach servers that have only IPv4
 
     def network(self, name: str) -> ipaddress.IPv6Network:
         """The part of a fixed prefix for one of our networks."""
@@ -1037,11 +1040,11 @@ def _openings(items, networks: list[str]) -> tuple[Opening, ...]:
     return tuple(found)
 
 
-def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ipv6 | None:
+def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress], services: dict[str, NetworkService]) -> Ipv6 | None:
     if item is None:
         return None
     where = "IPv6"
-    item = _fields(item, where, ("port",), {"networks": [], "address": None, "gateway": None, "prefix": None, "openings": []})
+    item = _fields(item, where, ("port",), {"networks": [], "address": None, "gateway": None, "prefix": None, "openings": [], "nat64": []})
     port = _wan_port(item["port"], where, zones)
     if port not in ports:
         raise ConfigError(f"{where}: set the address of {port} on the page Network first, automatic or fixed")
@@ -1052,8 +1055,18 @@ def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ip
         if name not in networks:
             networks.append(name)
     openings = _openings(item["openings"], networks)
+    translated = []
+    for name in _list(item["nat64"], f"{where}: nat64"):
+        if name not in networks:
+            raise ConfigError(f"{where}: turn on IPv6 for {name} before its devices can do without IPv4")
+        if name not in services:
+            raise ConfigError(f"{where}: turn on DNS for {name} first. Devices without IPv4 need the firewall for their lookups")
+        if name not in translated:
+            translated.append(name)
+    if len(translated) > 32:
+        raise ConfigError(f"{where}: at most 32 networks can have devices without IPv4")
     if not any((item["address"], item["gateway"], item["prefix"])):
-        return Ipv6(port, tuple(sorted(networks)), None, None, None, openings)
+        return Ipv6(port, tuple(sorted(networks)), None, None, None, openings, tuple(sorted(translated)))
     try:
         address, gateway, prefix = ipaddress.IPv6Interface(item["address"]), ipaddress.IPv6Address(item["gateway"]), ipaddress.IPv6Network(item["prefix"])
     except (ValueError, TypeError):
@@ -1064,7 +1077,7 @@ def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ip
         raise ConfigError(f"{where}: the prefix is for your own networks. It is /48 to /64, and not the network of the internet port")
     if len(networks) > 1 << 64 - prefix.prefixlen:
         raise ConfigError(f"{where}: {prefix} is enough for {1 << 64 - prefix.prefixlen} networks only")
-    return Ipv6(port, tuple(networks), address, gateway, prefix, openings)
+    return Ipv6(port, tuple(networks), address, gateway, prefix, openings, tuple(sorted(translated)))
 
 
 def _wan_guard(item) -> WanGuard | None:
@@ -1373,7 +1386,7 @@ def _port_logins(items, groups: tuple[PortGroup, ...]) -> tuple[PortLogin, ...]:
     for port, item in sorted(items.items()):
         label = f"sign-in at {port}"
         item = _fields(item, label, ("method", "user", "secret"), {})
-        if not _IFACE.fullmatch(port) or "." in port or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, *GROUP_KINDS.values())):
+        if not _IFACE.fullmatch(port) or "." in port or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, NAT64_INTERFACE, *GROUP_KINDS.values())):
             raise ConfigError(f"{label}: choose a real network port, not a VLAN or a group")
         if group := next((group for group in groups if port in group.ports), None):
             raise ConfigError(f"{label}: {port} belongs to {group.name}. A port in a group cannot sign in")
@@ -1396,7 +1409,7 @@ def _port_groups(items, interfaces: dict[str, str], top: dict) -> tuple[PortGrou
         if len(ports) < 2 or len(ports) > 16 or not all(isinstance(port, str) for port in ports) or len(set(ports)) != len(ports):
             raise ConfigError(f"{label}: choose 2 to 16 different ports")
         for port in ports:
-            if not _IFACE.fullmatch(port) or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port in vlans or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, *GROUP_KINDS.values())):
+            if not _IFACE.fullmatch(port) or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port in vlans or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, NAT64_INTERFACE, *GROUP_KINDS.values())):
                 raise ConfigError(f"{label}: {port!r} is not a network port")
             if port in interfaces or isinstance(top["interface_addresses"], dict) and port in top["interface_addresses"] or port in parents:
                 raise ConfigError(f"{label}: {port} still has a zone, an address or a VLAN of its own. They belong to the group now")
@@ -2394,7 +2407,7 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith((SERVICE_PREFIX, OPENVPN_SITE)):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith((SERVICE_PREFIX, OPENVPN_SITE, NAT64_INTERFACE)):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
     port_groups = _port_groups(top["port_groups"], interfaces, top)
@@ -2630,7 +2643,7 @@ def parse(data) -> Config:
         one_to_one=_one_to_one(top["one_to_one"], interfaces, ports),
         nat_reflection=_bool(top["nat_reflection"], "port forwards from inside"),
         wan_guard=_wan_guard(top["wan_guard"]),
-        ipv6=_ipv6(top["ipv6"], interfaces, ports),
+        ipv6=_ipv6(top["ipv6"], interfaces, ports, network_services),
         share=top["failover"].get("share", 0) if failover else 0,
         line_speeds=tuple((PPPOE_INTERFACE if port == signs_in else port, down, up) for port, down, up in _line_speeds(top["line_speeds"], interfaces)),
         priorities=_priorities(top["priorities"], addresses, services),

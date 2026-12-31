@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc6. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc7. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -76,6 +76,7 @@ All times are 2026.
 | 31 Dec | Rules for single networks and internet ports, sign-in through LDAP, priority of a VLAN | 1.4.0~rc4 |
 | 31 Dec | One rule for several zones, the VPN that is built into iPhone, iPad and Mac (IKEv2) | 1.4.0~rc5 |
 | 31 Dec | OpenVPN to other sites, several ports as one switch or one line, sign-in at a port (802.1X), RIP | 1.4.0~rc6 |
+| 31 Dec | Devices without IPv4 reach IPv4 servers (NAT64, DNS64) | 1.4.0~rc7 |
 
 ## Decisions, and why
 
@@ -92,7 +93,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **355 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **373 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -123,7 +124,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

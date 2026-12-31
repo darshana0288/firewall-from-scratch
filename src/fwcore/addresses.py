@@ -10,7 +10,7 @@ file of its port must name it. The VPN is an extra interface too.
 """
 import base64
 
-from . import ike, ipsec, ipv6, ovpnsites
+from . import ike, ipsec, ipv6, nat64, ovpnsites
 from .compiler import SERVICE_MARK as SERVICE_FIRST_MARK
 from .compiler import service_marks
 from .model import IKE_INTERFACE, IPSEC_INTERFACE, VPN_INTERFACE, Config
@@ -53,7 +53,7 @@ def render(config: Config) -> dict[str, str]:
             lines += [f"Gateway={item.gateway}"] if item.gateway and not config.failover else []
             lines += [f"DNS={server}" for server in item.dns]
             lines += ["", "[Route]", f"Gateway={item.gateway}", f"Metric={metric}"] if item.gateway and config.failover else []
-            lines += _ipv6_parts(six, name)
+            lines += _ipv6_parts(six, name, next((way for way in nat64.ways(config) if way.network == name), None))
             for route in config.routes:
                 if route.interface == name:
                     lines += ["", "[Route]", f"Destination={route.destination}", f"Gateway={route.gateway}"]
@@ -94,6 +94,8 @@ def render(config: Config) -> dict[str, str]:
     for site in config.openvpn_sites:
         files[f"{PREFIX}{site.interface}{DEVICE}"] = f"{_NOTE}\n{ovpnsites.netdev(site)}"
         files[f"{PREFIX}{site.interface}{SUFFIX}"] = f"{_NOTE}\n{ovpnsites.network(site)}"
+    for name, (netdev, network) in nat64.files(config).items():
+        files[f"{PREFIX}{name}{DEVICE}"], files[f"{PREFIX}{name}{SUFFIX}"] = f"{_NOTE}\n{netdev}", f"{_NOTE}\n{network}"
     if config.ike:
         files[f"{PREFIX}{IKE_INTERFACE}{DEVICE}"] = f"{_NOTE}\n{ike.netdev()}"
         files[f"{PREFIX}{IKE_INTERFACE}{SUFFIX}"] = f"{_NOTE}\n[Match]\nName={IKE_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.ike.address}\n"
@@ -122,14 +124,15 @@ def _ipv6(six, name: str) -> list[str]:
     return ["IPv6SendRA=yes", f"Address={six.network(name)[1]}/64" if six.prefix else "DHCPPrefixDelegation=yes"]
 
 
-def _ipv6_parts(six, name: str) -> list[str]:
-    """The parts after it. Devices ask our IPv4 address for names, so nobody is told another DNS server."""
+def _ipv6_parts(six, name: str, way=None) -> list[str]:
+    """The parts after it. Devices ask our IPv4 address for names, so nobody is told another DNS server, unless some have no IPv4."""
     if six is None or name == six.port and six.address:
         return []
     if name == six.port:
         # Some providers do not say in their announcement that they have a network for us, so always ask.
         return ["", "[IPv6AcceptRA]", "UseDNS=no", "UseDomains=no", "DHCPv6Client=always", "", "[DHCPv6]", "PrefixDelegationHint=::/56", "WithoutRA=solicit", "UseDNS=no", "UseNTP=no", "UseHostname=no"]
-    lines = ["", "[IPv6SendRA]", "EmitDNS=no", "EmitDomains=no"]
+    lines = ["", "[IPv6SendRA]", *(["EmitDNS=yes", "DNS=_link_local"] if way else ["EmitDNS=no"]), "EmitDomains=no"]
+    lines += ["", "[IPv6PREF64Prefix]", f"Prefix={way.prefix}"] if way else []
     return lines + (["", "[IPv6Prefix]", f"Prefix={six.network(name)}"] if six.prefix else ["", "[DHCPPrefixDelegation]", f"UplinkInterface={six.port}", "Announce=yes"])
 
 

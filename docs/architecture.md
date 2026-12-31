@@ -262,6 +262,11 @@ A group of ports is a bridge or a bond that networkd makes (`05-fwcore-sw-NAME.n
 
 IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).
 
+Devices without IPv4 reach IPv4 servers through `fwcore-nat64` (`nat64.py`). It runs one TAYGA for each network, each with an interface of its own (`nat64-0`, made by networkd), a prefix in `fd6e:a35b:91c4::/48` and a part of 198.18.0.0/15 for the devices.
+`compile_config` works on the settings as `nat64.behind` returns them: the interface has the zone of its network, and what covers the whole network also covers those addresses. So everything that comes out of the translator meets the rules for IPv4 like the network itself.
+nftables sends the lookups that devices make over IPv6 to port 5305. There a name without an IPv6 address gets one that leads into the translator (RFC 6147), unless the device has proved an IPv4 address within the last hour. The answer behind it comes from the DNS filter of the network, so blocked names stay blocked.
+The well-known prefix 64:ff9b::/96 is not used, because it must not lead to private addresses, and TAYGA 0.9.2 refuses 64:ff9b:1::/48.
+
 ## Package
 
 `build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and its services in one `.deb`.
