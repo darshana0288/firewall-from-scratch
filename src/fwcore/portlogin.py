@@ -103,6 +103,8 @@ def state(said: str) -> dict:
         return {"open": True, "problem": None}
     if now.get("Supplicant PAE state") == "HELD" or now.get("EAP state") == "FAILURE":
         return {"open": False, "problem": "The other side did not accept the sign-in, or its certificate is not the one you gave"}
+    if "Supplicant PAE state" not in now:
+        return {"open": False, "problem": "Starting"}
     return {"open": False, "problem": "The other side has not asked for a sign-in yet"}
 
 

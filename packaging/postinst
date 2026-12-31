@@ -30,7 +30,9 @@ if [ ! -f "$web/cert.pem" ]; then
 fi
 
 # Packages that we need start services of their own. Ours use the same programs, and start them only when they have settings.
-for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service ipvsadm.service caddy.service; do
+wifi=wpa_supplicant.service
+for port in /sys/class/net/*/wireless; do if [ -e "$port" ]; then wifi=""; fi; done  # this machine needs it for its own WiFi
+for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service ipvsadm.service caddy.service $wifi; do
     if systemctl is-enabled -q $unit 2>/dev/null; then systemctl disable -q --now $unit || true; fi
 done
 

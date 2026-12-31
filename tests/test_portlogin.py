@@ -48,6 +48,7 @@ class PortLoginTest(unittest.TestCase):
         good = "Supplicant PAE state=AUTHENTICATED\nsuppPortStatus=Authorized\nEAP state=SUCCESS\n"
         self.assertTrue(portlogin.state(good)["open"])
         self.assertIn("not asked", portlogin.state(good.replace("SUCCESS", "IDLE"))["problem"])  # nobody there
+        self.assertEqual(portlogin.state("")["problem"], "Starting")
         self.assertIn("did not accept", portlogin.state("Supplicant PAE state=HELD\nEAP state=FAILURE\n")["problem"])
 
     def test_the_engine(self):

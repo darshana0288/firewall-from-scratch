@@ -292,7 +292,7 @@ for _ in range(30):
 open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; print(len(found)); assert [d["online"] for d in found] == [False, False]'
     check "the page may read the states" sh -c 'stat -c %a /run/fwcore-openvpn/status.json /run/fwcore-websites/status.json | sort -u | grep -x 644'
     check "OpenVPN gives its certificate, and keeps its key" asks 'found = ask("openvpn"); assert "BEGIN CERTIFICATE" in found["cert"] and "PRIVATE" not in str(found)'
-    check "wpa_supplicant waits for the other side" sh -c 'sleep 2; cat /run/fwcore-port-login/status.json; grep "not asked" /run/fwcore-port-login/status.json && wpa_cli -p /run/fwcore-port-login/talk -i pp0 status'
+    check "wpa_supplicant waits for the other side" sh -c 'for _ in $(seq 20); do grep "not asked" /run/fwcore-port-login/status.json && exit; sleep 1; done; cat /run/fwcore-port-login/status.json; journalctl -u fwcore-port-login --no-pager | tail; exit 1'
     check "the way to a site with OpenVPN is there" sh -c "ip route get 10.31.0.1 | grep 'dev ovs-'"
     check "OpenVPN for sites runs without rights" sh -c 'for p in $(pgrep -u fwcore-openvpn -f openvpn-sites/ovs); do grep CapEff /proc/$p/status; done | grep -x "CapEff:.0000000000000000"'
     check "the site is asked" asks 'found = ask("vpn")["openvpn_sites"]; print(found); assert found["office"]["connected"] is False and "ready" not in str(found) and "missing" not in str(found)'
