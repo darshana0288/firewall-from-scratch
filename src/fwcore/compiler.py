@@ -643,6 +643,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     if config.routing:
         if config.routing.ospf_networks:
             inbound.append(f'iifname {_names(list(config.routing.ospf_networks))} ip protocol ospf counter accept comment "ospf"')
+        if config.routing.rip_networks:
+            inbound.append(f'iifname {_names(list(config.routing.rip_networks))} udp sport 520 udp dport 520 counter accept comment "rip"')
         inbound += [f'ip saddr {neighbor.address} tcp dport 179 counter accept comment "bgp {neighbor.name}"' for neighbor in config.routing.neighbors]
 
     # Also before established traffic. fwcore-helper puts a device, or a device with the address of a site, in and out of the sets.

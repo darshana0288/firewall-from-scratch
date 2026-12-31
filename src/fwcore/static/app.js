@@ -221,9 +221,9 @@ function moveVlan(from, to = null) {
   for (const s of [...draft.vpn_sites, ...draft.ipsec_sites, ...draft.openvpn_sites]) if ((s.ours || []).includes(from)) s.ours = s.ours.flatMap((name) => name !== from ? name : to || []);
   for (const kind of ["ipsec_sites", "openvpn_sites"]) draft[kind] = draft[kind].filter((s) => s.ours.length);
   if (draft.routing) {
-    const { announce, ospf, bgp } = draft.routing, swap = (names) => names.flatMap((name) => name !== from ? name : to || []);
-    const next = { announce: swap(announce), ospf: ospf && swap(ospf.networks).length ? { ...ospf, networks: swap(ospf.networks) } : null, bgp };
-    draft.routing = next.ospf || next.bgp ? next : null;
+    const { announce, ospf, bgp, rip } = draft.routing, swap = (names) => names.flatMap((name) => name !== from ? name : to || []);
+    const next = { announce: swap(announce), ospf: ospf && swap(ospf.networks).length ? { ...ospf, networks: swap(ospf.networks) } : null, bgp, rip: rip && swap(rip.networks).length ? { ...rip, networks: swap(rip.networks) } : null };
+    draft.routing = next.ospf || next.bgp || next.rip ? next : null;
   }
   if (draft.pair && draft.pair.addresses && draft.pair.addresses[from] && from !== to) {
     const { [from]: moved, ...rest } = draft.pair.addresses;

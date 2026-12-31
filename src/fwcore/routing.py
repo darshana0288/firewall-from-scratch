@@ -1,4 +1,4 @@
-"""Dynamic routing: learns the way to other networks from other routers (OSPF, BGP), and tells them about ours.
+"""Dynamic routing: learns the way to other networks from other routers (OSPF, BGP, RIP), and tells them about ours.
 
 FRRouting does the work. This part writes its settings, starts its programs, and writes down which neighbors answer
 and what they told us. The way to the internet of a WAN port always counts more than one that was learned.
@@ -34,9 +34,10 @@ def render(config: Config) -> dict[str, str]:
     if config.ike:
         ports["ike0"] = config.ike.address
     ours = [str(ports[name].network) for name in chosen.announce]
-    first = next((ports[name].ip for name in (*chosen.announce, *chosen.ospf_networks, *sorted(ports)) if name in ports), None)
+    first = next((ports[name].ip for name in (*chosen.announce, *chosen.ospf_networks, *chosen.rip_networks, *sorted(ports)) if name in ports), None)
     return {ROUTING_FILE: json.dumps({"id": str(first), "announce": ours, "ospf": {"ports": list(chosen.ospf_networks), "area": chosen.area, "secret": chosen.secret} if chosen.ospf_networks else None,
-                                      "bgp": {"as": chosen.number, "neighbors": [{"name": n.name, "address": str(n.address), "as": n.number, "secret": n.secret} for n in chosen.neighbors]} if chosen.neighbors else None}, indent=2) + "\n"}
+                                      "bgp": {"as": chosen.number, "neighbors": [{"name": n.name, "address": str(n.address), "as": n.number, "secret": n.secret} for n in chosen.neighbors]} if chosen.neighbors else None,
+                                      "rip": {"ports": list(chosen.rip_networks), "secret": chosen.rip_secret} if chosen.rip_networks else None}, indent=2) + "\n"}
 
 
 def settings(chosen: dict, read) -> dict[str, str]:
@@ -61,6 +62,22 @@ def settings(chosen: dict, read) -> dict[str, str]:
             # Only our own networks go out, so nobody sends the traffic of others through us.
             inside += [f"  neighbor {n['address']} activate", f"  neighbor {n['address']} route-map ours out", f"  neighbor {n['address']} maximum-prefix {MOST_ROUTES}"]
         found["bgpd"] = "\n".join([f"log stdout notifications\n{only_ours}router bgp {bgp['as']}", f" bgp router-id {chosen['id']}", " no bgp ebgp-requires-policy", " bgp log-neighbor-changes", *lines, " address-family ipv4 unicast", "  redistribute connected route-map ours", *inside, " exit-address-family", "!"]) + "\n"
+    if rip := chosen.get("rip"):
+        key = read(rip["secret"]) if rip["secret"] else None
+        if key and not re.fullmatch(r"[!-~]{1,16}", key):
+            raise ValueError("the RIP key can have up to 16 characters without spaces")
+        chain = f"key chain rip\n key 1\n  key-string {key}\n exit\nexit\n!\n" if key else ""
+        ports = "".join(f"interface {port}\n ip rip send version 2\n ip rip receive version 2\n" + (" ip rip authentication mode md5\n ip rip authentication key-chain rip\n" if key else "") + "exit\n!\n" for port in rip["ports"])
+        found["ripd"] = f"{only_ours}{chain}{ports}router rip\n version 2\n" + "".join(f" network {port}\n" for port in rip["ports"]) + " redistribute connected route-map ours\nexit\n!\n"
+    return found
+
+
+def rip_neighbors(text: str, routes: list[dict]) -> list[dict]:
+    """How the neighbors with RIP are doing. FRRouting says it only as a table."""
+    found = []
+    for address, refused in re.findall(r"^\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)\s+\d+\s+\d+\s+\S+\s*$", text.partition("Routing Information Sources:")[2], re.M):
+        up = refused == "0" or any(route["from"] == "RIP" and route["gateway"] == address for route in routes)
+        found.append({"kind": "RIP", "name": address, "address": address, "port": "", "up": up, "state": "Connected" if up else "It sends something that is not accepted. Is the key the same on both sides?"})
     return found
 
 
@@ -83,18 +100,27 @@ def learned(routes: dict) -> list[dict]:
     found = []
     for network, entries in routes.items():
         for entry in entries:
-            if entry.get("protocol") in ("ospf", "bgp") and entry.get("selected") and entry.get("installed"):
+            if entry.get("protocol") in ("ospf", "bgp", "rip") and entry.get("selected") and entry.get("installed"):
                 hops = [hop for hop in entry.get("nexthops", []) if hop.get("active") and hop.get("ip")]
                 if hops:
                     found.append({"network": network, "from": entry["protocol"].upper(), "gateway": hops[0]["ip"], "port": hops[0].get("interfaceName", "")})
     return sorted(found, key=lambda entry: tuple(map(int, re.findall(r"\d+", entry["network"]))))[:1000]
 
 
+def _tell(*command: str) -> str | None:
+    try:
+        done = subprocess.run(["vtysh", *command], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        log.warning("vtysh: %s", (done.stdout + done.stderr).strip()[-500:])
+    return done.stdout if done.returncode == 0 else None
+
+
 def _ask(question: str) -> dict:
     try:
-        done = subprocess.run(["vtysh", "-c", question], capture_output=True, text=True, timeout=10)
-        return json.loads(done.stdout) if done.returncode == 0 else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return json.loads(_tell("-c", question) or "{}")
+    except ValueError:
         return {}
 
 
@@ -121,12 +147,22 @@ def serve(path: str) -> None:
         if text is not None:
             write_file(file, text, 0o600)
             shutil.chown(file, "frr", "frr")
-        running[name] = subprocess.Popen([str(PROGRAMS / name), "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", str(file)] if text is not None else [])], stdin=subprocess.DEVNULL)
+        by_file = text is not None and name != "ripd"  # in newer versions, mgmtd holds the settings of ripd, so they go in through vtysh
+        running[name] = subprocess.Popen([str(PROGRAMS / name), "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", str(file)] if by_file else [])], stdin=subprocess.DEVNULL)
         time.sleep(1)
+        if name == "ripd":
+            shutil.chown(file, "root", "root")
+            for _ in range(5):
+                if _tell("-f", str(file)) is not None:
+                    break
+                time.sleep(1)
     after = 0.0
     while not stopping and all(process.poll() is None for process in running.values()):
         if time.monotonic() >= after:
-            write_file(status, json.dumps({"neighbors": neighbors(chosen, _ask("show ip ospf neighbor json") if chosen["ospf"] else {}, _ask("show bgp ipv4 unicast summary json") if chosen["bgp"] else {}), "routes": learned(_ask("show ip route json")), "problem": None}), 0o644)
+            routes = learned(_ask("show ip route json"))
+            near = neighbors(chosen, _ask("show ip ospf neighbor json") if chosen["ospf"] else {}, _ask("show bgp ipv4 unicast summary json") if chosen["bgp"] else {})
+            near += rip_neighbors(_tell("-c", "show ip rip status") or "", routes) if chosen.get("rip") else []
+            write_file(status, json.dumps({"neighbors": near, "routes": routes, "problem": None}), 0o644)
             after = time.monotonic() + 5
         time.sleep(0.3)
     for process in reversed(running.values()):  # first those that tell the neighbors, then the one that takes the ways away

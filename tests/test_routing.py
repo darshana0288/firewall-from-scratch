@@ -19,7 +19,7 @@ def using(**item):
 
 class RoutingTest(unittest.TestCase):
     def test_what_is_refused(self):
-        for item, message in (({}, "OSPF, BGP or both"), ({"ospf": {"networks": []}}, "needs a network"), ({"ospf": {"networks": ["wan0"]}}, "fixed address"), ({"ospf": {**OSPF, "area": -1}}, "area"), ({"announce": ["mgmt0"], "ospf": OSPF}, "fixed address"),
+        for item, message in (({}, "OSPF, BGP or RIP"), ({"ospf": {"networks": []}}, "needs a network"), ({"ospf": {"networks": ["wan0"]}}, "fixed address"), ({"ospf": {**OSPF, "area": -1}}, "area"), ({"announce": ["mgmt0"], "ospf": OSPF}, "fixed address"),
                               ({"bgp": {"as": 0, "neighbors": []}}, "AS number"), ({"bgp": {"as": 65001, "neighbors": []}}, "at least one"), ({"bgp": {"as": 65001, "neighbors": [{"name": "a", "address": "10.1.0.1", "as": 1}]}}, "itself"),
                               ({"bgp": {"as": 65001, "neighbors": [{"name": "a", "address": "10.1.0.9", "as": True}]}}, "AS number"), ({"ospf": {**OSPF, "secret": "text"}}, "type the password")):
             with self.subTest(item), self.assertRaisesRegex(ConfigError, message):
@@ -44,6 +44,22 @@ class RoutingTest(unittest.TestCase):
                 routing.settings({**chosen, "bgp": None}, lambda name, bad=bad: bad)
         self.assertEqual(set(routing.settings({**chosen, "ospf": None}, lambda name: "pw")), {"zebra", "bgpd"})
         self.assertEqual(routing.render(parse(lab())), {})
+
+    def test_rip(self):
+        with self.assertRaisesRegex(ConfigError, "RIP needs a network"):
+            using(rip={"networks": []})
+        config = using(rip={"networks": ["lan0"], "secret": KEY})
+        self.assertIn('iifname { "lan0" } udp sport 520 udp dport 520 counter accept', compile_config(config))
+        chosen = json.loads(routing.render(config)["routing.json"])
+        files = routing.settings(chosen, lambda name: "pw")
+        self.assertEqual(set(files), {"zebra", "ripd"})
+        for part in ("  key-string pw\n", " ip rip authentication mode md5", "router rip\n version 2\n network lan0\n redistribute connected route-map ours", "permit 10.2.0.0/24"):
+            self.assertIn(part, files["ripd"])
+        with self.assertRaises(ValueError):
+            routing.settings(chosen, lambda name: "a\nb")
+        text = "  Routing for Networks:\n    lan0\n  Routing Information Sources:\n    Gateway          BadPackets BadRoutes  Distance Last Update\n    10.1.0.7                 0         0       120   00:00:12\n    10.1.0.8                 4         0       120   00:00:02\n  Distance: (default is 120)\n"
+        self.assertEqual([(n["address"], n["up"]) for n in routing.rip_neighbors(text, [])], [("10.1.0.7", True), ("10.1.0.8", False)])
+        self.assertTrue(all(n["up"] for n in routing.rip_neighbors(text, [{"from": "RIP", "gateway": "10.1.0.8"}])))
 
     def test_what_frrouting_says(self):
         chosen = {"bgp": {"neighbors": [{"name": "core", "address": "10.1.0.9"}, {"name": "b", "address": "10.1.0.8"}]}}

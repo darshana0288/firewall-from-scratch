@@ -14,6 +14,6 @@ class AddressTest(unittest.TestCase):
     def test_with_a_real_networkd(self):
         done = subprocess.run(
             ["unshare", "--net", "--mount", "--propagation", "private", sys.executable, "-m", "unittest", "tests.netns.networkd_lab"],
-            env={**os.environ, "FW_NETWORKD_LAB": "1"}, text=True, capture_output=True, timeout=400)
+            env={**os.environ, "FW_NETWORKD_LAB": "1"}, text=True, capture_output=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("skipped", done.stderr.replace("skipped 'this machine has no PPPoE'", "").replace("(skipped=1)", ""))

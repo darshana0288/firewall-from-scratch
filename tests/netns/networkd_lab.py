@@ -688,7 +688,7 @@ disable-dco
         """A router tells us about its network, with OSPF and then with BGP, and learns ours. A wrong key brings nothing."""
         tell = kernel._tell
         self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
-        other = subprocess.Popen(["unshare", "--net", "--mount", "--propagation", "private", "sleep", "150"])
+        other = subprocess.Popen(["unshare", "--net", "--mount", "--propagation", "private", "sleep", "400"])
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
@@ -704,15 +704,19 @@ disable-dco
         theirs = {"zebra": "", "ospfd": "interface far2\n ip ospf area 0\n ip ospf authentication message-digest\n ip ospf message-digest-key 1 md5 good-key\n ip ospf hello-interval 10\ninterface lo\n ip ospf area 0\nrouter ospf\n",
                   "bgpd": "router bgp 65002\n no bgp ebgp-requires-policy\n neighbor 192.168.50.1 remote-as 65001\n neighbor 192.168.50.1 timers connect 1\n address-family ipv4 unicast\n  network 192.168.71.0/24\n  neighbor 192.168.50.1 activate\n"}
         run(*net, "ip", "addr", "add", "192.168.71.1/24", "dev", "lo")
+        theirs["ripd"] = ("key chain k\n key 1\n  key-string good-key\n exit\nexit\ninterface far2\n ip rip authentication mode md5\n ip rip authentication key-chain k\nexit\n"
+                          "router rip\n version 2\n network far2\n network 192.168.72.0/24\n timers basic 5 30 20\nexit\n")
+        run(*net, "ip", "addr", "add", "192.168.72.1/24", "dev", "lo")
         if os.path.exists("/usr/lib/frr/mgmtd"):
             theirs = {"mgmtd": "", **theirs}
         for name, text in theirs.items():
             Path(f"/run/theirs/{name}").write_text(text)
             run("chown", "frr:frr", f"/run/theirs/{name}")
-            process = subprocess.Popen([*router, f"/usr/lib/frr/{name}", "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", f"/run/theirs/{name}"] if name != "mgmtd" else [])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen([*router, f"/usr/lib/frr/{name}", "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", f"/run/theirs/{name}"] if name not in ("mgmtd", "ripd") else [])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.addCleanup(process.wait)
             self.addCleanup(process.terminate)
             time.sleep(0.5)
+        run(*router, "vtysh", "-f", "/run/theirs/ripd")
         secrets = Path("/etc/fwcore/secrets")
         secrets.mkdir(exist_ok=True)
         good, bad = "s" + "1" * 24, "s" + "2" * 24
@@ -747,8 +751,18 @@ disable-dco
         self.assertNotIn("192.168.70", ways())
         self.until("the state", lambda: [(n["name"], n["up"]) for n in self.engine.routing()["neighbors"]] == [("core", True)], 10)
         self.until("our network there", lambda: "10.10.10.0/24 via 192.168.50.1" in ways(*net), 20)
+
+        def near():
+            return [(n["kind"], n["address"], n["up"]) for n in self.engine.routing()["neighbors"]]
+        use(rip={"networks": ["eth2"], "secret": bad})
+        self.until("the refusal", lambda: near() == [("RIP", "192.168.50.2", False)], 30)
+        self.assertNotIn("192.168.7", ways())
+        use(rip={"networks": ["eth2"], "secret": good})
+        self.until("RIP", lambda: "192.168.72.0/24 via 192.168.50.2" in ways(), 40)
+        self.until("the state", lambda: near() == [("RIP", "192.168.50.2", True)], 10)
+        self.until("our network there", lambda: "10.10.10.0/24 via 192.168.50.1" in ways(*net), 40)
         stop()
-        self.assertNotIn("192.168.71.0", ways())
+        self.assertNotIn("192.168.7", ways())
 
     def test_vpn_service(self):
         """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""

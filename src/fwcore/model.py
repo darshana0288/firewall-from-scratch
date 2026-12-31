@@ -448,6 +448,8 @@ class Routing:
     secret: str | None  # for OSPF
     number: int | None  # of our autonomous system, for BGP
     neighbors: tuple[BgpNeighbor, ...]
+    rip_networks: tuple[str, ...] = ()  # where routers with RIP are
+    rip_secret: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1599,17 +1601,17 @@ def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: d
     if item is None:
         return None
     where = "dynamic routing"
-    item = _fields(item, where, (), {"announce": [], "ospf": None, "bgp": None})
+    item = _fields(item, where, (), {"announce": [], "ospf": None, "bgp": None, "rip": None})
 
     def networks(items, what: str) -> tuple[str, ...]:
         for name in _list(items, f"{where}: {what}"):
             if not isinstance(name, str) or zones.get(name) not in ("LAN", "DMZ", "MGMT", "VPN") or not (name in VPN_INTERFACES and vpn or name in ports and ports[name].address):
                 raise ConfigError(f"{where}: {name!r} is not one of your networks with a fixed address")
         return tuple(sorted(set(items)))
-    announce, ospf, bgp = networks(item["announce"], "networks to announce"), item["ospf"], item["bgp"]
-    if ospf is None and bgp is None:
-        raise ConfigError(f"{where}: choose OSPF, BGP or both")
-    around, area, secret, number, neighbors = (), 0, None, None, []
+    announce, ospf, bgp, rip = networks(item["announce"], "networks to announce"), item["ospf"], item["bgp"], item["rip"]
+    if ospf is None and bgp is None and rip is None:
+        raise ConfigError(f"{where}: choose OSPF, BGP or RIP")
+    around, area, secret, number, neighbors, rip_around, rip_secret = (), 0, None, None, [], (), None
     if ospf is not None:
         ospf = _fields(ospf, f"{where}: OSPF", ("networks",), {"area": 0, "secret": None})
         around, area = networks(ospf["networks"], "OSPF"), ospf["area"]
@@ -1618,6 +1620,11 @@ def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: d
         if isinstance(area, bool) or not isinstance(area, int) or not 0 <= area < 2**32:
             raise ConfigError(f"{where}: the OSPF area is a number, most often 0")
         secret = _secret(ospf["secret"], f"{where}: OSPF key")
+    if rip is not None:
+        rip = _fields(rip, f"{where}: RIP", ("networks",), {"secret": None})
+        rip_around, rip_secret = networks(rip["networks"], "RIP"), _secret(rip["secret"], f"{where}: RIP key")
+        if not rip_around or set(rip_around) & set(VPN_INTERFACES):
+            raise ConfigError(f"{where}: RIP needs a network where the other router is. The VPN cannot be one")
     if bgp is not None:
         bgp = _fields(bgp, f"{where}: BGP", ("as", "neighbors"), {})
 
@@ -1634,7 +1641,7 @@ def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: d
             neighbors.append(BgpNeighbor(name, address, system(entry["as"], label), _secret(entry["secret"], label)))
         if not neighbors:
             raise ConfigError(f"{where}: add at least one BGP neighbor")
-    return Routing(announce, around, area, secret, number, tuple(neighbors))
+    return Routing(announce, around, area, secret, number, tuple(neighbors), rip_around, rip_secret)
 
 
 def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
