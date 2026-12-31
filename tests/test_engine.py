@@ -161,8 +161,8 @@ class FakeKernel:
     def remove(self):
         self.script = None
 
-    def set_forwarding(self, on, six=False):
-        self.forwarding, self.six = on, six
+    def set_forwarding(self, on, six=False, times=False):
+        self.forwarding, self.six, self.times = on, six, times
 
     def country_ranges6(self, codes):
         return ()
@@ -262,6 +262,17 @@ class EngineTest(unittest.TestCase):
         token = self.engine.apply(text)["token"]
         self.now += 5
         return self.engine.confirm(token, self.now - 1)["version"]
+
+    def test_connections_carry_times_only_for_records_and_never_in_a_pair(self):
+        ports = {"lan0": {"mode": "static", "address": "10.1.0.2/24"}, "dmz0": {"mode": "static", "address": "10.9.0.1/30"}}
+        records = {"server": "10.1.0.20", "networks": ["lan0"]}
+        both = {"port": "dmz0", "peer": "10.9.0.2", "secret": "s" + "0" * 24, "addresses": {"lan0": {"shared": "10.1.0.1", "other": "10.1.0.3"}}}
+        self.kernel.ports["dmz0"] = []
+        for more, expected in (({}, False), ({"flow_export": records}, True), ({"flow_export": records, "pair": both}, False)):
+            with self.subTest(more):
+                self.engine.apply(json.dumps(lab(interface_addresses=ports, **more)))
+                self.assertIs(self.kernel.times, expected)
+                self.engine.cancel()
 
     def test_devices_stay_in_their_vlan(self):
         text = lab(interfaces={**lab()["interfaces"], "lan0.20": "LAN"}, vlans=[{"name": "guests", "port": "lan0", "id": 20}], device_vlans={"02:00:00:00:00:01": {"vlan": "lan0.20"}},

@@ -295,6 +295,12 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 
 31. 1.4.0~rc13, the same day: a map of the network on the page Devices. Tested in a browser with 19 devices in three networks, a VPN site and a small screen.
 
+32. 1.4.0~rc14, the same day: a fault in a pair of firewalls on Ubuntu 26.04.
+   - The package test failed three times in many runs, because the service of the pair had started again. The cause is in Ubuntu's library, not in our code, but a setting of ours set it off: when the kernel gives connections times, each change of a connection ends conntrackd. With real traffic, a pair on Ubuntu 26.04 would have started again and again, and its addresses would have moved. Ubuntu 24.04 is not affected.
+   - Repeated in a virtual machine with Ubuntu 26.04: with times, a ping was enough. Without times, everything goes on. Connections that were opened with times can still end conntrackd once when they close, after an update.
+   - **Two firewalls with real keepalived and conntrackd:** conntrackd is ended by force. The addresses stay, it starts again, the same connection goes on, and it still goes on when the first firewall loses all its cables afterwards. The connection went on after 3.3 or 6.8 seconds, with and without this fault: that depends on when the device tries again.
+   - Not found: once in many runs, an address stayed on a port in the test with systemd-networkd, and all later tests failed. It did not come back in 5,000 quick changes and about 60 repeats of the test before it. The test now shows what networkd said.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

@@ -272,7 +272,9 @@ def remove() -> None:
     _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\ndestroy table arp {TABLE}\ndestroy table bridge {TABLE}\n")
 
 
-def set_forwarding(on: bool, six: bool = False) -> None:
+def set_forwarding(on: bool, six: bool = False, times: bool = False) -> None:
+    """times: each connection knows when it began, for the records that go to other machines. Never together with a pair:
+    a change of such a connection ends conntrackd of Ubuntu 26.04 (libnetfilter_conntrack 1.1.1 cannot copy ATTR_TIMESTAMP_EVENT)."""
     try:
         if six:
             _FORWARD6.write_text("1", encoding="ascii")  # stays on; without IPv6 in the settings, the rules stop all of it
@@ -280,7 +282,7 @@ def set_forwarding(on: bool, six: bool = False) -> None:
             file.write("1" if on else "0")
         if on and _COUNT.exists():
             _COUNT.write_text("1", encoding="ascii")  # each connection counts its bytes, for the activity page
-            _TIMES.write_text("1", encoding="ascii")  # and knows when it began, for the records that go to other machines
+            _TIMES.write_text("1" if times else "0", encoding="ascii")
     except OSError as error:
         raise KernelError(f"could not change packet forwarding: {error}") from None
 

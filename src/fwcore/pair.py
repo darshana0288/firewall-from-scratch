@@ -158,6 +158,7 @@ class Pair:
         self.status = {"active": False, "since": int(clock()), "seen": None, "same": False, "problem": None}
         self._held: str | None = None  # the addresses that the other one gave out
         self._lock = threading.Lock()
+        self._stops: list[float] = []  # when conntrackd stopped by itself
 
     def _conntrackd(self, *what: str) -> None:
         for option in what:
@@ -178,6 +179,11 @@ class Pair:
             self._change(active)
         if active:  # also after new rules, which start without it
             self._command("nft", "add", "element", "inet", "fwcore", "pair_active", "{ " + ", ".join(map(str, ONLY_ACTIVE)) + " }")
+
+    def share_again(self) -> None:
+        """conntrackd stopped and is new: it knows only what the kernel has. Exchange everything with the other one."""
+        self._stops = [*self._stops[-2:], self._clock()]
+        self._conntrackd(*(("-R", "-B") if self.active else ("-n",)))
 
     def _change(self, active: bool) -> None:
         log.info("this firewall %s now", "works" if active else "waits")
@@ -219,7 +225,9 @@ class Pair:
                 self._held = leases
 
     def say(self) -> None:
-        write_file(self._run / "status.json", json.dumps({**self.status, "second": self.chosen["second"]}), 0o644)
+        often = len(self._stops) == 3 and self._clock() - self._stops[0] < 120
+        problem = self.status["problem"] or ("Open connections are not passed on: conntrackd stops again and again. The rest of the pair works" if often else None)
+        write_file(self._run / "status.json", json.dumps({**self.status, "problem": problem, "second": self.chosen["second"]}), 0o644)
 
 
 def serve(path: str, ask=None) -> None:
@@ -238,11 +246,15 @@ def serve(path: str, ask=None) -> None:
         return
     for name, text in (("keepalived.conf", keepalived(chosen)), ("conntrackd.conf", conntrackd(chosen, RUN))):
         write_file(RUN / name, text, 0o600)
-    (RUN / "conntrackd.lock").unlink(missing_ok=True)  # after a crash
-    programs = [subprocess.Popen(["conntrackd", "-C", str(RUN / "conntrackd.conf")], stdin=subprocess.DEVNULL)]
-    time.sleep(0.5)  # it has to be there when the first change comes
+
+    def follow_connections() -> subprocess.Popen:
+        (RUN / "conntrackd.lock").unlink(missing_ok=True)  # after a crash
+        started = subprocess.Popen(["conntrackd", "-C", str(RUN / "conntrackd.conf")], stdin=subprocess.DEVNULL)
+        time.sleep(0.5)  # it has to be there when the first change comes
+        return started
+    connections, heartbeat = follow_connections(), None
     if chosen["shared"]:
-        programs.append(subprocess.Popen(["keepalived", "-n", "-l", "-f", str(RUN / "keepalived.conf"), "-p", str(RUN / "keepalived.pid"), "-r", str(RUN / "vrrp.pid"), "-c", str(RUN / "checkers.pid")], stdin=subprocess.DEVNULL))
+        heartbeat = subprocess.Popen(["keepalived", "-n", "-l", "-f", str(RUN / "keepalived.conf"), "-p", str(RUN / "keepalived.pid"), "-r", str(RUN / "vrrp.pid"), "-c", str(RUN / "checkers.pid")], stdin=subprocess.DEVNULL)
 
     def answer(what: dict, opened: float) -> dict:
         pair.hold(what.get("leases"))
@@ -280,17 +292,20 @@ def serve(path: str, ask=None) -> None:
     threading.Thread(target=talk, daemon=True).start()
     ended = False
     while not stopping.is_set():
-        if any(program.poll() is not None for program in programs):
-            for program in programs:
-                if program.poll() is not None:
-                    log.error("%s stopped by itself with the code %s", program.args[0], program.returncode)
+        if heartbeat and heartbeat.poll() is not None:
+            log.error("keepalived stopped by itself with the code %s", heartbeat.returncode)
             ended = True
             break
+        if connections.poll() is not None:  # without it, only open connections are at risk. The addresses stay where they are
+            log.error("conntrackd stopped by itself with the code %s and starts again", connections.returncode)
+            connections = follow_connections()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                pair.share_again()
         with contextlib.suppress(subprocess.TimeoutExpired):
             pair.look()
         pair.say()
         stopping.wait(1)
-    for program in reversed(programs):  # keepalived says goodbye, so the other one takes over at once
+    for program in filter(None, (heartbeat, connections)):  # keepalived says goodbye, so the other one takes over at once
         program.terminate()
         try:
             program.wait(8)

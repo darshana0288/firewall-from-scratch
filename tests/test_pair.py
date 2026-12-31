@@ -154,6 +154,24 @@ class PairTest(unittest.TestCase):
         both._change(True)
         self.assertEqual(leases.read_text(), "new\n")
 
+    def test_the_program_for_open_connections_starts_again(self):
+        folder, calls, now = tempfile.TemporaryDirectory(), [], [1000.0]
+        self.addCleanup(folder.cleanup)
+        one = pair.Pair({"second": False, "shared": []}, Path(folder.name), "", lambda *command: calls.append(command[-1]) or True, lambda: now[0])
+
+        def problem():
+            one.say()
+            return json.loads((Path(folder.name) / "status.json").read_text())["problem"]
+        one.share_again()
+        one.active = True
+        one.share_again()
+        self.assertEqual((calls, problem()), (["-n", "-R", "-B"], None))  # the one that waits asks, the one that works tells
+        now[0] += 60
+        one.share_again()
+        self.assertIn("again and again", problem())
+        now[0] += 200
+        self.assertIsNone(problem())
+
 
 if __name__ == "__main__":
     unittest.main()

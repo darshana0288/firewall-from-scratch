@@ -138,7 +138,7 @@ It is used at once. The dashboard warns 30 days before it ends. The private key 
 
 ### Two firewalls (page Network)
 
-If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.
+If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on, some of them only after 7 seconds: that depends on when a device tries again. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.
 
 1. Install the firewall on the second machine. On both, give the port for the cable the zone MGMT and an address: `10.9.0.1/30` on the first one, `10.9.0.2/30` on the second one.
 2. On the second one: **Two firewalls**, **This is the second one**. Enter `10.9.0.1` and a secret, and apply.
@@ -211,7 +211,7 @@ Then choose **Block serious threats**. It reads what is not encrypted, the names
 - **Automatic backups** (Backup): after every change, encrypted with a passphrase, to a WebDAV folder or by email. Keep the passphrase somewhere else. Without it, nobody can read the files. **Restore a backup** reads them.
 - **Users**: a login can end on a day, for example for a contractor.
 
-- **Send records of connections to another machine** (page Alerts): for programs such as ntopng or Elastiflow, as NetFlow 9 or IPFIX. The other machine learns who talked to whom, when, and how much, for the networks you choose.
+- **Send records of connections to another machine** (page Alerts): for programs such as ntopng or Elastiflow, as NetFlow 9 or IPFIX. The other machine learns who talked to whom, when, and how much, for the networks you choose. On a pair of firewalls, a connection counts from when the records first see it, not from when it began.
 - **Passwords on another server** (page Users): a RADIUS server, such as Windows NPS or FreeRADIUS, or a directory with LDAP, such as a Windows domain or OpenLDAP, checks the password of the users you choose. Their role, their last day and the code from the phone stay on this firewall.
   For RADIUS, enter this firewall there as a client, with the same secret. For LDAP, enter the name of the server as it stands in its certificate, how an account is written there (for Windows `{user}@office.lan` with your own domain), and the certificate of your own authority.
   Keep at least one admin with a password on this firewall. If the server is off, the others cannot sign in.

@@ -102,6 +102,9 @@ class PairTest(unittest.TestCase):
                 self.fail(f"{what}: {self.status('a')} {self.status('b')}\n" + "\n".join((self.folder / f"{place}.log").read_text()[-1500:] for place in self.services))
             time.sleep(0.2)
 
+    def connections_followed(self, place):
+        return len(subprocess.run(["pgrep", "-f", f"conntrackd -C {self.folder}/{place}/"], capture_output=True, text=True).stdout.split())
+
     def answers_dhcp(self, place):
         return "67" in run(*inside(place, "nft", "list", "set", "inet", "fwcore", "pair_active")).stdout.split("type inet_service")[1]
 
@@ -129,6 +132,13 @@ class PairTest(unittest.TestCase):
             client.stdin.flush()
             return client.stdout.readline().strip()
         self.assertEqual(talk(), "198.51.100.1")  # the shared address
+        time.sleep(1.5)
+        # The program that passes on the connections stops by itself: the addresses stay, and it starts again.
+        self.assertEqual(self.connections_followed("a"), 1)
+        subprocess.run(["pkill", "-ABRT", "-f", f"conntrackd -C {self.folder}/a/"], check=True)
+        self.until("the program starts again", lambda: "starts again" in (self.folder / "a.log").read_text() and self.connections_followed("a") == 1)
+        time.sleep(2)
+        self.assertEqual((self.services["a"].poll(), self.status("a")["active"], self.status("b")["active"], talk()), (None, True, False, "198.51.100.1"))
         time.sleep(1.5)
         # The first firewall loses its power.
         for port in ("lan-a", "wan-a"):

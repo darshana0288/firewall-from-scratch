@@ -107,8 +107,12 @@ class NetworkdTest(unittest.TestCase):
             file.unlink()
         for name in kernel.UNITS:
             (kernel.DNS_FILES / name).unlink(missing_ok=True)  # there is no systemd here that could stop their services
-        subprocess.run(["networkctl", "reload"], capture_output=True)
+        self.until("networkd", lambda: self.networkd.poll() is not None or subprocess.run(["networkctl", "reload"], capture_output=True).returncode == 0, why=self.networkd_says)
+        self.assertIsNone(self.networkd.poll(), f"networkd ended by itself: {self.networkd_says()}")
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})
+
+    def networkd_says(self):
+        return Path(self.log.name).read_text(errors="replace")[-3000:]
 
     def restarted(self):
         return Engine(self.store, audit=self.audit)
@@ -119,7 +123,7 @@ class NetworkdTest(unittest.TestCase):
     def wait_for(self, expected, seconds=8):
         end = time.monotonic() + seconds
         while {name: self.now()[name] for name in expected} != expected:
-            self.assertLess(time.monotonic(), end, (self.now(), expected))
+            self.assertLess(time.monotonic(), end, (self.now(), expected, self.networkd.poll(), self.networkd_says()))
             time.sleep(0.1)
 
     def apply(self, **addresses):

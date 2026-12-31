@@ -445,7 +445,7 @@ class Engine:
                 self._kernel.load(script)
                 self._timed, self._held, self._six, self._guests = (version, config, rules_on(config, now)), None, None, set()
                 self._let_in(config)
-                self._kernel.set_forwarding(True, bool(config.ipv6))
+                self._kernel.set_forwarding(True, bool(config.ipv6), bool(config.flow_export and not config.pair))
                 if end_connections:
                     self._kernel.end_connections()
             except real_kernel.KernelError:
@@ -968,7 +968,7 @@ class Engine:
     def _activate(self, version: int) -> None:
         config = loads(self._store.read(version))
         self._load(version, config)
-        self._kernel.set_forwarding(True, bool(config.ipv6))
+        self._kernel.set_forwarding(True, bool(config.ipv6), bool(config.flow_export and not config.pair))
 
     def _note(self, event: str, who: dict, detail: str) -> None:
         if self._audit:
