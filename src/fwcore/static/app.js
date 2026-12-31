@@ -685,8 +685,8 @@ function freeVpnAddress() {
 }
 
 // The internet address the firewall has now, when the VPN still names an older one of the same network.
-function movedTo() {
-  const old = draft.vpn.endpoint;
+function movedTo(config = draft) {
+  const old = config.vpn.endpoint;
   if (!/^[0-9.]+$/.test(old)) return "";
   const now = live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/"));
   const near = now.find(([ip, bits]) => Math.floor(toNumber(ip) / 2 ** (32 - bits)) === Math.floor(toNumber(old) / 2 ** (32 - bits)));
@@ -779,12 +779,39 @@ function showVpnFile({ device, file, qr }) {
   ));
 }
 
+/* How the VPN in use is doing: [colour, short text, explanation]. Red: it cannot work like this. Yellow: something is still open. */
+const isConnected = (device) => { const found = vpn.devices.find((d) => d.public_key === device.public_key); return Boolean(found && found.seen) && Date.now() / 1000 - found.seen < 180; };  // it proves its key again every two minutes
+const vpnConnected = () => (active().vpn_devices || []).filter(isConnected);
+function vpnState() {
+  const used = active(), on = used.vpn && used.vpn.enabled !== false, online = vpnConnected().length;
+  if (!used.vpn) return draft.vpn ? ["wait", "Not applied yet", "The VPN is only in your draft. Do the next steps below."] : null;
+  if (!on) return ["", "Off", "No device can connect."];
+  const missing = [!used.vpn_devices.length && "a device", !used.rules.some((r) => r.src_zone === "VPN" && r.action === "allow" && r.enabled !== false) && "a rule that lets it in"].filter(Boolean);
+  if (missing.length) return ["stop", "Not working yet", `The VPN is on, but ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} missing.`];
+  if (online) return ["ok", "Live", `${online} ${online === 1 ? "device" : "devices"} connected`];
+  if (movedTo(used)) return ["stop", "Not reachable", "The internet address of the firewall has changed."];
+  if (privateNet(used.vpn.endpoint)) return ["wait", "Only reachable nearby", "Devices on the internet cannot find it yet. See the next steps."];
+  return ["ok", "Ready", "Set up and on. No device is connected now."];
+}
+function vpnTitle() {
+  const state = vpnState(), online = vpnConnected();
+  if (!state) return h("h1", {}, "VPN");
+  const [tone, text, more] = state;
+  return h("div", { className: "titled" }, h("h1", {}, "VPN"), h("span", { className: `badge ${tone}` }, tone === "ok" ? "\u2713 " : tone ? "! " : "", text), h("small", { className: tone === "stop" ? "deny" : "soft" }, more),
+    online.length > 0 && h("small", { className: "links" }, online.map((d) => h("button", { type: "button", className: "plain reading", ariaLabel: `Open ${d.name}`, onclick: () => showDevice(d.address) }, d.name))));
+}
+// The mark next to VPN in the menu, also for the VPN services in use.
+function vpnMark() {
+  const own = vpnState(), broken = active().vpn_services.filter((s) => { const found = (vpn.services || []).find((other) => other.public_key === s.public_key); return found && !(found.seen && Date.now() / 1000 - found.seen < 200); });
+  const [tone, text] = broken.length && !(own && own[0] === "stop") ? ["stop", `No answer from ${broken.map((s) => s.name).join(", ")}`] : own ? [own[0], own[1] === "Live" ? own[2] : own[1]] : active().vpn_services.length ? ["ok", "Connected"] : [];
+  return text && h("i", { className: `mark ${tone}`, role: "img", ariaLabel: text, title: text });
+}
+
 const amount = (bytes) => bytes < 1e6 ? `${Math.round(bytes / 1e3)}\u00a0KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)}\u00a0MB` : `${(bytes / 1e9).toFixed(1)}\u00a0GB`;
 function lastSeen(device) {
   const found = vpn.devices.find((d) => d.public_key === device.public_key);
   if (!found) return vpnOn() ? "Not applied yet" : "";
-  // A connected device proves its key again every two minutes.
-  return !found.seen ? "Never" : Date.now() / 1000 - found.seen < 180 ? "Connected" : new Date(found.seen * 1000).toLocaleString();
+  return !found.seen ? "Never" : isConnected(device) ? h("span", { className: "allow" }, "Connected") : new Date(found.seen * 1000).toLocaleString();
 }
 function vpnData(device) {
   const found = vpn.devices.find((d) => d.public_key === device.public_key);
@@ -1053,10 +1080,10 @@ const PAGES = {
     ];
   },
   VPN: () => [
-    h("h1", {}, "VPN"),
-    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", [draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")],
-      h("p", {}, !draft.vpn ? "The VPN is not set up yet." : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
-        !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
+    vpnTitle(),
+    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only devices from the list below get in.", h("div", { className: "both" }, draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")),
+      h("p", {}, !draft.vpn ? (active().vpn ? "You deleted the VPN in your draft. It keeps running until you apply." : "The VPN is not set up yet.") : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
+        draft.vpn && !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
     vpnOn() && vpnSteps(),
     draft.vpn && part("Devices", null, vpnOn() && button("Add device", addVpnDevice, "main"),
@@ -1436,7 +1463,7 @@ function render() {
   const frame = h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
       button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain")),
-    h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name))),
+    h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))),
     canChange() ? main : readOnly(main));
   app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));
   const old = app.firstElementChild, view = [page, activityDevice, draft];
@@ -1470,7 +1497,7 @@ async function refresh(background = false) {
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);
   if (["DHCP and DNS", "Network", "Devices", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
-  if (page === "VPN" && live.config && (live.config.vpn || (live.config.vpn_services || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
+  if (live.config && (live.config.vpn || (live.config.vpn_services || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;

@@ -77,6 +77,7 @@ nav svg { flex: none; width: 1.45rem; height: 1.45rem; fill: none; stroke: curre
 main { padding: 1.5rem 1.75rem 4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-content: start; }
 section { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .85rem; min-width: 0; padding: 1.1rem 1.25rem 1.25rem; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
 .head { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; min-height: 2rem; }
+.both { display: flex; flex-wrap: wrap; gap: .5rem; }
 .columns { display: grid; grid-template-columns: 21rem minmax(0, 1fr); gap: 1rem; }
 dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem 1rem; }
 dd { margin: 0; text-align: right; color: var(--soft); overflow-wrap: anywhere; }
@@ -273,6 +274,13 @@ button.name:hover { color: var(--act); background: none; }
 .badge.act { background: var(--act-bg); color: #0057cc; }
 .badge.wait { background: #ffefc2; color: #6b4a00; }
 .badge.stop { background: #fde7e6; color: #a5241f; }
+.titled { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .7rem; }
+.titled .links { display: inline-flex; flex-wrap: wrap; }
+.titled .links button { padding: 0 .35rem; font-size: inherit; }
+nav .mark { width: .6rem; height: .6rem; margin-left: auto; border-radius: 50%; background: #b9bfc6; }
+nav .mark.ok { background: #22a55b; }
+nav .mark.wait { background: #e8a900; }
+nav .mark.stop { background: var(--stop); }
 .badge.ok { background: var(--pass-bg); color: var(--pass); }
 
 /* What is still to do, with a button for each step */

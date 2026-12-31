@@ -11,7 +11,7 @@ const ipNumber = (ip) => ip.split(".").reduce((sum, part) => sum * 256 + Number(
 // Every device that the firewall saw or knows by name, once.
 function allDevices() {
   const found = new Map();
-  for (const d of [...draft.reservations, ...draft.vpn_devices, ...network, ...leases, ...knownDevices()]) {
+  for (const d of [...draft.reservations, ...draft.vpn_devices.map((d) => ({ ...d, online: isConnected(d) })), ...network, ...leases, ...knownDevices()]) {
     const old = found.get(d.address) || {};
     found.set(d.address, { address: d.address, mac: plainMac(old.mac || d.mac), name: old.name || d.name || "", maker: old.maker || d.maker || "", online: old.online || d.online || false, interface: old.interface || d.interface || "" });
   }

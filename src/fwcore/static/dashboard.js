@@ -262,7 +262,8 @@ function devicesPage() {
   if (filter.family && !families.some(([name]) => name === filter.family)) filter.family = "";
   const shown = here.filter((d) => !filter.family || familyOf(d) === filter.family), sum = (d) => used[d.address] ? used[d.address][0] + used[d.address][1] : 0, most = Math.max(1, ...shown.map(sum));
   shown.sort((a, b) => b.online - a.online || sum(b) - sum(a) || nameOf(a.address).localeCompare(nameOf(b.address)));
-  const opened = oneDevice && (all.find((d) => d.address === oneDevice) || dash.devices.find((d) => d.address === oneDevice) || { address: oneDevice, name: "", mac: "", maker: "", interface: "", online: false });
+  const remote = [...draft.vpn_devices, ...(active().vpn_devices || [])].find((d) => d.address === oneDevice);
+  const opened = oneDevice && (remote ? { mac: "", maker: "", ...remote, interface: VPN, online: isConnected(remote) } : all.find((d) => d.address === oneDevice) || dash.devices.find((d) => d.address === oneDevice) || { address: oneDevice, name: "", mac: "", maker: "", interface: "", online: false });
   if (!opened) openedPanel = null;
   const row = (d) => {
     const badges = policyBadges(d), name = nameOf(d.address), busy = now[d.address], waits = Boolean(blockedDevice(d.address)) !== Boolean(blockedDevice(d.address, active()));
