@@ -244,7 +244,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **Sign-in page for guests:** no internet before, internet after the button or a code, an end on time, and a number of devices for each code.
    - **Two firewalls with real keepalived and conntrackd:** the first one loses all its cables in the middle of a connection, and the same connection goes on after 3.4 seconds. When the first one is back, nothing moves. A cable pulled out of the one that works, and a normal stop, also lead to the other one.
    What the tests found: FRRouting could not start in the installed service, because its folder belonged to root. IPv6 addresses stayed on a port after IPv6 was turned off with the networkd of Ubuntu 26.04, and a stopped PPPoE left a file that broke later changes. The FRRouting of Ubuntu 26.04 needs one program more, which takes no settings file; without that, dynamic routing did not start there.
-21. 1.4.0~rc3, the same day: the third part. 334 unit and web tests passed.
+21. 1.4.0~rc3, the same day: the third part. 325 unit and web tests passed.
    - **Websites:** a real certificate authority (a second Caddy) on the internet side checked the name and gave the certificate. Visitors from the internet and from inside got the page over https, and the server saw their address. The real Let's Encrypt was not asked.
    - **Sign-in through RADIUS:** a real FreeRADIUS said yes, no, and nothing with a wrong secret.
    - **OpenVPN with the real program on both sides,** over UDP and TCP: the user reaches the network of the user group and no other, a certificate that the server does not know is refused, and the page sees when somebody leaves.
