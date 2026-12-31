@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore.auth import LOCK_SECONDS, Auth, AuthError, Locked, totp
+from fwcore.auth import LOCK_SECONDS, MAX_FROM_ONE, Auth, AuthError, Ignored, Locked, totp
 
 PASSWORD = "correct horse battery"
 
@@ -170,6 +170,24 @@ class AuthTest(unittest.TestCase):
         self.assertIsNone(self.auth.role("bob"))
         with self.assertRaisesRegex(AuthError, "not valid"):
             self.auth.setup(code)
+
+    def test_too_many_failures_from_one_address(self):
+        self.create()
+        for n in range(MAX_FROM_ONE):
+            with self.assertRaises(Locked if n == MAX_FROM_ONE - 1 else AuthError) as caught:
+                self.auth.login(f"guess{n}", "wrong", "000000", "10.1.0.66")
+            self.assertNotIsInstance(caught.exception, Ignored)
+        with mock.patch.object(self.auth, "_login") as check, self.assertRaisesRegex(Ignored, "from 10.1.0.66. Try again in 15 minutes"):
+            self.auth.login("ana", PASSWORD, self.otp(), "10.1.0.66")
+        check.assert_not_called()
+        self.assertEqual(self.auth.login("ana", PASSWORD, self.otp(), "10.1.0.5"), "ana")
+        self.now += LOCK_SECONDS
+        self.assertEqual(self.auth.login("ana", PASSWORD, self.otp(), "10.1.0.66"), "ana")
+        with mock.patch("fwcore.auth.MAX_SOURCES", 3):
+            for n in range(6):
+                with self.assertRaises(AuthError):
+                    self.auth.login("x", "wrong", "000000", f"10.1.0.{n}")
+        self.assertLessEqual(len(self.auth._sources), 3)
 
     def test_a_lockout_is_per_user_and_does_not_tell_who_exists(self):
         self.create()

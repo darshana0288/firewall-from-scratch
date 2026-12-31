@@ -576,11 +576,13 @@ function editService(name) {
 }
 
 function leaseTable() {
-  if (!leases.length) return h("p", { className: "soft" }, "No device has an address from the firewall yet.");
+  // Not those of a network that is gone.
+  const shown = leases.filter((d) => Object.entries(active().network_services).some(([name, plan]) => plan.dhcp && covers((planned(active(), name) || {}).address || "", d.address, "")));
+  if (!shown.length) return h("p", { className: "soft" }, "No device has an address from the firewall yet.");
   const taken = (d) => draft.reservations.some((r) => r.mac.toLowerCase().replaceAll("-", ":") === d.mac || r.address === d.address);
   return h("div", { className: "scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Name", "Address", "Hardware address", "Valid until", ""].map((t) => h("th", {}, t)))),
-    h("tbody", {}, leases.map((d) => h("tr", {}, h("td", {}, d.name || "Unknown"), h("td", {}, d.address), h("td", {}, d.mac), h("td", {}, new Date(d.expires * 1000).toLocaleString()),
+    h("tbody", {}, shown.map((d) => h("tr", {}, h("td", {}, d.name || "Unknown"), h("td", {}, d.address), h("td", {}, d.mac), h("td", {}, new Date(d.expires * 1000).toLocaleString()),
       h("td", { className: "tools" }, taken(d) ? "Fixed" : button("Always this address", () => edit("reservations", null, { name: d.name || `device-${d.address.split(".")[3]}`, mac: d.mac, address: d.address }), "plain", { ariaLabel: `Always give ${d.address} to this device` })))))));
 }
 

@@ -27,6 +27,10 @@ def render(config: Config) -> dict[str, str]:
         "local=/lan/",
         "cache-size=2000",
     ]
+    if not any(server.is_private for server in config.dns_servers):
+        # A site on the internet must not lead a browser to a device in our networks ("DNS rebinding"). A DNS server that
+        # the admin chose inside may name such devices. Plex uses these answers on purpose.
+        lines += ["stop-dns-rebind", "rebind-domain-ok=/plex.direct/"]
     if config.secure_dns:
         lines += ["no-resolv", f"server=127.0.0.1#{SECURE_DNS_PORT}"]
     elif config.dns_servers:

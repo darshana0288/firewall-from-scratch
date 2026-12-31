@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fwcore import helper, monitor, web
 from fwcore.audit import Audit
+from fwcore.auth import MAX_FROM_ONE as MAX_FAILED
 from fwcore.auth import totp
 from fwcore.engine import Engine
 from fwcore.store import Store
@@ -90,6 +91,36 @@ class WebTest(unittest.TestCase):
 
     def events(self):
         return [e["event"] for e in self.request("GET", "/api/audit")[1]]
+
+    def test_failed_logins_from_one_address_do_not_fill_the_record(self):
+        self.sign_in()
+        for n in range(MAX_FAILED + 5):
+            self.assertEqual(self.post("/api/login", {"user": f"guess{n}", "password": "wrong", "otp": "000000"})[0], 403)
+        self.assertIn("from 127.0.0.1. Try again", self.post("/api/login", {"user": "ana", "password": PASSWORD, "otp": self.otp()})[1]["error"])
+        events = self.events()
+        self.assertEqual((events.count("login failed"), events.count("locked")), (MAX_FAILED - 1, 1))
+
+    def test_an_unexpected_error_gets_an_answer_and_a_log_entry(self):
+        self.sign_in()
+        with mock.patch.object(self.server.auth, "users", side_effect=RuntimeError("broken")), self.assertLogs("fwcore", "ERROR") as logged:
+            status, data = self.request("GET", "/api/users")
+        self.assertEqual(status, 500)
+        self.assertNotIn("broken", data["error"])
+        self.assertIn("broken", logged.output[0])
+
+    def test_one_address_cannot_take_every_connection(self):
+        def opened(address):
+            ours, theirs = socket.socketpair()
+            self.addCleanup(ours.close)
+            with mock.patch("http.server.ThreadingHTTPServer.process_request"):
+                self.server.process_request(theirs, (address, 1))
+            self.addCleanup(theirs.close)
+            return theirs.fileno() != -1
+        self.assertEqual([opened("10.1.0.66") for _ in range(web.MAX_FROM_ONE + 2)].count(True), web.MAX_FROM_ONE)
+        self.assertTrue(opened("10.1.0.5"))
+        for _ in range(web.MAX_FROM_ONE):
+            self.server._leave(("10.1.0.66", 1))
+        self.assertTrue(opened("10.1.0.66"))
 
     def test_nothing_works_without_login(self):
         for path in ("/api/overview", "/api/audit", "/api/traffic"):

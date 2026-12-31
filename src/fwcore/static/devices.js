@@ -15,7 +15,9 @@ function allDevices() {
     const old = found.get(d.address) || {};
     found.set(d.address, { address: d.address, mac: plainMac(old.mac || d.mac), name: old.name || d.name || "", maker: old.maker || d.maker || "", online: old.online || d.online || false, interface: old.interface || d.interface || "" });
   }
-  return [...found.values()].filter((d) => !d.interface || active().interfaces[d.interface] !== "WAN").sort((a, b) => b.online - a.online || Boolean(b.name) - Boolean(a.name) || a.name.localeCompare(b.name) || ipNumber(a.address) - ipNumber(b.address));
+  // The firewall still remembers the old address of a device for a while after it moved to its VLAN.
+  const all = [...found.values()], moved = (d) => { const placed = placedVlan(d, active()); return placed && d.interface !== placed.vlan && all.some((other) => other.mac === d.mac && other.interface === placed.vlan); };
+  return all.filter((d) => !moved(d)).filter((d) => !d.interface || active().interfaces[d.interface] !== "WAN").sort((a, b) => b.online - a.online || Boolean(b.name) - Boolean(a.name) || a.name.localeCompare(b.name) || ipNumber(a.address) - ipNumber(b.address));
 }
 const macOf = (address) => (allDevices().find((d) => d.address === address) || {}).mac || "";
 

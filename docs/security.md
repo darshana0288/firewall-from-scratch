@@ -8,7 +8,10 @@ The rules on the machine, the logins, and access from one zone to another.
 
 | Threat | Answer | What remains |
 | --- | --- | --- |
-| Guessing the login | Argon2id password, single-use phone codes, 15-minute lock per user after 5 failures. A name that does not exist gets the same answers | Someone on LAN or MGMT can lock a user out on purpose. `sudo fwctl unlock` ends it. |
+| Guessing the login | Argon2id password, single-use phone codes, 15-minute lock per user after 5 failures, and per address after 20. A name that does not exist gets the same answers | Someone on LAN or MGMT can lock a user out on purpose. `sudo fwctl unlock` ends the lock of the users. The one of an address ends by itself, or with `sudo systemctl restart fwcore-web`. |
+| One device keeps the page busy, so nobody else gets in | At most 24 of the 64 connections for one address. After 20 failed logins its tries are refused without checking a password or writing to the history | Several devices together can still do it |
+| A site on the internet leads a browser to a device inside (DNS rebinding) | The DNS server gives no answers from the internet that name a private address. Exception: Plex | Off when you chose a DNS server with a private address, because it may name your own devices |
+| A mistake in one service is used against the machine | Each service runs with the fewest rights it needs: its own user, no new rights, a read-only system, no other kinds of system calls, no kernel settings | The privileged helper has to run as root, with only the rights for the network |
 | Another website sends changes through the admin's browser | Origin check, separate token per session, `SameSite=Strict` cookie, JSON only | None known |
 | Script injected through a name | Names have a narrow pattern, the page never builds HTML from text, strict Content-Security-Policy | None known |
 | Text smuggled into the ruleset | Every value is parsed to a number or checked against a pattern before it is compiled | None known |

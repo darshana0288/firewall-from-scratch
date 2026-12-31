@@ -195,6 +195,31 @@ class ServiceTest(NetLab):
 
 @needs_root
 @unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
+class RebindTest(NetLab):
+    """A name on the internet that leads to an address inside gets no answer."""
+
+    start, ask = ServiceTest.__dict__["start"], ServiceTest.ask
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.folder.chmod(0o755)
+        cls.start("wan", "bind-dynamic\nno-hosts\nno-resolv\naddress=/site.example/9.9.9.9\naddress=/evil.example/10.2.0.10\naddress=/home.plex.direct/10.1.0.40\n")
+        text = render(parse(lab(**{**SERVICES, "dns_servers": ["9.9.9.9"]})))[DNS_FILE].replace("server=9.9.9.9", f"server={WAN}")
+        cls.start("fw", text.replace(LEASES, str(cls.folder / "leases")).replace(SCRIPT, str(ROOT / "packaging" / "lease-seen")))
+
+    def test_only_addresses_of_the_internet_come_back(self):
+        run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(lab(**SERVICES))))
+        found = {name: self.ask("lan", "dns", "10.1.0.1", name) for name in ("site.example", "evil.example", "home.plex.direct")}
+        self.assertEqual((found["site.example"], found["home.plex.direct"]), ("9.9.9.9", "10.1.0.40"))
+        self.assertNotIn("10.", found["evil.example"])
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("dnsmasq"), "needs dnsmasq")
 class FilterTest(ServiceTest):
     """The same, with the DNS filter in front, as the service runs it."""
 

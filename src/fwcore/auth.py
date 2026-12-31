@@ -19,9 +19,10 @@ from .store import write_file
 
 MAX_FAILURES = 5
 LOCK_SECONDS = 15 * 60
+MAX_FROM_ONE = 20  # failed logins from one address in that time, whatever the names
 SETUP_SECONDS = 24 * 3600
 ROLES = ("Auditor", "Operator", "Admin")  # each may do what the ones before it may do
-MAX_STRANGERS = 1000
+MAX_STRANGERS = MAX_SOURCES = 1000
 _HASHER = PasswordHasher(time_cost=3, memory_cost=64 * 1024, parallelism=1)
 _USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 
@@ -32,6 +33,10 @@ class AuthError(RuntimeError):
 
 class Locked(AuthError):
     """This failure started a lockout."""
+
+
+class Ignored(AuthError):
+    """This address failed too often. Nothing was checked, and nothing needs a record."""
 
 
 def totp(secret: str, step: int) -> str:
@@ -51,6 +56,7 @@ class Auth:
         self._mutex = threading.Lock()
         self._decoy = _HASHER.hash(secrets.token_urlsafe(16))
         self._strangers: dict[str, dict] = {}  # failed logins with names that do not exist
+        self._sources: dict[str, list[float]] = {}  # when the logins from each address failed
 
     def _load(self) -> dict:
         for name in ("users.json", "account.json"):
@@ -189,34 +195,52 @@ class Auth:
                 found = step
         return found
 
-    def login(self, user, password, otp) -> str:
+    def login(self, user, password, otp, source: str = "") -> str:
+        """The name of the user. Too many failures from one address end its tries, so it cannot fill the record or keep this check busy."""
         with self._mutex:
-            data = self._load()
-            if not data["users"]:
-                raise AuthError("There is no admin yet. On the firewall, run: sudo fwctl setup-code")
-            account = data["users"].get(user) if isinstance(user, str) else None
-            # A name that does not exist gets the same answers, also the lockout, and the same work.
-            entry = account or self._stranger(str(user)[:64])
-            left = entry["locked_until"] - self._clock()
-            if left > 0:
-                raise AuthError(f"Too many failed logins. Try again in {math.ceil(left / 60)} minutes")
+            now = self._clock()
+            failed = [t for t in self._sources.get(source, []) if 0 <= now - t < LOCK_SECONDS]
+            if len(failed) >= MAX_FROM_ONE:
+                raise Ignored(f"Too many failed logins from {source}. Try again in {math.ceil((failed[0] + LOCK_SECONDS - now) / 60)} minutes")
             try:
-                good = isinstance(password, str) and len(password) <= 128 and _HASHER.verify(entry["password"], password)
-            except (VerificationError, InvalidHash):
-                good = False
-            step = self._step(entry["secret"], otp, entry["last_step"])
-            if account and good and step is not None:
-                account.update(last_step=step, failures=0)
-                self._save(data)
-                return user
-            entry["failures"] += 1
-            locked = entry["failures"] >= MAX_FAILURES
-            if locked:
-                entry.update(failures=0, locked_until=self._clock() + LOCK_SECONDS)
+                return self._login(user, password, otp)
+            except AuthError:
+                if source:
+                    self._sources.pop(source, None)
+                    if len(self._sources) >= MAX_SOURCES:
+                        del self._sources[next(iter(self._sources))]
+                    self._sources[source] = [*failed, now]
+                    if len(failed) + 1 == MAX_FROM_ONE:
+                        raise Locked("Too many failed logins from this address. Try again in 15 minutes") from None
+                raise
+
+    def _login(self, user, password, otp) -> str:
+        data = self._load()
+        if not data["users"]:
+            raise AuthError("There is no admin yet. On the firewall, run: sudo fwctl setup-code")
+        account = data["users"].get(user) if isinstance(user, str) else None
+        # A name that does not exist gets the same answers, also the lockout, and the same work.
+        entry = account or self._stranger(str(user)[:64])
+        left = entry["locked_until"] - self._clock()
+        if left > 0:
+            raise AuthError(f"Too many failed logins. Try again in {math.ceil(left / 60)} minutes")
+        try:
+            good = isinstance(password, str) and len(password) <= 128 and _HASHER.verify(entry["password"], password)
+        except (VerificationError, InvalidHash):
+            good = False
+        step = self._step(entry["secret"], otp, entry["last_step"])
+        if account and good and step is not None:
+            account.update(last_step=step, failures=0)
             self._save(data)
-            if locked:
-                raise Locked("Too many failed logins. Try again in 15 minutes")
-            raise AuthError("Wrong user name, password or code. Each phone code works only once")
+            return user
+        entry["failures"] += 1
+        locked = entry["failures"] >= MAX_FAILURES
+        if locked:
+            entry.update(failures=0, locked_until=self._clock() + LOCK_SECONDS)
+        self._save(data)
+        if locked:
+            raise Locked("Too many failed logins. Try again in 15 minutes")
+        raise AuthError("Wrong user name, password or code. Each phone code works only once")
 
     def _stranger(self, name: str) -> dict:
         if name not in self._strangers and len(self._strangers) >= MAX_STRANGERS:

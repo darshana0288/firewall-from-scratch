@@ -255,7 +255,8 @@ then stay open for 5 minutes), and a yes each time. The history shows who used t
 | It still does not load | On the console: `sudo fwctl status`, then `sudo fwctl recover` to load the last confirmed version. |
 | You confirmed a change that locks you out | On the console: `sudo fwctl restore`. Then open the link it prints, or use the last resort below. |
 | Last resort | On the console: `sudo fwctl recover --disable`. This removes all rules and stops routing. **The machine is then unprotected.** Bring back a good version from History. |
-| "Too many failed logins" | Wait 15 minutes, or on the console: `sudo fwctl unlock`. |
+| "Too many failed logins" | Wait 15 minutes, or on the console: `sudo fwctl unlock`. If it says "from" and an address: `sudo systemctl restart fwcore-web`. |
+| A name on the internet for a device inside gives no address | On purpose: such answers can be used to attack devices inside (DNS rebinding). Enter the DNS server that knows the name as your own DNS server, or reserve the address, and use the name with `.lan`. |
 | Lost phone or password | Another admin makes a **New login link** for you. If there is none, on the console: `sudo fwctl setup-code`. It makes a new admin, or replaces your login if you enter your own name. |
 | A device has no internet | Look in the **Log** for its address. "No rule allows it" means step 4 is missing. If nothing is listed, check its address and gateway. |
 | One site or app stopped working | Look on **Ad blocking**, under **Last blocked**, and choose **Allow**. To undo it, choose **Block again** under **Allowed sites**. |

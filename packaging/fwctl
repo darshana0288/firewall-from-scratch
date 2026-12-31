@@ -1,3 +1,4 @@
 #!/bin/sh
 export PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1
-exec /usr/bin/python3 -m fwcore "$@"
+# -P: never load code from the folder where someone runs this with sudo.
+exec /usr/bin/python3 -P -m fwcore "$@"

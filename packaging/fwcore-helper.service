@@ -19,6 +19,16 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
 ProtectSystem=strict
 ReadWritePaths=/etc/systemd/network /etc/fwcore
 ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
 PrivateTmp=yes
 
 [Install]

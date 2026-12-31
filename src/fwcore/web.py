@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import socket
@@ -9,6 +10,7 @@ import ssl
 import subprocess
 import threading
 import time
+from collections import Counter
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +18,7 @@ from pathlib import Path
 import segno
 
 from . import __version__, countries, page, speedtest, terminal
-from .auth import ROLES, Auth, AuthError, Locked
+from .auth import ROLES, Auth, AuthError, Ignored, Locked
 from .compiler import compile_config
 from .diff import compare
 from .engine import DEFAULT_SECONDS, MAX_ENTRIES, ApplyError
@@ -29,7 +31,7 @@ from .vpn import device_file, read_service
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
 MAX_BODY = 1024 * 1024
-MAX_CONNECTIONS = 64
+MAX_CONNECTIONS, MAX_FROM_ONE = 64, 24  # in all, and from one address
 COOKIE = "__Host-fwcore"
 _STATIC = Path(__file__).parent / "static"
 FILES = {
@@ -47,6 +49,7 @@ _POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+log = logging.getLogger("fwcore")
 
 
 class Sessions:
@@ -213,6 +216,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(409, {"error": str(error)})
         except AuthError as error:
             self._json(403, {"error": str(error)})
+        except (ConnectionError, TimeoutError, ssl.SSLError):
+            raise  # the browser went away
+        except Exception:
+            log.exception("%s %s failed", method, self.path if action else "a request")
+            self._json(500, {"error": "Something went wrong on the firewall. The system log says more: journalctl -u fwcore-web"})
 
     def _token(self) -> str | None:
         try:
@@ -264,7 +272,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def login(self, data):
         try:
-            user = self.server.auth.login(*(data.get(k) for k in ("user", "password", "otp")))
+            user = self.server.auth.login(*(data.get(k) for k in ("user", "password", "otp")), self.client_address[0])
+        except Ignored:
+            raise
         except AuthError as error:
             self._record("locked" if isinstance(error, Locked) else "login failed", data.get("user"))
             raise
@@ -564,17 +574,31 @@ class _Server(ThreadingHTTPServer):
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
             return self.shutdown_request(request)
+        with self.counting:
+            full = self.clients[address[0]] >= MAX_FROM_ONE  # so one device cannot keep everyone else out
+            self.clients[address[0]] += 1
         try:
-            super().process_request(request, address)
+            if full:
+                self.shutdown_request(request)
+                self._leave(address)
+            else:
+                super().process_request(request, address)
         except BaseException:
-            self.slots.release()
+            self._leave(address)
             raise
+
+    def _leave(self, address):
+        with self.counting:
+            self.clients[address[0]] -= 1
+            if not self.clients[address[0]]:
+                del self.clients[address[0]]
+        self.slots.release()
 
     def process_request_thread(self, request, address):
         try:
             super().process_request_thread(request, address)
         finally:
-            self.slots.release()
+            self._leave(address)
 
     def handle_error(self, request, address):
         pass  # broken connections and failed handshakes are normal
@@ -593,4 +617,5 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     server.open_connections = set()
     server.fresh_until = 0.0  # while a change waits for a confirm
     server.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+    server.clients, server.counting = Counter(), threading.Lock()
     return server
