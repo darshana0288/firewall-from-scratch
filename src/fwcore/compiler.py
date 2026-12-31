@@ -79,8 +79,7 @@ def _emit(match: list[str], verdict: str, comment: str, log: str | None) -> list
 
 
 def _filter_rule(config: Config, rule: Rule) -> list[str]:
-    inside = config.zone_interfaces(rule.src_zone)
-    outside = config.zone_interfaces(rule.dst_zone)
+    inside, outside = config.rule_ports(rule)
     if not rule.enabled or not inside or not outside:
         return []
     lines = []
@@ -203,7 +202,7 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
             lines += [f"{source} {out(wan)} return"] if wan else []
             lines += page([source], "deny *guest" if config.blocked else None)
     for rule in config.rules:
-        zone, to = config.zone_interfaces(rule.src_zone), config.zone_interfaces(rule.dst_zone)
+        zone, to = config.rule_ports(rule)
         if not rule.enabled or not zone or not to or rule.src_zone == "WAN" or now is not None and rule.schedule and not is_on(rule.schedule, now):
             continue
         if rule.services and not any(service.protocol == "tcp" and any(low <= port <= high for low, high in service.ports) for service in rule.services):
@@ -474,9 +473,12 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
     for rule in config.rules:
         if not rule.enabled or rule.dst_zone != "WAN" or now is not None and rule.schedule and not is_on(rule.schedule, now):
             continue
+        inside_ports, wan_ports = config.rule_ports(rule)
+        if config.ipv6.port not in wan_ports:
+            continue
         # What names single devices counts for IPv4. A device that must not do something has no IPv6 at all (see ipv6.py).
         anyone = not rule.source and not rule.source_macs and not rule.source_lists or rule.source_lists and rule.action != "allow"
-        who = [name for name in networks if config.interfaces[name] == rule.src_zone and (anyone or ipv6.covers(config, name, rule.source))]
+        who = [name for name in networks if name in inside_ports and (anyone or ipv6.covers(config, name, rule.source))]
         to = [[]] if not rule.destination and not rule.destination_lists or rule.destination == ((0, MAX_IP),) else []
         for number, entry in enumerate(config.address_lists):
             if who and entry.name in rule.destination_lists:

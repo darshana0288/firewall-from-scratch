@@ -38,7 +38,7 @@ def networks(config: Config) -> list[str]:
 
 def _held(config: Config, name: str) -> tuple[list[Range], set[str]]:
     """(addresses, hardware addresses) in this network with settings of their own."""
-    denied = [rule for rule in config.rules if rule.enabled and rule.action != "allow" and rule.dst_zone == "WAN" and rule.src_zone == config.interfaces[name]]
+    denied = [rule for rule in config.rules if rule.enabled and rule.action != "allow" and rule.dst_zone == "WAN" and name in config.rule_ports(rule)[0]]
     parts = [(rule.source, rule.source_macs) for rule in denied]
     parts += [(choice.source, choice.source_macs) for choice in config.wan_choices]
     parts = [(() if covers(config, name, ranges) else ranges, macs) for ranges, macs in parts]

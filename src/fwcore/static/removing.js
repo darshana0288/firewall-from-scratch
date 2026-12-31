@@ -160,6 +160,10 @@ function takeNetworkAway(name, network, notes, home = null) {
       notes.push(`${title} “${item.name}” ${only ? "is deleted, because it was only for this" : "stays, without it"}.`);
     }
   }
+  for (const r of draft.rules) {
+    const lists = [r.from_networks || [], r.to_networks || []].filter((list) => list.includes(name));
+    if (lists.length) notes.push(`The rule “${r.name}” ${lists.some((list) => list.length === 1) ? "is deleted, because it was only for this" : "stays, without it"}.`);
+  }
   moveVlan(name);
   if (!Object.keys(draft.network_services).length && !(name !== VPN && vpnOn())) {
     draft.friction = draft.friction.filter((d) => {

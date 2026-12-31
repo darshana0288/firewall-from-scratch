@@ -52,6 +52,13 @@ class TrafficTest(NetLab):
         self.assertOpen("lan", WAN, 443, source=LAN)
         self.assertBlocked("lan", WAN, 443, source=SECOND_PC, reason="OSError")
 
+    def test_a_rule_for_one_network_of_a_zone(self):
+        """Two networks in the zone LAN; the rule names only one of them."""
+        self.load(lab(interfaces={**LAB["interfaces"], "mgmt0": "LAN"}, port_forwards=[], rules=[
+            {"name": "one", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow", "from_networks": ["mgmt0"], "to_networks": ["wan0"]}]))
+        self.assertOpen("mgmt", WAN, 9999)
+        self.assertBlocked("lan", WAN, 9999)
+
     def test_management_only_from_lan_and_mgmt(self):
         self.load()
         self.check_all([(self.assertOpen if ns in ("lan", "mgmt") else self.assertBlocked, ns, f"{v4}.1", 443)

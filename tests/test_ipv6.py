@@ -33,6 +33,14 @@ class Ipv6Test(unittest.TestCase):
     def names(self, chosen, known=KNOWN):
         return sorted(mac[-1] for _, mac in ipv6.allowed(chosen, known))
 
+    def test_a_rule_for_a_part_of_a_zone(self):
+        self.assertIn("rule r", chain(compile_config(config(rules=[rule(from_networks=["lan0"], to_networks=["wan0"])]))))
+        two = {"lan0": "LAN", "lan1": "LAN", "dmz0": "DMZ", "mgmt0": "MGMT", "wan0": "WAN", "wan1": "WAN"}
+        for part in ({"from_networks": ["lan1"]}, {"to_networks": ["wan1"]}):
+            self.assertNotIn("rule r", chain(compile_config(config(interfaces=two, rules=[rule(**part)]))))
+        # A block rule for another network takes IPv6 from nobody here.
+        self.assertEqual(self.names(config(interfaces=two, rules=[rule(action="deny", source=["blocked-pc"], from_networks=["lan1"])])), ["1", "2"])
+
     def test_who_may_use_it(self):
         self.assertEqual(self.names(config()), ["1", "2"])
         self.assertEqual(self.names(config(["lan0", "dmz0"])), ["1", "2", "3"])

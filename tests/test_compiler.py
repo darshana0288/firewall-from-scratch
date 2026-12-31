@@ -39,6 +39,15 @@ class CompilerTest(unittest.TestCase):
         self.assertLess(body.index("rule block-pc-web"), body.index("rule lan-to-internet"))
         self.assertLess(body.index("rule lan-to-dmz-web"), body.index("forward public-web"))
 
+    def test_rule_for_a_part_of_a_zone(self):
+        ports = {"lan0": "LAN", "lan1": "LAN", "wan0": "WAN", "wan1": "WAN"}
+        out = chain(text(lab(interfaces=ports, rules=[rule(from_networks=["lan1"], to_networks=["wan0"])])), "forward")
+        self.assertIn('iifname "lan1" oifname "wan0"', out.replace("{ ", "").replace(" }", ""))
+        self.assertNotIn("lan0", "".join(line for line in out.splitlines() if "rule r" in line))
+        for wrong in ({"from_networks": ["wan0"]}, {"to_networks": ["lan0"]}, {"from_networks": ["eth9"]}, {"from_networks": "lan0"}):
+            with self.assertRaises(ConfigError):
+                parse(lab(interfaces=ports, rules=[rule(**wrong)]))
+
     def test_log_does_not_carry_the_verdict(self):
         lines = [l for l in text(LAB).splitlines() if "limit rate" in l]
         self.assertTrue(lines)

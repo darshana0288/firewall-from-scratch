@@ -204,6 +204,11 @@ function moveVlan(from, to = null) {
     if (item.vlan === from && to) item.vlan = to;
     else if (item.vlan === from) delete draft.device_vlans[mac];
   }
+  draft.rules = draft.rules.filter((r) => ["from_networks", "to_networks"].every((key) => {
+    if (!(r[key] || []).includes(from)) return true;
+    r[key] = r[key].flatMap((name) => name !== from ? name : to || []);
+    return r[key].length;  // an empty list would mean the whole zone
+  }));
   for (const s of [...draft.vpn_sites, ...draft.ipsec_sites]) if ((s.ours || []).includes(from)) s.ours = s.ours.flatMap((name) => name !== from ? name : to || []);
   draft.ipsec_sites = draft.ipsec_sites.filter((s) => s.ours.length);
   if (draft.routing) {
@@ -264,6 +269,8 @@ const KINDS = {
     title: "rule", fields: [NAME, zone("src_zone", "From"), zone("dst_zone", "To"),
       { key: "source", label: "Source devices", type: "devices", lists: true, hint: "Devices, groups and address lists. Empty means any" },
       { key: "destination", label: "Destination devices", type: "devices", lists: true, macs: false, hint: "Empty means any" },
+      { key: "from_networks", label: "Only from these networks", type: "networks", wan: true, hint: "For a rule about a part of the zone. None ticked means the whole zone" },
+      { key: "to_networks", label: "Only to these networks", type: "networks", wan: true, hint: "None ticked means the whole zone" },
       { key: "services", label: "Services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means any" },
       { key: "action", label: "What to do", type: "select", options: () => Object.entries(ACTIONS) },
       { key: "schedule", label: "When", type: "schedule" },
@@ -457,8 +464,8 @@ const slowSites = (d) => [...(d.apps || []), ...(d.sites || [])];
 function control(spec, value, item = {}) {
   if (spec.type === "scope") return scopeControl(spec, item);
   if (spec.type === "sites") return null;
-  if (spec.type === "networks") return h("fieldset", {}, h("legend", {}, spec.label), h("div", { className: "choices" }, Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] !== "WAN" && !(spec.cable && name === VPN)).sort()
-    .map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || []).includes(name) }), networkName(name)))));
+  if (spec.type === "networks") return h("fieldset", {}, h("legend", {}, spec.label), h("div", { className: "choices" }, Object.keys(draft.interfaces).filter((name) => (spec.wan || draft.interfaces[name] !== "WAN") && !(spec.cable && name === VPN)).sort()
+    .map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || []).includes(name) }), networkName(name)))), spec.hint && h("span", { className: "hint" }, spec.hint));
   if (spec.type === "devices" && item.address) value = slowDevices(item);
   if (spec.type === "schedule") return scheduleControl(spec, value);
   if (spec.type === "bool") return h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, checked: value ?? spec.initial ?? false }), spec.label);
@@ -1043,7 +1050,7 @@ const PAGES = {
     h("div", { className: "head" }, h("h1", {}, "Rules"), button("Add rule", () => edit("rules"), "main")),
     h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides, so a new rule that blocks goes on top. Traffic that matches no rule is blocked."),
       table("rules", [
-        ["Name", (r) => r.name], ["Direction", (r) => `${r.src_zone} to ${r.dst_zone}`], ["Source", (r) => shownDevices(r.source)],
+        ["Name", (r) => r.name], ["Direction", (r) => `${[r.src_zone, ...(r.from_networks || []).map(networkName)].join(", ")} to ${[r.dst_zone, ...(r.to_networks || []).map(networkName)].join(", ")}`], ["Source", (r) => shownDevices(r.source)],
         ["Destination", (r) => shownDevices(r.destination)], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
         ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
       ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
@@ -1275,7 +1282,7 @@ function labelOf(section, key) {
 }
 
 // The names of ports and pictures as a person knows them.
-const inWords = (key, value) => key === "networks" && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? kindName(value) : key === "vlan" && value ? networkName(value) : key === "by" && value ? { switch: "Switch or access point", firewall: "This firewall" }[value] : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
+const inWords = (key, value) => ["networks", "from_networks", "to_networks"].includes(key) && Array.isArray(value) ? value.map(networkName) : key === "kind" && value ? kindName(value) : key === "vlan" && value ? networkName(value) : key === "by" && value ? { switch: "Switch or access point", firewall: "This firewall" }[value] : key === "access" ? { open: "Everything works, except what is blocked", only: "Only the chosen apps and sites work" }[value] || value : value;
 
 function changeList(changes, undo = null) {
   if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");

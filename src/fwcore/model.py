@@ -88,6 +88,8 @@ class Rule:
     source_macs: tuple[str, ...] = ()  # a device matches by either one
     source_lists: tuple[str, ...] = ()  # and by the address lists from the internet
     destination_lists: tuple[str, ...] = ()
+    from_networks: tuple[str, ...] = ()  # only these ports of the zone; empty means all of them
+    to_networks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -715,6 +717,11 @@ class Config:
 
     def zone_interfaces(self, zone: str) -> list[str]:
         return sorted(name for name, z in self.interfaces.items() if z == zone)
+
+    def rule_ports(self, rule: Rule) -> tuple[list[str], list[str]]:
+        """The ports that a rule is about: where traffic comes in, and where it leaves."""
+        return ([name for name in self.zone_interfaces(rule.src_zone) if not rule.from_networks or name in rule.from_networks],
+                [name for name in self.zone_interfaces(rule.dst_zone) if not rule.to_networks or name in rule.to_networks])
 
 
 def merge(ranges) -> tuple[Range, ...]:
@@ -1872,6 +1879,16 @@ def _speeds(item: dict, label: str) -> None:
         raise ConfigError(f"{label}: together must be true or false")
 
 
+def _in_zone(items, zone, interfaces: dict[str, str], where: str) -> tuple[str, ...]:
+    """The ports that a rule is limited to. They must be in its zone, or the rule would do nothing without a word."""
+    for name in _list(items, where):
+        if not isinstance(name, str) or name not in interfaces:
+            raise ConfigError(f"{where}: {name!r} is not one of your networks or ports")
+        if interfaces[name] != zone:
+            raise ConfigError(f"{where}: {name} is in the zone {interfaces[name]}, but this side of the rule is for {zone}. Untick it, or choose the other zone")
+    return tuple(sorted(set(items)))
+
+
 def _inside(items, interfaces: dict[str, str], label: str) -> tuple[str, ...]:
     """Networks by the name of their port."""
     for name in _list(items, f"{label}: networks"):
@@ -2227,7 +2244,7 @@ def parse(data) -> Config:
             item,
             label,
             ("name", "src_zone", "dst_zone", "action"),
-            {"source": [], "destination": [], "services": [], "log": False, "enabled": True, "schedule": None},
+            {"source": [], "destination": [], "services": [], "log": False, "enabled": True, "schedule": None, "from_networks": [], "to_networks": []},
         )
         source_lists, plain = with_lists(item["source"], f"{label}: source")
         source, source_macs = _devices(plain, addresses, f"{label}: source")
@@ -2245,6 +2262,8 @@ def parse(data) -> Config:
                 destination=destination,
                 source_lists=source_lists,
                 destination_lists=destination_lists,
+                from_networks=_in_zone(item["from_networks"], item["src_zone"], interfaces, f"{label}: only from"),
+                to_networks=_in_zone(item["to_networks"], item["dst_zone"], interfaces, f"{label}: only to"),
                 services=_resolve(item["services"], services, f"{label}.services"),
                 action=_choice(item["action"], f"{label}.action", ACTIONS),
                 log=_bool(item["log"], f"{label}.log"),

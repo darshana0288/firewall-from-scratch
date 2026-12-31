@@ -13,7 +13,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | pfSense | Here | Notes |
 | --- | --- | --- |
 | Stateful filtering, IPv4 and IPv6 | Yes | IPv6 is new in 1.4. Rules for whole networks count for both. A device with rules or limits of its own stays on IPv4 |
-| Floating rules | Partly | Rules go from zone to zone. There are none for a single port or direction |
+| Floating rules | Partly | A rule can name single networks or internet ports on both sides. There is no rule for several zones at once, and none for traffic of the firewall itself |
 | Default deny, protection against locking yourself out | Yes | Every change is taken back after 90 seconds if the page does not reach the firewall |
 | Blocking false senders, private and reserved networks | Yes, new | Network, Protection of the internet ports |
 | Aliases for addresses, networks, ports | Yes | Objects: addresses, groups, services |
