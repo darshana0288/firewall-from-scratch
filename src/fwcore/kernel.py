@@ -29,6 +29,7 @@ from .model import SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .page import PAGE_FILE
+from .portal import ENDED_FILE, PORTAL_FILE, SESSIONS
 from .pppoe import PPPOE_FILE
 from .pppoe import RUN as PPPOE_RUN
 from .reporter import REPORT_FILE, SECRETS
@@ -46,7 +47,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -99,6 +100,40 @@ def hold(addresses: set[str], macs: set[str] = frozenset(), sites: set[tuple[str
         if found:
             script += f"add element inet {TABLE} {name} {{ {', '.join(sorted(found))} }}\n"
     _nft("-f", "-", script=script)
+
+
+def let_in(devices: set[tuple[str, str]]) -> None:
+    """Only these devices, as (network, hardware address), are signed in."""
+    script = f"flush set inet {TABLE} signed_in\n"
+    if devices:
+        script += f"add element inet {TABLE} signed_in {{ {', '.join(f'{chr(34)}{port}{chr(34)} . {mac}' for port, mac in sorted(devices))} }}\n"
+    _nft("-f", "-", script=script)
+
+
+def guests() -> list[dict]:
+    """The devices that signed in, as the service without rights wrote it down."""
+    try:
+        found = json.loads(SESSIONS.read_text(encoding="utf-8"))
+        ended = json.loads((DNS_FILES / ENDED_FILE).read_text(encoding="utf-8")) if (DNS_FILES / ENDED_FILE).exists() else {}
+        kept = []
+        for entry in found:
+            network, mac, start, until = str(entry["network"]), str(entry["mac"]), float(entry["start"]), float(entry["until"])
+            if re.fullmatch("([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) and start > ended.get(f"{network} {mac}", 0):
+                kept.append({"network": network, "mac": mac, "start": start, "until": until, "address": str(ipaddress.IPv4Address(entry["address"])), "code": str(entry["code"])[:100] if entry["code"] else None})
+        return kept
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return []
+
+
+def end_guest(network: str, mac: str, now: float) -> None:
+    """Forget the sign-in of this device."""
+    path = DNS_FILES / ENDED_FILE
+    try:
+        ended = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        ended = {key: when for key, when in ended.items() if now - when < 366 * 86400}  # no sign-in lasts longer
+        write_file(path, json.dumps({**ended, f"{network} {mac}": now}), 0o644)
+    except (OSError, ValueError) as error:
+        raise KernelError(f"could not sign out the device: {error}") from None
 
 
 def site_addresses() -> dict[str, dict[str, list[str]]]:

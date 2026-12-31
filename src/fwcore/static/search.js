@@ -22,7 +22,7 @@ const FINDABLE = {
     "Networks": "dhcp range pool lease server gateway", "Devices with an address from the firewall": "dhcp leases clients", "Devices that always get the same address": "reservation fixed static ip mac",
     "Where the firewall looks up names": "dns server encrypted doh dot cloudflare quad9 google upstream dnssec", "Your own names": "host override record local dns" }],
   "Network services": ["ntp mdns ddns", {
-    "Name on the internet (dynamic DNS)": "ddns duckdns cloudflare no-ip dynv6 address changes", "Time server (NTP)": "clock ntp", "Find printers, TVs and speakers in other networks": "mdns avahi bonjour airplay airprint chromecast sonos multicast" }],
+    "Name on the internet (dynamic DNS)": "ddns duckdns cloudflare no-ip dynv6 address changes", "Time server (NTP)": "clock ntp", "Sign-in page for guests": "captive portal hotspot voucher code wifi visitors splash", "Guests now": "captive portal signed in", "Find printers, TVs and speakers in other networks": "mdns avahi bonjour airplay airprint chromecast sonos multicast" }],
   "Ad blocking": ["ads trackers dns filter content parental", {
     "Today": "counts", "Networks": "turn on where", "What to block": "lists ads trackers malware phishing adult gambling social dangerous", "Safe search": "google bing youtube restricted kids parental", "Block apps": "tiktok youtube games social",
     "Allowed sites": "whitelist allowlist exception unblock website", "Always blocked": "blacklist blocklist website domain", "Devices without the filter": "exception skip exclude", "Last blocked": "", "Most blocked today": "", "YouTube ads": "browser ublock" }],

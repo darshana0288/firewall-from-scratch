@@ -7,7 +7,7 @@ const DNS_PROVIDERS = { duckdns: "DuckDNS", cloudflare: "Cloudflare", noip: "No-
 const NOTICE_KINDS = { email: "Email", telegram: "Telegram", pushover: "Pushover", webhook: "Web address, such as Slack, Discord or Teams" };
 const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot" };
 const KNOWN_LISTS = { "https://www.spamhaus.org/drop/drop.txt": "Spamhaus DROP: networks of criminals", "https://feodotracker.abuse.ch/downloads/ipblocklist.txt": "Feodo Tracker: servers that control malware", "https://lists.blocklist.de/lists/all.txt": "blocklist.de: machines that attacked others lately", "https://check.torproject.org/torbulkexitlist": "Tor exit addresses" };
-let reports = {}, lists = {};
+let reports = {}, lists = {}, guests = [];
 
 // The last word of the service about an entry.
 function reportOf(name) {
@@ -147,6 +147,7 @@ const extrasPage = () => [
   part("Time server (NTP)", "Cameras, phones and computers without internet get the right time from the firewall. Devices that use DHCP learn it by themselves.", null, networkBoxes("time_server", "Time server")),
   part("Find printers, TVs and speakers in other networks", "Phones look for AirPrint, AirPlay, Chromecast and Sonos only in their own network. The firewall passes these announcements on between the networks that you tick (mDNS). To use what was found, a rule must allow the connection.", null, networkBoxes("mdns", "Find devices"),
     (draft.mdns || { networks: [] }).networks.length === 1 && h("p", { className: "notice" }, "Tick at least two networks. With one there is nothing to pass on.")),
+  ...guestParts(),
 ];
 
 async function sendTest() {
@@ -226,4 +227,78 @@ function editAutoBackup() {
       save();
     }, close);
   });
+}
+
+/* ---------- the sign-in page for guests ---------- */
+
+const portalHours = (hours) => hours % 24 ? `${hours} hour${hours === 1 ? "" : "s"}` : `${hours / 24} day${hours === 24 ? "" : "s"}`;
+const HOURS = [1, 2, 4, 8, 12, 24, 72, 168, 720, 2160, 8760];
+const hoursField = (label, value) => field(label, h("select", { name: "hours" }, [...new Set([...HOURS, value])].sort((a, b) => a - b).map((n) => h("option", { value: n, selected: n === value }, portalHours(n)))), "After that, the device has to sign in again");
+
+function guestParts() {
+  const now = draft.guest_portal;
+  const about = "Visitors on a guest network see a page of yours before they reach the internet. They press a button there, or type a code that you gave them. Phones and laptops open the page by themselves.";
+  if (!now) return [part("Sign-in page for guests", about, null, h("div", {}, button("Set up", editPortal, "", { ariaLabel: "Set up the sign-in page for guests" })))];
+  return [
+    part("Sign-in page for guests", about, null,
+      simpleTable(["Networks", "Page", "How they sign in", ""], [[now.networks.map(networkName).join(", "), [now.title || "Welcome", " ", unapplied("guest_portal")], now.codes.length ? "With a code" : `With a button, for ${portalHours(now.hours)}`,
+        [button("Change", editPortal, "plain", { ariaLabel: "Change the sign-in page for guests" }), button("Turn off", () => { draft.guest_portal = null; save(); }, "plain danger", { ariaLabel: "Turn off the sign-in page for guests" })]]]),
+      h("h3", {}, "Codes"),
+      now.codes.length ? simpleTable(["For", "Code", "Works", ""], now.codes.map((code) => [code.name, h("code", {}, code.code), [`${portalHours(code.hours)} on ${code.devices ? `up to ${code.devices} device${code.devices === 1 ? "" : "s"}` : "any number of devices"}`, code.until && `, until ${new Date(`${code.until}T12:00`).toLocaleDateString()}`],
+        [button("Edit", () => editCode(code.name), "plain", { ariaLabel: `Edit the code for ${code.name}` }), button("Delete", () => { draft.guest_portal.codes = draft.guest_portal.codes.filter((other) => other.name !== code.name); save(); }, "plain danger", { ariaLabel: `Delete the code for ${code.name}` })]]))
+        : h("p", { className: "soft" }, "No codes. Everybody can get in with the button."),
+      h("div", {}, button("Add code", () => editCode(), "", { ariaLabel: "Add a code for guests" }))),
+    active().guest_portal && part("Guests now", "The devices that signed in.", null,
+      guests.length ? simpleTable(["Device", "Network", "Code", "Until", ""], guests.map((g) => [shownDevice(g.address), networkName(g.network), g.code || "Button", new Date(g.until * 1000).toLocaleString(),
+        canChange() && button("Sign out", () => signOut(g), "plain danger", { ariaLabel: `Sign out ${g.address}` })])) : h("p", { className: "soft" }, "Nobody is signed in.")),
+  ];
+}
+
+async function signOut(guest) {
+  try {
+    await call("/api/guests/end", { network: guest.network, mac: guest.mac });
+    toast(`${nameOf(guest.address)} is signed out.`);
+    await refresh(true);
+  } catch (error) { toast(error.message); }
+}
+
+async function keepPortal(next, close) {
+  const before = clone(draft);
+  draft.guest_portal = next;
+  try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+  close();
+  save();
+}
+
+function editPortal() {
+  const old = draft.guest_portal || { networks: [], title: "", text: "", hours: 12, codes: [], exempt: [] };
+  const names = Object.keys(draft.network_services).filter((name) => name !== VPN).sort();
+  dialog("Sign-in page for guests", (close) => names.length ? form([
+    h("fieldset", {}, h("legend", {}, "Networks"), h("div", { className: "choices" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: "networks", value: name, checked: old.networks.includes(name) }), networkName(name)))),
+      h("span", { className: "hint" }, "Every device in them has to sign in, so do not choose the network that you use yourself")),
+    field("Title of the page", input("title", { value: old.title, placeholder: "Welcome" })),
+    field("Text", h("textarea", { name: "text", rows: 4, value: old.text }), "For example the rules of your WiFi, or whom to ask for a code"),
+    hoursField("With the button, a device stays signed in for", old.hours),
+    h("div", { className: "field" }, h("span", { className: "soft" }, "Devices that need no sign-in"), devicePicker("exempt", old.exempt || [], { macs: true, groups: true, lists: false, label: "Devices that need no sign-in" }), h("span", { className: "hint" }, "For example a printer or a TV, which cannot open a page")),
+  ], "Save to draft", (data) => keepPortal({ ...old, networks: data.getAll("networks"), title: data.get("title").trim(), text: data.get("text").replaceAll("\r", "").trim(), hours: Number(data.get("hours")), exempt: pickedDevices(data, "exempt") || [] }, close), close)
+    : [h("p", {}, "First turn on DHCP or DNS for a network, on the page DHCP and DNS."), h("div", { className: "actions" }, button("Close", close, "main"))]);
+}
+
+// Without letters and digits that look alike.
+const newCode = () => [...crypto.getRandomValues(new Uint8Array(8))].map((n) => "abcdefghjkmnpqrstuvwxyz23456789"[n % 31]).join("").replace(/^(.{4})/, "$1-");
+
+function editCode(name = null) {
+  const old = draft.guest_portal.codes.find((code) => code.name === name) || { name: "", code: newCode(), hours: 24, devices: null, until: null };
+  dialog(name ? "Edit code" : "Add code", (close) => form([
+    field("For", input("name", { value: old.name }), "Whom or what it is for, for example family or room-12"),
+    field("Code", input("code", { value: old.code }), "Give this to the guest. Capital letters do not matter"),
+    hoursField("A device stays signed in for", old.hours),
+    field("Number of devices", input("devices", { value: old.devices ?? "" }), "That use it at the same time. Leave empty for any number"),
+    field("Last day", input("until", { type: "date", value: old.until || "" }), "Leave empty if the code has no end"),
+  ], "Save to draft", (data) => {
+    const code = { name: data.get("name").trim(), code: data.get("code").trim(), hours: Number(data.get("hours")), devices: data.get("devices").trim() ? numberOr(data.get("devices").trim()) : null, until: data.get("until") || null };
+    const codes = [...draft.guest_portal.codes], at = codes.findIndex((other) => other.name === name);
+    if (at < 0) codes.push(code); else codes[at] = code;
+    return keepPortal({ ...draft.guest_portal, codes }, close);
+  }, close));
 }

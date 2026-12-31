@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel, local, monitor, page, pppoe, reporter, securedns, vlanserver
+from . import __version__, filter, helper, kernel, local, monitor, page, portal, pppoe, reporter, securedns, vlanserver
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -48,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     add("page", "show the page for blocked sites")
     add("vlans", "tell switches and access points the VLAN of each device")
     add("local", "answer questions for the time, and pass on the announcements of devices")
+    add("portal", "show the sign-in page for guests")
     add("pppoe", "sign in at the internet provider")
     add("report", "keep public names on our address, and send notices")
     add("monitor", "run the measurements for the dashboard")
@@ -117,6 +118,8 @@ def run(args) -> None:
         vlanserver.serve("/etc/fwcore/vlans.json")
     elif args.command == "page":
         page.serve("/etc/fwcore/page.json")
+    elif args.command == "portal":
+        portal.serve("/etc/fwcore/portal.json")
     elif args.command == "local":
         local.serve("/etc/fwcore/local.json")
     elif args.command == "pppoe":
@@ -149,7 +152,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "page", "secure-dns", "vlans", "monitor", "local", "report") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "portal", "secure-dns", "vlans", "monitor", "local", "report") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

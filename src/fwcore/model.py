@@ -7,6 +7,7 @@ import base64
 import binascii
 import functools
 import hashlib
+import datetime
 import ipaddress
 import json
 import re
@@ -29,6 +30,7 @@ MAX_LEASES = 1000  # dnsmasq does not hand out more
 FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
+PORTAL_PORT = 5390  # where guests sign in; nftables sends the first page they open there
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
 EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
 MOST_VPN_SERVICES = 5
@@ -170,6 +172,19 @@ class AutoBackup:
     user: str
     secret: str | None
     notice: str | None
+
+
+@dataclass(frozen=True)
+class GuestPortal:
+    """Devices in these networks reach nothing until somebody pressed a button or typed a code."""
+
+    networks: tuple[str, ...]
+    title: str
+    text: str
+    hours: int  # with the button
+    codes: tuple[dict, ...]  # name, code, hours, devices, until. None: the button is enough
+    exempt: tuple[Range, ...]
+    exempt_macs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -547,6 +562,7 @@ class Config:
     notices: tuple[Notice, ...] = ()
     syslog: Syslog | None = None
     auto_backup: AutoBackup | None = None
+    guest_portal: GuestPortal | None = None
     ipv6: Ipv6 | None = None
 
     @property
@@ -983,6 +999,49 @@ def _some_networks(item, where: str, services: dict[str, NetworkService]) -> tup
         if not isinstance(name, str) or name not in services:
             raise ConfigError(f"{where}: {name!r} does not use DHCP or DNS from this firewall; turn that on first, on the page DHCP and DNS")
     return tuple(sorted(set(networks)))
+
+
+def _guest_portal(item, known: dict, services: dict[str, NetworkService]) -> GuestPortal | None:
+    if item is None:
+        return None
+    where = "guest sign-in page"
+    item = _fields(item, where, ("networks",), {"title": "", "text": "", "hours": 12, "codes": [], "exempt": []})
+    networks = _some_networks({"networks": item["networks"]}, where, services)
+    if not networks:
+        raise ConfigError(f"{where}: choose at least one network")
+    if VPN_INTERFACE in networks:
+        raise ConfigError(f"{where}: VPN devices signed in with their key already; choose another network")
+    text = item["text"]
+    if not isinstance(text, str) or len(text) > 2000 or not text.replace("\n", "").isprintable():
+        raise ConfigError(f"{where}: the text can have up to 2000 characters")
+
+    def hours(value, label: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 8760:
+            raise ConfigError(f"{label}: choose 1 to 8760 hours")
+        return value
+
+    codes, seen = [], set()
+    for name, code, label in _named(item["codes"], "code"):
+        code = _fields(code, label, ("name", "code"), {"hours": 24, "devices": None, "until": None})
+        value = code["code"]
+        if not isinstance(value, str) or not re.fullmatch("[A-Za-z0-9-]{6,40}", value):
+            raise ConfigError(f"{label}: use 6 to 40 letters, digits and dashes")
+        if value.lower() in seen:
+            raise ConfigError(f"{label}: another entry has the same code")
+        seen.add(value.lower())
+        most, until = code["devices"], code["until"]
+        if most is not None and (isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= 1000):
+            raise ConfigError(f"{label}: choose 1 to 1000 devices, or nothing for any number")
+        if until is not None:
+            try:
+                until = datetime.date.fromisoformat(until).isoformat()
+            except (TypeError, ValueError):
+                raise ConfigError(f"{label}: the last day is not a date") from None
+        codes.append({"name": name, "code": value, "hours": hours(code["hours"], label), "devices": most, "until": until})
+    if len(codes) > 500:
+        raise ConfigError(f"{where}: at most 500 codes")
+    exempt, macs = _devices(item["exempt"], known, where)
+    return GuestPortal(networks, _line(item["title"], f"{where}: title", 100), text.strip(), hours(item["hours"], where), tuple(codes), exempt, macs)
 
 
 def _wan_choices(items, failover: tuple[str, str] | None, known: dict, services: dict) -> tuple[WanChoice, ...]:
@@ -1653,6 +1712,7 @@ SECTIONS = {
     "notices": [],
     "syslog": None,
     "auto_backup": None,
+    "guest_portal": None,
 }
 
 
@@ -1897,6 +1957,7 @@ def parse(data) -> Config:
         notices=notices,
         syslog=_syslog(top["syslog"]),
         auto_backup=_auto_backup(top["auto_backup"], notices),
+        guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),
     )
 

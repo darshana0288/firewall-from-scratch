@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, pppoe, reporter, securedns, services, terminal, vlanserver
+from . import addresses, backup, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, portal, pppoe, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -36,7 +36,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -46,7 +46,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal"}
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,7 @@ class Engine:
         self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
         self._placed: tuple = (None, None, 0)  # the version whose devices are in their VLAN, these devices, and when to look again
         self._known: frozenset = frozenset()  # (port, hardware address, IPv4 address) of the devices
+        self._guests: set = set()  # (network, hardware address) of the guests that nftables lets through
         self._six: frozenset | None = None  # who may use IPv6
         self._shaped: dict | None = None  # the speeds of the internet lines that are set
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
@@ -255,6 +256,38 @@ class Engine:
             self._locked = wanted
             return 5
 
+    def follow_guests(self) -> float | None:
+        """Open the way for guests who signed in, and close it when their time is over."""
+        with self._mutex, self._store.lock():
+            if not self._in_use() or not self._timed[1].guest_portal:
+                return None
+            self._let_in(self._timed[1])
+            return 1
+
+    def _let_in(self, config: Config) -> None:
+        if not config.guest_portal:
+            return
+        now = self._wall()
+        found = {(guest["network"], guest["mac"]) for guest in self._kernel.guests() if guest["start"] - 60 <= now < guest["until"] and guest["network"] in config.guest_portal.networks}
+        if found != self._guests:
+            self._kernel.let_in(found)
+            self._guests = found
+
+    def guests(self) -> list:
+        """The devices that are signed in now."""
+        with self._mutex:
+            chosen = self._timed[1].guest_portal if self._in_use() else None
+        now = self._wall()
+        return [guest for guest in self._kernel.guests() if now < guest["until"] and guest["network"] in chosen.networks] if chosen else []
+
+    def end_guest(self, network: str, mac: str, who: dict) -> dict:
+        guest = next((guest for guest in self.guests() if (guest["network"], guest["mac"]) == (network, mac)), None)
+        if not guest:
+            raise ApplyError("this device is not signed in any more")
+        self._kernel.end_guest(network, mac, self._wall())
+        self._note("guest signed out", who, f"{guest['address']} ({mac})")
+        return {}
+
     def follow_ports(self) -> float | None:
         """Keep uploads fast on Hyper-V. Looked at again and again, because a port that is made new forgets it."""
         with self._mutex, self._store.lock():
@@ -390,7 +423,8 @@ class Engine:
             self._store.set_state(replace(state, pending=version))
             try:
                 self._kernel.load(script)
-                self._timed, self._held, self._six = (version, config, rules_on(config, now)), None, None
+                self._timed, self._held, self._six, self._guests = (version, config, rules_on(config, now)), None, None, set()
+                self._let_in(config)
                 self._kernel.set_forwarding(True, bool(config.ipv6))
                 if end_connections:
                     self._kernel.end_connections()
@@ -730,7 +764,8 @@ class Engine:
     def _load(self, version: int, config: Config) -> None:
         now = self._local()
         self._kernel.load(self._script(config, now))
-        self._timed, self._held, self._six = (version, config, rules_on(config, now)), None, None
+        self._timed, self._held, self._six, self._guests = (version, config, rules_on(config, now)), None, None, set()
+        self._let_in(config)  # at once, or every signed-in guest would wait a second
 
     def _activate(self, version: int) -> None:
         config = loads(self._store.read(version))

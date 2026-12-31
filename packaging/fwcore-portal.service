@@ -1,0 +1,41 @@
+[Unit]
+Description=Firewall: sign-in page for guests
+After=network.target
+ConditionPathExists=/etc/fwcore/portal.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl portal
+User=fwcore-portal
+# fwcore-helper reads there who signed in.
+StateDirectory=fwcore-portal
+StateDirectoryMode=0755
+UMask=0022
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=128M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

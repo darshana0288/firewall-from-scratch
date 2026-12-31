@@ -65,6 +65,10 @@ function takeAway(ref, to, notes, services = false) {
   each("network_templates", ["devices"], "The network template", () => true);
   draft.friction.forEach((d) => { if (d.address === ref) { d.devices = [ref]; delete d.address; } });
   each("friction", ["devices"], "Friction Mode");
+  if (draft.guest_portal && (draft.guest_portal.exempt || []).includes(ref)) {
+    draft.guest_portal.exempt = swap(draft.guest_portal.exempt);
+    if (!to) notes.push("It is taken off the devices that need no sign-in on the page for guests.");
+  }
   draft.isolated = swap(draft.isolated);
   draft.isolated_devices = draft.isolated_devices.filter((d) => {
     if (d.address !== ref) return true;

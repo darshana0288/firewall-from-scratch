@@ -77,6 +77,15 @@ class FakeKernel:
     def read_secret(self, name):
         return "correct horse"
 
+    def let_in(self, devices):
+        self.signed_in = devices
+
+    def guests(self):
+        return [guest for guest in getattr(self, "signed", []) if guest["start"] > getattr(self, "guests_ended", {}).get((guest["network"], guest["mac"]), 0)]
+
+    def end_guest(self, network, mac, now):
+        self.guests_ended = {(network, mac): now}
+
     def pppoe_status(self):
         return {"state": "connected", "address": "203.0.113.50", "since": 1, "problem": None}
 

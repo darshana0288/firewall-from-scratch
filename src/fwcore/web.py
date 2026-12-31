@@ -388,6 +388,12 @@ class _Handler(BaseHTTPRequestHandler):
     def secret(self, data):
         self._json(200, self._ask("save_secret", value=data.get("value"), who=self._who()))
 
+    def guests(self, _):
+        self._json(200, self._ask("guests"))
+
+    def end_guest(self, data):
+        self._json(200, self._ask("end_guest", network=data.get("network"), mac=data.get("mac"), who=self._who()))
+
     def wake(self, data):
         self._json(200, self._ask("wake", mac=data.get("mac"), who=self._who()))
 
@@ -582,6 +588,8 @@ _ROUTES = {
     ("GET", "/api/reports"): (_Handler.reports, "Auditor"),
     ("POST", "/api/reports/test"): (_Handler.test_reports, "Operator"),
     ("POST", "/api/secret"): (_Handler.secret, "Operator"),
+    ("GET", "/api/guests"): (_Handler.guests, "Auditor"),
+    ("POST", "/api/guests/end"): (_Handler.end_guest, "Operator"),
     ("POST", "/api/wake"): (_Handler.wake, "Operator"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),

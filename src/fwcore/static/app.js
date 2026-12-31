@@ -10,7 +10,7 @@ const EMPTY = {
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
   vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
-  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null,
+  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null,
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -208,10 +208,10 @@ function moveVlan(from, to = null) {
     for (const item of draft[kind]) if ((item.networks || []).includes(from)) item.networks = item.networks.flatMap((name) => name !== from ? name : to || []);
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
   }
-  for (const key of ["dns_filter", "activity", "time_server", "mdns", "ipv6"]) {
+  for (const key of ["dns_filter", "activity", "time_server", "mdns", "ipv6", "guest_portal"]) {
     if (from !== to && networkOff(key, from) && to) draft[key] = { ...draft[key], networks: [...(draft[key] || { networks: [] }).networks, to] };
   }
-  for (const key of ["time_server", "mdns"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
+  for (const key of ["time_server", "mdns", "guest_portal"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
 }
 
 function rename(kind, from, to) {
@@ -234,6 +234,7 @@ function rename(kind, from, to) {
     draft.isolated_devices.forEach((d) => { [d.address] = swap([d.address]); });
     [...draft.limits, ...draft.network_templates].forEach((l) => { if (l.devices) l.devices = swap(l.devices); });
     draft.friction.forEach((d) => { if (d.devices) d.devices = swap(d.devices); });
+    if (draft.guest_portal) draft.guest_portal.exempt = swap(draft.guest_portal.exempt);
     if (draft.dns_filter) draft.dns_filter = { ...draft.dns_filter, skip: swap(draft.dns_filter.skip), allow_for: dnsFilter().allow_for.map((e) => ({ ...e, devices: swap(e.devices) })) };
   }
 }
@@ -668,8 +669,8 @@ function editService(name) {
         if (data.get("mode")) { draft.network_services[name] = {}; return; }
         delete draft.network_services[name];
         networkOff("dns_filter", name);
-        for (const key of ["activity", "time_server", "mdns"]) networkOff(key, name);
-        for (const key of ["time_server", "mdns"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
+        for (const key of ["activity", "time_server", "mdns", "guest_portal"]) networkOff(key, name);
+        for (const key of ["time_server", "mdns", "guest_portal"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
       };
       if (saved.length) { close(); return askRemoval(`Turn DHCP off on ${networkName(name)}?`, "Turn it off", work); }
       if (!data.get("mode")) work();
@@ -929,7 +930,7 @@ const PAGES = {
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const wans = names.filter((name) => draft.interfaces[name] === "WAN");
     const role = (name) => wans.length === 1 ? "Main" : !draft.failover ? "Not chosen" : draft.failover.backup === name ? "Backup" : "Main";
-    const useForInternet = (name) => { delete draft.network_services[name]; networkOff("dns_filter", name); networkOff("activity", name); setZone(name, "WAN"); };
+    const useForInternet = (name) => { delete draft.network_services[name]; for (const key of ["time_server", "mdns", "guest_portal"]) if (networkOff(key, name) && !draft[key].networks.length) draft[key] = null; networkOff("dns_filter", name); networkOff("activity", name); setZone(name, "WAN"); };
     const unplanned = wans.filter((name) => { const plan = planned(draft, name); return !plan || plan.mode === "static" && !plan.gateway; });
     const setZone = (name, value) => { if (draft.failover && draft.interfaces[name] === "WAN") draft.failover = null; if (value !== "WAN") { const { [name]: _, ...rest } = draft.line_speeds; draft.line_speeds = rest; draft.one_to_one = draft.one_to_one.filter((n) => n.port !== name); if (draft.ipv6 && draft.ipv6.port === name) draft.ipv6 = null; } if (!value || value === "WAN") networkOff("ipv6", name); if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
@@ -1212,7 +1213,7 @@ const SECTIONS = {
   interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
-  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup",
+  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests",
 };
 const LABELS = { passphrase: "Passphrase", url: "Address of the folder", notice: "Sent with the email notification", user: "User name", ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
@@ -1531,6 +1532,7 @@ async function refresh(background = false) {
   }
   if (canChange() || ["Dashboard", "Devices"].includes(page)) network = await call("/api/devices", undefined, background).catch(() => network);
   if (["Network services", "Alerts", "Backup"].includes(page)) reports = await call("/api/reports", undefined, background).catch(() => reports);
+  if (page === "Network services" && active().guest_portal) guests = await call("/api/guests", undefined, background).catch(() => guests);
   if (page === "Objects" && draft && draft.address_lists.length) lists = await call("/api/lists", undefined, background).catch(() => lists);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);
@@ -1560,7 +1562,7 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, reports, lists, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, guests, reports, lists, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });

@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PPPOE_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -475,6 +475,26 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
     return parts, ["meta nfproto ipv6 jump ipv6_input"], ["meta nfproto ipv6 jump ipv6_forward"]
 
 
+def _portal(config: Config) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    """(sets, chains, input, forward, dstnat) that keep guests out until they sign in."""
+    portal = config.guest_portal
+    if not portal:
+        return [], [], [], [], []
+    where = f"iifname {_names(list(portal.networks))}"
+    # fwcore-helper puts a device in and out of this set.
+    free = ['iifname . ether saddr @signed_in return']
+    if portal.exempt_macs:
+        free.append(f"ether saddr {{ {', '.join(portal.exempt_macs)} }} return")
+    if portal.exempt:
+        free.append(f"ip saddr {{ {_elements(portal.exempt, _ip)} }} return")
+    stop = ['meta l4proto tcp counter reject with tcp reset comment "guest sign-in"', 'counter reject comment "guest sign-in"']
+    sets = ["\tset signed_in {", "\t\ttype ifname . ether_addr", "\t}"]
+    chains = [*_chain("not_signed_in", "", [*free, *stop]), *_chain("sign_in_page", "", [*free, f'tcp dport 80 counter redirect to :{PORTAL_PORT} comment "guest sign-in"'])]
+    # What a guest starts ends at once when the time is over; an answer to somebody else still goes back.
+    return (sets, chains, [f'{where} meta nfproto ipv4 tcp dport {PORTAL_PORT} counter accept comment "guest sign-in"'],
+            [f"{where} ct direction original jump not_signed_in"], [f"{where} meta nfproto ipv4 tcp dport 80 jump sign_in_page"])
+
+
 def _priorities(config: Config) -> list[str]:
     """Marks in the packets that the queue of the internet port reads (DSCP: EF first, CS1 last)."""
     wan, lines = [port for port, _, _ in config.line_speeds], []
@@ -528,7 +548,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         # It answers a ping, so that it looks like a device, and nothing else.
         inbound += [f'{to_decoy} {_LOG_LIMIT} log prefix "{TABLE} deny *decoy: "', f'{to_decoy} icmp type echo-request counter accept comment "decoy ping"',
                     f'{to_decoy} counter drop comment "decoy"']
-    inbound += stateful + _guard(config)
+    portal_sets, portal_chains, portal_in, portal_through, portal_visit = _portal(config)
+    inbound += stateful + _guard(config) + portal_in
     inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)] if config.block_page else []
     pages = {port: (to, _to_page(config, now, port, to)) for port, to in ((80, PAGE_PORT), (443, PAGE_TLS_PORT)) if inside and (port == 80 or config.block_page.https)}
     if inside:
@@ -576,7 +597,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
     if PPPOE_INTERFACE in config.interfaces:
         clamp = [*clamp, *[f'{way} "{PPPOE_INTERFACE}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
-    forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful, *_guard(config)]
+    forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *portal_through, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
         forward.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} meta l4proto tcp counter reject with tcp reset comment "block page"')
@@ -646,7 +667,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
             dnat.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} tcp dport {port} counter redirect to :{to} comment "block page"')
             dnat.append(f"iifname {_names(inside)} meta nfproto ipv4 tcp dport {port} jump blocked_{port}")
     # The page for blocked sites takes what goes to a web server; a forwarded port is no blocked site.
-    dnat = reflect_to + dnat
+    dnat = portal_visit + reflect_to + dnat
     snat += reflect_from
     if wan:
         for item in config.one_to_one:
@@ -692,7 +713,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
-    isolated += limit_parts + template_parts + six_parts
+    isolated += limit_parts + template_parts + six_parts + portal_sets
     steer, first = _choose_wan(config, template_vpn), _priorities(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
@@ -700,6 +721,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         f"delete table inet {TABLE}",
         f"table inet {TABLE} {{",
         *isolated,
+        *portal_chains,
         *_chain("input", "type filter hook input priority filter; policy drop;", inbound),
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
         *(line for port, (_, lines) in pages.items() for line in _chain(f"blocked_{port}", "", lines)),

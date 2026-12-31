@@ -4,6 +4,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -224,3 +225,44 @@ class EdgeTest(NetLab):
         self.assertEqual(shape({}), "True False []")
         self.assertGreater(megabits("up"), 50)
         self.assertNotIn("fwin", run(*inside("fw", "ip", "link")).stdout)
+
+    def test_guests_sign_in_first(self):
+        """A device reaches nothing, sees the page, types the code, and is out again when an admin ends it."""
+        portal = {"networks": ["lan0"], "title": "Cafe", "codes": [{"name": "family", "code": "blue-sky-7"}]}
+        out = [rule(name="out", src_zone="LAN", dst_zone="WAN", action="allow"), rule(name="in", src_zone="DMZ", dst_zone="LAN", action="allow")]
+        settings = {"network_services": {"lan0": {}}, "guest_portal": portal, "rules": out}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        chosen, sessions = json.dumps({**portal, "text": "", "hours": 1, "codes": [{"name": "family", "code": "blue-sky-7", "hours": 1, "devices": 1, "until": None}]}), f"{folder.name}/sessions.json"
+        in_background(self, "fw", """
+            import json, sys
+            from pathlib import Path
+            from fwcore import portal
+            server = portal.Portal(json.loads(sys.argv[1]), portal.Guests(json.loads(sys.argv[1]), Path(sys.argv[2])))
+            print("ready", flush=True)
+            server.serve_forever()
+        """, chosen, sessions)
+
+        def let_in(*devices):
+            run(*inside("fw", sys.executable, "-c", "import json, sys; from fwcore import kernel; kernel.let_in({tuple(d) for d in json.loads(sys.argv[1])})", json.dumps(devices)), env={**os.environ, "PYTHONPATH": SRC})
+
+        def visit(url, *more):
+            return subprocess.run(inside("lan", "curl", "-sS", "-m", "3", "--noproxy", "*", "--http0.9", *more, url), text=True, capture_output=True).stdout
+
+        self.use(**settings)
+        self.assertBlocked("lan", WAN, 443, reason="ConnectionRefusedError")
+        self.assertOpen("dmz", LAN, 443)  # others reach it, and get their answer
+        self.assertIn("<h1>Cafe</h1>", visit(f"http://{WAN}/generate_204", "-L"))
+        self.assertIn("not right", visit("http://10.1.0.1:5390/", "-d", "code=nothing"))
+        self.assertIn("connected until", visit("http://10.1.0.1:5390/", "-d", "code=blue-sky-7"))
+        found = json.loads(Path(sessions).read_text())
+        self.assertEqual([(entry["network"], entry["address"]) for entry in found], [("lan0", LAN)])
+        let_in((found[0]["network"], found[0]["mac"]))
+        self.assertOpen("lan", WAN, 80, seen=FW_WAN)
+        use = self.hold("lan", WAN, 443, LAN)
+        self.assertEqual(use(), "open")
+        let_in()
+        self.assertEqual(use(), "blocked")  # also what was open
+        self.use(**{**settings, "guest_portal": {**portal, "exempt": [LAN]}})
+        self.assertOpen("lan", WAN, 443)
+        self.assertBlocked("lan", WAN, 443, source=SECOND_PC, reason="ConnectionRefusedError")

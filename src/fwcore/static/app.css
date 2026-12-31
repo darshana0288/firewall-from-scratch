@@ -424,3 +424,4 @@ textarea { font: .95rem/1.45 "Ubuntu Mono", Consolas, monospace; width: 100%; ma
 .finder li.at { background: var(--act-bg); }
 .finder li small { display: block; color: var(--soft); }
 .finder b { font-weight: 700; color: var(--act); }
+textarea[name="text"] { font: inherit; }
