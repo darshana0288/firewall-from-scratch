@@ -11,6 +11,7 @@
 
 The rules keep working during the update, and open connections stay open. A change that is still
 being checked is undone, so wait until the page says "Your change is in use".
+If the new program has better settings for DHCP, DNS or the filter, it uses them at once. Name lookups then pause for a few seconds.
 
 Your settings, versions, users and history stay. The new program reads the settings of every version since the MVP;
 nothing has to be edited.

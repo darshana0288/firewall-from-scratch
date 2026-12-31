@@ -221,7 +221,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    deleted, undone, brought back from the history and opened from a backup. The settings of before were restored and compared: equal. Users, roles and the admin commands of the terminal were tested in a second copy.
    Two problems were found and fixed: a device appeared twice for a while after it moved to its VLAN, and the page DHCP and DNS listed devices of a network that was deleted.
    A review of the code led to these changes: a limit of failed logins and of connections for one address, protection against DNS rebinding, `sudo fwctl` no longer loads Python files from the folder it is run in,
-   unexpected errors of the web app are logged and answered, and tighter limits for every service. 221 unit and web tests, a browser test, 78 network tests on the lab VM, and the package on clean Ubuntu 24.04 and 26.04, all passed.
+   unexpected errors of the web app are logged and answered, an update brings its new settings for DHCP and DNS into use at once, and tighter limits for every service. 222 unit and web tests, a browser test, 78 network tests on the lab VM, and the package on clean Ubuntu 24.04 and 26.04, all passed.
    Not tried: a real switch or access point, many devices with much traffic, and an attack by someone from outside the project.
 
 ## Known limits
