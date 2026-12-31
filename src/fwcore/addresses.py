@@ -64,9 +64,13 @@ def render(config: Config) -> dict[str, str]:
         for device in config.vpn.devices:
             # A device can only use its own address inside the VPN.
             lines += ["", "[WireGuardPeer]", f"PublicKey={device.public_key}", f"AllowedIPs={device.address}/32"]
+        for site in config.vpn.sites:
+            lines += ["", "[WireGuardPeer]", f"PublicKey={site.public_key}", f"AllowedIPs={','.join([*map(str, site.networks), *([f'{site.address}/32'] if site.address else [])])}"]
+            lines += [f"Endpoint={site.endpoint}", "PersistentKeepalive=25"] if site.endpoint else []
         files[VPN_FILE] = "\n".join(lines) + "\n"
         files[f"{PREFIX}{VPN_INTERFACE}{SUFFIX}"] = (
-            f"{_NOTE}\n[Match]\nName={VPN_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.vpn.address}\n")
+            f"{_NOTE}\n[Match]\nName={VPN_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.vpn.address}\n"
+            + "".join(f"\n[Route]\nDestination={network}\nScope=link\n" for site in config.vpn.sites for network in site.networks))
     marks = service_marks(config)
     for service in config.vpn_services:
         name, mark = service.interface, marks[service.interface]

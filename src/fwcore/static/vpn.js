@@ -142,6 +142,44 @@ function userParts() {
   ];
 }
 
+/* ---------- other sites ---------- */
+
+const SITE_START = { both: "Both sides", here: "Only we", there: "Only they" };
+
+// Without a key of the other side, the firewall makes one. Its file is shown once, after the site is in the draft.
+async function makeSite(item, old) {
+  if (item.endpoint && !/:[0-9]+$/.test(item.endpoint)) item.endpoint += ":51820";
+  if (old && old.address) item.address = old.address;
+  if (item.public_key) return null;
+  item.address = item.address || freeVpnAddress();
+  const { site, file } = await call("/api/vpn/site", { config: { ...draft, vpn_sites: draft.vpn_sites.filter((s) => s !== old) }, site: item });
+  item.public_key = site.public_key;
+  return () => showSite(item.name, file, true);
+}
+
+function showSite(name, file, made) {
+  dialog(`Settings for the router in ${name}`, (close) => h("div", { className: "stack" },
+    h("p", {}, made ? "Import this file into the router or firewall there, if it knows WireGuard. pfSense, OPNsense, UniFi, MikroTik and Linux do." : "Enter this into the router or firewall there. It keeps its own private key."),
+    made && h("p", { className: "notice" }, "The file is shown only now, and it works like a password. If it is lost, empty the public key of the site and save, and a new one is made."),
+    h("pre", {}, file),
+    h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${name}.conf`)), button("Done", close, "main"))));
+}
+const openSite = async (s) => { try { showSite(s.name, (await call("/api/vpn/site", { config: draft, site: s })).file, false); } catch (error) { toast(error.message); } };
+
+function siteStatus(s) {
+  if (s.enabled === false) return "Off";
+  const found = vpn.devices.find((d) => d.public_key === s.public_key);
+  if (!found || !(active().vpn_sites || []).some((other) => same(other, s))) return "Not applied yet";
+  return found.online ? [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${amount(found.received)} in, ${amount(found.sent)} out`)] : h("span", { className: "deny" }, found.seen ? `No answer since ${new Date(found.seen * 1000).toLocaleString()}` : "No answer yet");
+}
+
+function sitePart() {
+  return part("Other sites", "Connects whole networks with each other, for example your home and an office. The devices need no app. The router or firewall of the other side must know WireGuard.", vpnOn() && button("Add site", () => edit("vpn_sites", null, { ours: Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN") })),
+    table("vpn_sites", [["Name", (s) => s.name], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ") || "None"], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", siteStatus],
+      ["Other side", (s) => vpnOn() && button("Settings", () => openSite(s), "plain", { ariaLabel: `Settings for the router in ${s.name}` })]], "No other sites."),
+    vpnOn() && h("p", { className: "soft" }, "The public key of this firewall is ", h("code", {}, vpn.public_key || "made when you apply the VPN"), ". Another firewall like this one asks for it."));
+}
+
 /* How the VPN in use is doing: [colour, short text, explanation]. Red: it cannot work like this. Yellow: something is still open. */
 const isConnected = (device) => { const found = vpn.devices.find((d) => d.public_key === device.public_key); return Boolean(found && found.online); };
 const vpnConnected = () => (active().vpn_devices || []).filter(isConnected);
@@ -150,6 +188,8 @@ function vpnState() {
   if (!used.vpn) return draft.vpn ? ["wait", "Not applied yet", "The VPN is only in your draft. Do the next steps below."] : null;
   if (!on) return ["", "Off", "Nobody can connect."];
   const missing = [!used.vpn_devices.length && "a user with a key", !used.rules.some(allowsVpn) && !used.vpn_groups.some((g) => reaches(g) && usersIn(g.name, used).some((u) => keysOf(u.name, used).length)) && "a user group that lets them in"].filter(Boolean);
+  const sites = used.vpn_sites.filter((s) => s.enabled !== false), there = sites.filter(isConnected).length;
+  if (sites.length && !used.vpn_users.length) return there === sites.length ? ["ok", "Live", `${countOf(there, "site")} connected`] : ["wait", there ? "Partly connected" : "Not connected", `${countOf(sites.length - there, "site does", "sites do")} not answer.`];
   if (missing.length) return ["stop", "Not working yet", `The VPN is on, but ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} missing.`];
   if (online) return ["ok", "Live", `${countOf(new Set(vpnConnected().map((d) => d.user || d.name)).size, "user")} connected`];
   if (movedTo(used)) return ["stop", "Not reachable", "The internet address of the firewall has changed."];

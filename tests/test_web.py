@@ -145,6 +145,14 @@ class WebTest(unittest.TestCase):
         self.assertTrue(made["qr"].startswith("data:image/svg+xml"))
         self.assertNotIn(private, json.dumps(made["device"]))
         self.assertNotEqual(self.post("/api/vpn/device", ask)[1]["device"]["public_key"], made["device"]["public_key"])
+        # The same for another site.
+        site = {"name": "office", "networks": ["192.168.70.0/24"], "ours": [], "public_key": "", "address": "10.8.0.9"}
+        status, other = self.post("/api/vpn/site", {"config": {**self.config, "vpn_sites": []}, "site": site})
+        self.assertEqual((status, other["made"]), (200, True), other)
+        private = other["file"].split("PrivateKey = ")[1].split("\n")[0]
+        self.assertEqual(subprocess.run(["wg", "pubkey"], input=private, text=True, capture_output=True, check=True).stdout.strip(), other["site"]["public_key"])
+        self.assertNotIn(private, json.dumps(other["site"]))
+        self.assertIn("(the private key", self.post("/api/vpn/site", {"config": {**self.config, "vpn_sites": [other["site"]]}, "site": other["site"]})[1]["file"])
         # A device that has a key keeps its private part to itself.
         own = self.post("/api/vpn/device", {**ask, "public_key": made["device"]["public_key"]})[1]
         self.assertEqual((own["qr"], own["device"]), (None, made["device"]))
@@ -273,7 +281,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(len(reads), 18)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (14, 7))
+        self.assertEqual((len(changes), len(managing)), (15, 7))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)

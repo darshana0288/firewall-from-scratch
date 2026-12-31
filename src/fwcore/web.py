@@ -26,7 +26,7 @@ from .helper import SOCKET, ask
 from .model import ConfigError, parse
 from .monitor import RANGES, Reader
 from .store import write_file
-from .vpn import device_file, read_service
+from .vpn import device_file, read_service, site_file
 
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
@@ -416,6 +416,21 @@ class _Handler(BaseHTTPRequestHandler):
         qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None
         self._json(200, {"device": device, "file": text, "qr": qr})
 
+    def vpn_site(self, data):
+        """The settings for the router of another site. Without a key we make one, and do not keep the private part."""
+        key, draft, site = "", data.get("config"), data.get("site")
+        if not isinstance(draft, dict) or not isinstance(draft.get("vpn_sites"), list) or not isinstance(site, dict):
+            raise _Refused(400, "Bad request")
+        if not site.get("public_key"):
+            key = _wg("genkey")
+            site = {**site, "public_key": _wg("pubkey", key)}
+        config = parse({**draft, "vpn_sites": [*(other for other in draft["vpn_sites"] if not isinstance(other, dict) or other.get("name") != site.get("name")), {**site, "enabled": True}]})
+        if config.vpn is None:
+            raise ApplyError("Turn the VPN on first")
+        made = next(other for other in config.vpn.sites if other.name == site["name"])
+        text = site_file(config, made, key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"])
+        self._json(200, {"site": site, "file": text, "made": bool(key)})
+
     def vpn_service(self, data):
         """Add a VPN service to a draft from its file. The private key goes to the privileged service, and nowhere else."""
         draft, made = data.get("config"), read_service(data.get("file"))
@@ -571,6 +586,7 @@ _ROUTES = {
     ("GET", "/api/versions"): (_Handler.versions, "Auditor"),
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
+    ("POST", "/api/vpn/site"): (_Handler.vpn_site, "Operator"),
     ("POST", "/api/vpn/service"): (_Handler.vpn_service, "Operator"),
     ("POST", "/api/terminal"): (_Handler.terminal, "Operator"),
     ("POST", "/api/terminal/unlock"): (_Handler.terminal_unlock, "Admin"),

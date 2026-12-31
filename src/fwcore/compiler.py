@@ -126,6 +126,18 @@ def _vpn_access(config: Config, access) -> list[str]:
     return lines
 
 
+def _vpn_site(config: Config, site) -> list[str]:
+    """The way between our networks and the ones behind another router. WireGuard lets it use only the addresses of its networks."""
+    if not site.ours:
+        return []
+    there, ours, comment, lines = f"{{ {', '.join(str(network) for network in site.networks)} }}", _names(list(site.ours)), f"vpn site {site.name}", []
+    if site.start != "there":
+        lines += _emit([f'iifname {ours} oifname "{VPN_INTERFACE}" ip daddr {there}'], "accept", comment, None)
+    for service in (site.services or (None,)) if site.start != "here" else ():
+        lines += _emit([f'iifname "{VPN_INTERFACE}" ip saddr {there} oifname {ours}', *_match_service(service)], "accept", comment, None)
+    return lines
+
+
 def _guest(config: Config, guest: Guest) -> tuple[list[str], list[str]]:
     """Rules for a guest network: to the firewall itself, and through it."""
     inside = config.zone_interfaces(guest.zone)
@@ -364,7 +376,7 @@ def _guard(config: Config) -> list[str]:
     lines = []
     if config.wan_guard.private:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(_NOT_PUBLIC)} }}"], "drop", "not an internet address", "deny *private")
-    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network)} if config.vpn else set()))
+    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()))
     if config.wan_guard.spoofed and own:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(own)} }}"], "drop", "address of an inside network", "deny *spoofed")
     return lines
@@ -607,6 +619,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     forward += reflected
     for access in config.vpn_access:
         forward += _vpn_access(config, access)
+    for site in config.vpn.sites if config.vpn else ():
+        forward += _vpn_site(config, site)
     forward += default_drop
 
     dnat, snat = [], []

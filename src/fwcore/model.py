@@ -10,7 +10,7 @@ import hashlib
 import ipaddress
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .schedule import DAYS, Schedule, minutes
 
@@ -277,6 +277,20 @@ class VpnAccess:
 
 
 @dataclass(frozen=True)
+class VpnSite:
+    """Another router or firewall, with whole networks behind it."""
+
+    name: str
+    public_key: str
+    networks: tuple[ipaddress.IPv4Network, ...]  # there
+    address: ipaddress.IPv4Address | None  # of the router there inside our VPN, if it has one
+    endpoint: str | None  # name:port. Without it, the other side has to call us
+    ours: tuple[str, ...]  # our networks it is connected with
+    start: str  # who may start connections: both, here or there
+    services: tuple[Service, ...]  # what they may use here; empty means any
+
+
+@dataclass(frozen=True)
 class Vpn:
     """A WireGuard server for devices that are somewhere else."""
 
@@ -284,6 +298,7 @@ class Vpn:
     port: int
     endpoint: str  # how the devices find the firewall on the internet
     devices: tuple[VpnDevice, ...]
+    sites: tuple[VpnSite, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1074,9 +1089,54 @@ def _vpn_access(groups, members: dict[str, list[str]], known: dict, services: di
     return tuple(found)
 
 
-def _vpn(item, devices, on: dict[str, bool], ports: dict[str, InterfaceAddress]) -> Vpn | None:
+def _vpn_sites(items, vpn: Vpn, ports: dict[str, InterfaceAddress], routes: tuple[Route, ...], services: dict, zones: dict[str, str]) -> tuple[VpnSite, ...]:
+    found: list[VpnSite] = []
+    taken = [(f"the network of {name}", port.address.network) for name, port in ports.items() if port.address]
+    taken += [("the network of the VPN", vpn.address.network), *((f"the static route {route.name!r}", route.destination) for route in routes)]
+    used = {device.address for device in vpn.devices} | {vpn.address.ip}
+    keys = {device.public_key for device in vpn.devices}
+    for name, item, label in _named(items, "VPN sites"):
+        item = _fields(item, label, ("name", "networks", "public_key"), {"address": None, "endpoint": None, "ours": [], "start": "both", "services": [], "enabled": True})
+        networks = []
+        for text in _list(item["networks"], f"{label}: networks there"):
+            first, last = _address(text, label)
+            if "-" in text or last - first < 3 or first < 2**24 or last - first >= 2**24:
+                raise ConfigError(f"{label}: enter each network of the other side with its size, such as 192.168.70.0/24")
+            network = ipaddress.IPv4Network(text)
+            for what, other in taken:
+                if network.overlaps(other):
+                    raise ConfigError(f"{label}: {network} overlaps {what}, {other}. Both sides need networks with different addresses")
+            taken.append((f"a network of {name!r}", network))
+            networks.append(network)
+        if not networks:
+            raise ConfigError(f"{label}: enter at least one network of the other side, such as 192.168.70.0/24")
+        address = _usable(item["address"], vpn.address, label) if item["address"] else None
+        key = _public_key(item["public_key"], label)
+        if address in used or key in keys:
+            raise ConfigError(f"{label}: a VPN user or another site has the same address or key already")
+        used |= {address} - {None}
+        keys.add(key)
+        endpoint = item["endpoint"]
+        if endpoint is not None:
+            host, _, port = endpoint.rpartition(":") if isinstance(endpoint, str) else ("", "", "")
+            if not _HOST_NAME.fullmatch(host) or not port.isdigit():
+                raise ConfigError(f"{label}: enter the internet address of the other side with its port, such as 203.0.113.7:51820")
+            _port(int(port), label)
+        ours = []
+        for network in _list(item["ours"], f"{label}: our networks"):
+            if not isinstance(network, str) or zones.get(network) not in ("LAN", "DMZ", "MGMT"):
+                raise ConfigError(f"{label}: {network!r} is not one of your networks")
+            if network not in ours:
+                ours.append(network)
+        site = VpnSite(name, key, tuple(networks), address, endpoint, tuple(ours), _choice(item["start"], f"{label}: who may start connections", ("both", "here", "there")), _resolve(item["services"], services, f"{label}: services"))
+        if _bool(item["enabled"], f"{label}: enabled"):
+            found.append(site)
+    return tuple(found)
+
+
+def _vpn(item, devices, sites, on: dict[str, bool], ports: dict[str, InterfaceAddress]) -> Vpn | None:
     if item is None:
-        if _list(devices, "VPN devices"):
+        if _list(devices, "VPN devices") or _list(sites, "VPN sites"):
             raise ConfigError("VPN devices: set up the VPN first")
         return None
     item = _fields(item, "VPN", ("address", "endpoint"), {"port": 51820, "enabled": True})
@@ -1518,6 +1578,7 @@ SECTIONS = {
     "vpn_groups": [],
     "vpn_users": [],
     "vpn_devices": [],
+    "vpn_sites": [],
     "network_services": {},
     "reservations": [],
     "dns_servers": [],
@@ -1706,7 +1767,9 @@ def parse(data) -> Config:
             raise ConfigError(f"backup connection: set the address of {name} on this page, automatic or with a gateway")
     network_services = _network_services(top["network_services"], interfaces, ports)
     reservations = _reservations(top["reservations"], network_services)
-    vpn = _vpn(top["vpn"], top["vpn_devices"], users_on, ports)
+    vpn = _vpn(top["vpn"], top["vpn_devices"], top["vpn_sites"], users_on, ports)
+    if vpn:
+        vpn = replace(vpn, sites=_vpn_sites(top["vpn_sites"], vpn, ports, _routes(top["routes"], ports), services, interfaces))
     vpn_access = _vpn_access(top["vpn_groups"], members, addresses, services, interfaces)
     if vpn:
         if ("udp", vpn.port) in taken:

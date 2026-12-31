@@ -1,7 +1,7 @@
-"""Settings files for WireGuard: the one for a device that connects to us, and the one that a VPN service gave us."""
+"""Settings files for WireGuard: for a device or another site that connects to us, and the one that a VPN service gave us."""
 import ipaddress
 
-from .model import Config, ConfigError, VpnDevice
+from .model import Config, ConfigError, VpnDevice, VpnSite
 
 
 def read_service(text: str) -> dict:
@@ -58,4 +58,25 @@ def device_file(config: Config, device: VpnDevice, private_key: str, server_key:
         f"Endpoint = {vpn.endpoint}:{vpn.port}",
         f"AllowedIPs = {', '.join(networks)}",
         "PersistentKeepalive = 25",  # home routers forget quiet connections
+    ]) + "\n"
+
+
+def site_file(config: Config, site: VpnSite, private_key: str, server_key: str, interfaces: list[dict]) -> str:
+    """What the router of the other side needs. Interfaces are the machine's own, for ports whose address is set in Ubuntu."""
+    ours = {config.vpn.address.network} if site.address else set()
+    for name in site.ours:
+        known = config.interface_addresses.get(name)
+        found = [str(known.address)] if known and known.address else next((port["addresses"] for port in interfaces if port["name"] == name), [])
+        ours |= {ipaddress.IPv4Interface(address).network for address in found}
+    return "\n".join([
+        "[Interface]",
+        f"PrivateKey = {private_key or '(the private key of the other side)'}",
+        *([f"Address = {site.address}/32"] if site.address else []),
+        *([f"ListenPort = {site.endpoint.rpartition(':')[2]}"] if site.endpoint else []),
+        "",
+        "[Peer]",
+        f"PublicKey = {server_key}",
+        f"Endpoint = {config.vpn.endpoint}:{config.vpn.port}",
+        f"AllowedIPs = {', '.join(str(network) for network in sorted(ours))}",
+        "PersistentKeepalive = 25",
     ]) + "\n"

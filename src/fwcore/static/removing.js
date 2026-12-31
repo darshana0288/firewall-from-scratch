@@ -44,6 +44,12 @@ function takeAway(ref, to, notes, services = false) {
       g.networks = []; g.devices = [];  // an empty list would open every service
       notes.push(`The VPN user group “${g.name}” no longer reaches your networks, because only this service was open.`);
     }
+    for (const s of draft.vpn_sites) if ((s.services || []).includes(ref)) {
+      s.services = swap(s.services);
+      if (s.services.length) { notes.push(`The site “${s.name}” stays, without it.`); continue; }
+      s.start = "here";
+      notes.push(`Devices of the site “${s.name}” can no longer start connections to you, because only this service was open.`);
+    }
     return;
   }
   const aims = destinationNames();
@@ -144,8 +150,8 @@ function takeNetworkAway(name, network, notes, home = null) {
         draft.isolated, draft.isolated_devices.map((d) => d.address), dnsFilter().skip, dnsFilter().allow_for.flatMap((e) => e.devices)));
     for (const ref of used) if (isInside(ref, network)) takeAway(ref, follow[ref] || null, notes);
   }
-  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"]]) {
-    for (const item of draft[kind]) if ((item.networks || []).includes(name)) {
+  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["vpn_sites", "The site"]]) {
+    for (const item of draft[kind]) if ((item[kind === "vpn_sites" ? "ours" : "networks"] || []).includes(name)) {
       const only = kind === "limits" && item.networks.length === 1 && !(item.devices || []).length;
       notes.push(`${title} “${item.name}” ${only ? "is deleted, because it was only for this" : "stays, without it"}.`);
     }
@@ -189,6 +195,7 @@ const REMOVALS = {
     if (users.length) notes.push(`${users.map((u) => u.name).join(", ")} ${users.length === 1 ? "stays a user" : "stay users"}, but ${users.length === 1 ? "loses" : "lose"} what this group allows.`);
     takeAway(item.name, null, notes);
   },
+  vpn_sites(item) { return `${item.networks.join(", ")} and your networks no longer reach each other. If you connect it again, the router there may need a new key.`; },
   vpn_services(item, notes) {
     draft.network_templates.filter((t) => t.service === item.name).forEach((t) => {
       delete t.service;
@@ -238,13 +245,14 @@ function remove(kind, index) {
 const removeVpn = () => askRemoval("Delete the VPN?", "Delete", (notes) => {
   const count = draft.vpn_devices.length, network = draft.vpn.address;
   if (count) notes.push(`${countOf(count, "key")} can no longer connect: ${draft.vpn_devices.map((d) => d.name).join(", ")}.`);
+  draft.vpn_sites.forEach((s) => notes.push(`The site “${s.name}” is no longer connected.`));
   for (const [kind, title, has] of [["rules", "The rule", (r) => r.src_zone === "VPN" || r.dst_zone === "VPN"], ["outbound_nat", "The outbound translation", (n) => n.src_zone === "VPN"]]) {
     draft[kind].filter(has).forEach((item) => notes.push(`${title} “${item.name}” is deleted.`));
     draft[kind] = draft[kind].filter((item) => !has(item));
   }
   takeNetworkAway(VPN, network, notes);
   for (const { name } of [...draft.vpn_users, ...draft.vpn_groups]) takeAway(name, null, notes);
-  Object.assign(draft, { vpn: null, vpn_devices: [], vpn_users: [], vpn_groups: [] });
+  Object.assign(draft, { vpn: null, vpn_devices: [], vpn_users: [], vpn_groups: [], vpn_sites: [] });
   return "To only switch it off and keep its users, choose Change instead.";
 });
 

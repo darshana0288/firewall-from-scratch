@@ -466,14 +466,26 @@ def _remove_device(name: str) -> None:
 def _update_vpn(text: str) -> None:
     """Change the running VPN. networkd would not, and making it anew would cut off every device."""
     port = re.search(r"^ListenPort=([0-9]+)$", text, re.M)[1]
-    wanted = dict(re.findall(r"^PublicKey=(\S+)\nAllowedIPs=(\S+)$", text, re.M))
+    peers = re.findall(r"^PublicKey=(\S+)\nAllowedIPs=(\S+)(?:\nEndpoint=(\S+))?", text, re.M)
+    wanted = {key: allowed for key, allowed, _ in peers}
     now = {line.split()[0] for line in _tell("the VPN", "wg", "show", VPN_INTERFACE, "peers").splitlines()}
     command = ["wg", "set", VPN_INTERFACE, "listen-port", port]
     for key in sorted(now - set(wanted)):
         command += ["peer", key, "remove"]
-    for key, address in wanted.items():
-        command += ["peer", key, "allowed-ips", address]
+    for key, address, endpoint in peers:
+        command += ["peer", key, "allowed-ips", address, "persistent-keepalive", "25" if endpoint else "0"]
     _tell("the VPN", *command)
+    for key, _, endpoint in peers:
+        if endpoint:
+            call_site(key, endpoint)
+
+
+def call_site(key: str, endpoint: str) -> None:
+    """Tell WireGuard where another site is now. A name that has no address yet is tried again later."""
+    try:
+        subprocess.run(["wg", "set", VPN_INTERFACE, "peer", key, "endpoint", endpoint], capture_output=True, timeout=5, env={**os.environ, "WG_ENDPOINT_RESOLUTION_RETRIES": "1"})
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"could not look up the VPN site {endpoint}: {error}", file=sys.stderr)
 
 
 def vpn_public_key() -> str:

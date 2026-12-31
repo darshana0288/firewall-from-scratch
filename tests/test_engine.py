@@ -71,6 +71,9 @@ class FakeKernel:
     def list_ranges(self, entries):
         return {entry.name: ((1 << 25, (1 << 25) + 255),) if self.list_date else () for entry in entries}
 
+    def call_site(self, key, endpoint):
+        self.called = [*getattr(self, "called", []), (key, endpoint)]
+
     def shape(self, speeds):
         changed, self.shaped = speeds != getattr(self, "shaped", {}), speeds
         return changed

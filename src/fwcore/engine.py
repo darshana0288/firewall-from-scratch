@@ -220,6 +220,18 @@ class Engine:
             self._shaped = speeds
             return 60 if speeds else None
 
+    def follow_sites(self) -> float | None:
+        """Look up the other VPN sites again while they do not answer, because the address behind a name can change."""
+        with self._mutex, self._store.lock():
+            sites = self._timed[1].vpn.sites if self._in_use() and self._timed[1].vpn else ()
+        named = {site.public_key: site.endpoint for site in sites if site.endpoint and re.search("[A-Za-z]", site.endpoint)}
+        if not named:
+            return None
+        for device in self._kernel.vpn_devices():
+            if device["public_key"] in named and self._wall() - device["seen"] > VPN_PROOF:
+                self._kernel.call_site(device["public_key"], named[device["public_key"]])  # without the lock, for this can take seconds
+        return 60
+
     def follow_ports(self) -> float | None:
         """Keep uploads fast on Hyper-V. Looked at again and again, because a port that is made new forgets it."""
         with self._mutex, self._store.lock():

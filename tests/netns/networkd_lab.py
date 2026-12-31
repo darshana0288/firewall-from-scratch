@@ -279,6 +279,63 @@ class NetworkdTest(unittest.TestCase):
         self.assertTrue(key.exists())  # turning the VPN on again keeps the devices working
 
     @needs_wireguard
+    def test_vpn_sites(self):
+        """Another router with a network of its own. We call it, and both networks reach each other."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+
+        def far(port):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            run("ip", "link", "set", port, "netns", str(other.pid))
+            there = ["nsenter", "-t", str(other.pid), "-n"]
+            self.addCleanup(run, *there, "ip", "link", "set", port, "netns", str(os.getpid()))
+            return there
+
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        router, lan = far("far0"), far("far2")
+        private = run("wg", "genkey").stdout
+        Path("/run/site.key").write_text(private)
+        public = run("wg", "pubkey", input=private).stdout.strip()
+        for line in ("ip link set lo up", "ip addr add 192.168.70.9/24 dev lo", "ip addr add 203.0.113.2/24 dev far0", "ip link set far0 up"):
+            run(*router, *line.split())
+        for line in ("ip addr add 192.168.50.9/24 dev far2", "ip link set far2 up", "ip route add default via 192.168.50.1"):
+            run(*lan, *line.split())
+        code = "import socket\ns = socket.create_server(('', 80))\nwhile True: c, a = s.accept(); c.sendall(a[0].encode()); c.close()"
+        for place in (router, lan):
+            server = subprocess.Popen([*place, sys.executable, "-c", code])
+            self.addCleanup(server.wait)
+            self.addCleanup(server.kill)
+
+        def seen_as(place, host, device):
+            script = f"import socket; print(socket.create_connection(('{host}', 80), 2, ('{device}', 0)).recv(99).decode())"
+            return subprocess.run([*place, sys.executable, "-c", script], capture_output=True, text=True).stdout.strip()
+
+        site = {"name": "office", "networks": ["192.168.70.0/24"], "ours": ["eth2"], "public_key": public, "endpoint": "203.0.113.2:51821"}
+        ways = {"eth0": "203.0.113.1/24", "eth2": "192.168.50.1/24"}
+
+        def use(**changes):
+            self.keep(more={"vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.1"}, "vpn_sites": [{**site, **changes}]}, **ways)
+
+        self.keep(more={"vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.1"}}, **ways)
+        for line in ("ip link add wg0 type wireguard", f"wg set wg0 private-key /run/site.key listen-port 51821 peer {self.engine.vpn()['public_key']} allowed-ips 192.168.50.0/24", "ip link set wg0 up", "ip route add 192.168.50.0/24 dev wg0"):
+            run(*router, *line.split())
+        use()  # the VPN runs already, so this changes it
+        self.until("the way to the site", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 20)  # and with its own address
+        self.assertEqual(seen_as(router, "192.168.50.9", "192.168.70.9"), "192.168.70.9")
+        self.assertTrue(self.engine.vpn()["devices"][0]["online"])
+        use(start="here")
+        self.until("only we may start", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 20)
+        self.assertEqual(seen_as(router, "192.168.50.9", "192.168.70.9"), "")
+        use(enabled=False)
+        self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
+        self.assertNotIn("192.168.70.0/24", run("ip", "route").stdout)
+        self.keep(more={}, **ways)
+        use()  # from nothing, networkd makes it with the site
+        self.until("the way to the site", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 20)
+
     def test_vpn_service(self):
         """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""
         tell = kernel._tell
