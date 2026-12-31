@@ -679,8 +679,7 @@ disable-dco
         self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.2"), "10.11.0.2")
         self.assertIn("dst 192.168.50.0/24", run(*net, "ip", "xfrm", "policy").stdout)  # only what the settings say
         self.assertEqual(seen_as(net, "192.168.50.9", "203.0.113.2"), "")
-        self.until("the state", lambda: True in there(), 15)
-        self.assertGreater(there()[True]["received"], 0)
+        self.until("the state", lambda: True in (now := there()) and now[True]["received"] > 0, 15)  # the first look can come before the traffic
         self.assertTrue(there()[True]["from"].startswith("203.0.113.2:"))
         self.assertEqual(call("anna", "203.0.113.3", goodbye=False).returncode, 0)  # from another network, and we did not hear that it left
         self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.2"), "10.11.0.2")

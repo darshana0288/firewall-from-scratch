@@ -300,6 +300,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - Repeated in a virtual machine with Ubuntu 26.04: with times, a ping was enough. Without times, everything goes on. Connections that were opened with times can still end conntrackd once when they close, after an update.
    - **Two firewalls with real keepalived and conntrackd:** conntrackd is ended by force. The addresses stay, it starts again, the same connection goes on, and it still goes on when the first firewall loses all its cables afterwards. The connection went on after 3.3 or 6.8 seconds, with and without this fault: that depends on when the device tries again.
    - Not found: once in many runs, an address stayed on a port in the test with systemd-networkd, and all later tests failed. It did not come back in 5,000 quick changes and about 60 repeats of the test before it. The test now shows what networkd said.
+   - **All tests, without GitHub:** 121 checks on a clean Ubuntu 24.04 and 121 on 26.04, the unit tests, and the network tests on 24.04. One test looked at a number before it was written; the test waits for it now.
 
 ## Known limits
 
