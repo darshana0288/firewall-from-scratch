@@ -5,6 +5,8 @@ and files are out of reach.
 """
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,11 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import kernel
+from fwcore import kernel, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
-from tests.netns.lab import HAS_IPV6, needs_vlans, needs_wireguard, run
+from tests.netns.lab import HAS_IPV6, HAS_PPPOE, needs_vlans, needs_wireguard, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth>
@@ -44,6 +46,10 @@ class NetworkdTest(unittest.TestCase):
         os.makedirs("/etc/fwcore", exist_ok=True)
         run("mount", "-t", "tmpfs", "lab", "/etc/fwcore")  # never the real files of this machine
         run("mount", "-t", "sysfs", "lab", "/sys")
+        if os.path.exists("/etc/ppp"):
+            run("mount", "-t", "tmpfs", "lab", "/etc/ppp")
+        if HAS_PPPOE and not os.path.exists("/dev/ppp"):
+            os.mknod("/dev/ppp", 0o600 | stat.S_IFCHR, os.makedev(108, 0))
         # networkd waits until udev has seen a new port. This one has no rules, so it only takes notes.
         run("mount", "-t", "tmpfs", "lab", "/usr/lib/udev/rules.d")
         for folder in ("dbus", "systemd/network", "systemd/system", "systemd/netif/links", "systemd/netif/leases"):
@@ -279,6 +285,59 @@ class NetworkdTest(unittest.TestCase):
         self.assertTrue(key.exists())  # turning the VPN on again keeps the devices working
 
     @needs_wireguard
+    @unittest.skipUnless(shutil.which("pppd") and HAS_PPPOE, "this machine has no PPPoE")
+    def test_pppoe(self):
+        """A provider that asks for a user name. A wrong password is refused, the right one leads to the internet."""
+        other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+        run("ip", "link", "set", "far0", "netns", str(other.pid))
+        there = ["nsenter", "-t", str(other.pid), "-n"]
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        self.addCleanup(run, *there, "ip", "link", "set", "far0", "netns", str(os.getpid()))
+        for line in ("ip link set lo up", "ip addr add 9.9.9.9/32 dev lo", "ip link set far0 up"):
+            run(*there, *line.split())
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        provider = subprocess.Popen([*there, sys.executable, str(Path(__file__).parent / "pppoe_provider.py"), "far0", str(folder)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(provider.stdout.close)
+        self.addCleanup(provider.wait)
+        self.addCleanup(provider.terminate)
+        self.assertEqual(provider.stdout.readline(), "ready\n")
+        secret = "s" + "0" * 24
+        (folder / secret).write_text("wrong")
+        self.keep(eth0={"mode": "pppoe", "user": "dana@isp", "secret": secret}, eth2="192.168.50.1/24")
+        self.assertEqual(self.now()["eth0"], [])
+        (folder / "pppoe.json").write_text(pppoe.render(self.engine._timed[1])["pppoe.json"])
+        code = f"from pathlib import Path; from fwcore import pppoe; pppoe.RUN = pppoe.SECRETS = Path('{folder}'); pppoe.serve('{folder}/pppoe.json')"
+
+        def sign_in():
+            client = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "PYTHONPATH": "src"})
+            self.addCleanup(client.wait)
+            self.addCleanup(client.terminate)
+            return client
+
+        def status():
+            return json.loads((folder / "status.json").read_text()) if (folder / "status.json").exists() else {}
+
+        client = sign_in()
+        self.until("the wrong password is refused", lambda: "password" in (status().get("problem") or ""), 30)
+        self.assertEqual((folder / "options").stat().st_mode & 0o777, 0o600)
+        client.terminate()
+        client.wait(10)
+        (folder / secret).write_text("right one")
+        client = sign_in()
+        self.until("the connection", lambda: status().get("state") == "connected", 30)
+        self.assertEqual((status()["address"], status()["problem"]), ("203.0.113.50", None))
+        self.assertIn("default dev pppoe0", run("ip", "route").stdout)
+        self.assertEqual(run("ping", "-c1", "-W2", "-s", "1464", "-M", "do", "9.9.9.9").returncode, 0)  # the largest packet that fits
+        rules = run("nft", "list", "chain", "inet", "fwcore", "segment_size").stdout
+        self.assertIn('oifname "pppoe0"', rules)
+        client.terminate()
+        client.wait(10)
+        self.until("the end", lambda: "pppoe0" not in run("ip", "-br", "link").stdout)
+
     def test_vpn_sites(self):
         """Another router with a network of its own. We call it, and both networks reach each other."""
         tell = kernel._tell

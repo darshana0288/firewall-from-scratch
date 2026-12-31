@@ -27,6 +27,8 @@ from .model import SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .page import PAGE_FILE
+from .pppoe import PPPOE_FILE
+from .pppoe import RUN as PPPOE_RUN
 from .reporter import REPORT_FILE, SECRETS
 from .reporter import RUN as REPORT_RUN
 from .securedns import SECURE_DNS_FILE
@@ -42,7 +44,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -591,6 +593,13 @@ def save_secret(value: str) -> str:
     except (OSError, KeyError) as error:
         raise KernelError(f"could not save the password: {error}") from None
     return name
+
+
+def pppoe_status() -> dict:
+    try:
+        return json.loads((PPPOE_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "connecting", "address": None, "since": None, "problem": None}
 
 
 def report_status() -> dict:

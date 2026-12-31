@@ -1,0 +1,35 @@
+[Unit]
+Description=Firewall: sign in at the internet provider (PPPoE)
+After=network.target systemd-resolved.service
+ConditionPathExists=/etc/fwcore/pppoe.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl pppoe
+KillMode=mixed
+TimeoutStopSec=8
+Restart=always
+RestartSec=5
+RuntimeDirectory=fwcore-pppoe
+RuntimeDirectoryMode=0755
+# pppd makes the interface and talks to the port itself, so it stays root, with little else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET AF_PPPOX
+ProtectSystem=full
+ReadWritePaths=/etc/ppp
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+MemoryMax=96M
+TasksMax=30
+
+[Install]
+WantedBy=multi-user.target

@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, kernel, local, monitor, page, reporter, securedns, vlanserver
+from . import __version__, filter, helper, kernel, local, monitor, page, pppoe, reporter, securedns, vlanserver
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -48,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
     add("page", "show the page for blocked sites")
     add("vlans", "tell switches and access points the VLAN of each device")
     add("local", "answer questions for the time, and pass on the announcements of devices")
+    add("pppoe", "sign in at the internet provider")
     add("report", "keep public names on our address, and send notices")
     add("monitor", "run the measurements for the dashboard")
     add("setup-code", "print a one-time link to create an admin, or to replace the login of a user")
@@ -118,6 +119,8 @@ def run(args) -> None:
         page.serve("/etc/fwcore/page.json")
     elif args.command == "local":
         local.serve("/etc/fwcore/local.json")
+    elif args.command == "pppoe":
+        pppoe.serve("/etc/fwcore/pppoe.json")
     elif args.command == "report":
         reporter.serve("/etc/fwcore/report.json")
     elif args.command == "monitor":

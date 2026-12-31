@@ -31,6 +31,10 @@ def render(config: Config) -> dict[str, str]:
         lines = [_NOTE, "[Match]", f"Name={name}", ""]
         if not wan:
             lines += ["[Link]", "RequiredForOnline=no", ""]
+        if item.user:  # the port only carries the connection; its address belongs to another interface
+            lines += ["[Link]", "RequiredForOnline=carrier", "", "[Network]", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "DHCP=no", *(f"VLAN={vlan.interface}" for vlan in config.vlans if vlan.port == name)]
+            files[f"{PREFIX}{name}{SUFFIX}"] = "\n".join(lines) + "\n"
+            continue
         six = config.ipv6 if config.ipv6 and name in (config.ipv6.port, *ipv6.networks(config)) else None
         asks = bool(six and name == six.port and not six.address)
         lines += ["[Network]", f"LinkLocalAddressing={'ipv6' if six else 'no'}", f"IPv6AcceptRA={'yes' if asks else 'no'}"]

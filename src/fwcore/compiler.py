@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PPPOE_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -574,6 +574,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
+    if PPPOE_INTERFACE in config.interfaces:
+        clamp = [*clamp, *[f'{way} "{PPPOE_INTERFACE}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
     forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.

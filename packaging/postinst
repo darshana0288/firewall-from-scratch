@@ -2,7 +2,7 @@
 # Installs or updates the services. It never changes the active rules.
 set -e
 [ "$1" = configure ] || exit 0
-units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-monitor.service"
+units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-monitor.service"
 state=/var/lib/fwcore web=/var/lib/fwcore-web
 
 systemd-sysusers fwcore.conf

@@ -522,14 +522,15 @@ function table(kind, columns, empty, ordered = false, editable = true) {
 
 /* ---------- addresses of the network ports ---------- */
 
-const MODES = { "": "Set in Ubuntu", dhcp: "Automatic (DHCP)", static: "Fixed address" };
+const MODES = { "": "Set in Ubuntu", dhcp: "Automatic (DHCP)", static: "Fixed address", pppoe: "With a user name (PPPoE)" };
 const planned = (config, name) => config.interface_addresses[name];
 
 function showAddress(name) {
   const found = live.interfaces.find((i) => i.name === name), plan = planned(draft, name), mode = plan ? plan.mode : "";
   const waits = !same(plan, planned(active(), name));
   const now = waits ? (mode === "static" ? plan.address : "") : words(found && found.addresses, "None");
-  return [now, now && h("br", {}), h("small", {}, MODES[mode] + (waits ? ", not applied yet" : ""))];
+  const line = !waits && found && found.pppoe;
+  return [now, now && h("br", {}), h("small", {}, MODES[mode] + (waits ? ", not applied yet" : "")), line && line.state !== "connected" && [h("br", {}), h("small", { className: "deny" }, line.problem || "Signing in…")], line && line.state === "connected" && line.problem && [h("br", {}), h("small", { className: "deny" }, line.problem)]];
 }
 
 function editAddress(name) {
@@ -539,19 +540,26 @@ function editAddress(name) {
       field("Address and network size", input("address", { value: plan.address || (found && found.addresses[0]) || "" }), "For example 192.168.50.1/24. Every port needs its own network"),
       wan && field("Gateway", input("gateway", { value: plan.gateway || "" }), "The router on the internet side. Your provider or router tells you"),
       wan && field("DNS servers", input("dns", { value: (plan.dns || []).join(", ") }), "For example 1.1.1.1, 9.9.9.9"));
-    const show = (mode) => { fixed.hidden = mode !== "static"; };
+    const signIn = h("div", { className: "stack" },
+      field("User name", input("user", { value: plan.user || "" }), "From your internet provider"),
+      field("Password", input("secret", { type: "password", autocomplete: "new-password", placeholder: plan.secret ? "Saved. Type here only to change it" : "" })),
+      h("details", {}, h("summary", {}, "More"), h("div", { className: "stack more" }, field("Name of the service", input("service", { value: plan.service || "" }), "Only if your provider asks for one"),
+        h("p", { className: "hint" }, "If your provider needs a VLAN number, first add a VLAN with this number on this port, in the zone WAN, and set the user name there."))));
+    const show = (mode) => { fixed.hidden = mode !== "static"; signIn.hidden = mode !== "pppoe"; };
     show(plan.mode || "");
     return form([
       field("How the port gets its address", h("select", { name: "mode", onchange: (e) => show(e.target.value) },
-        Object.entries(MODES).map(([key, text]) => h("option", { value: key, selected: key === (plan.mode || "") }, text))),
+        Object.entries(MODES).filter(([key]) => wan || key !== "pppoe").map(([key, text]) => h("option", { value: key, selected: key === (plan.mode || "") }, text))),
       "“Set in Ubuntu” keeps what the files in /etc/netplan say"),
-      fixed,
+      fixed, signIn,
     ], "Save to draft", async (data) => {
+      const secret = data.get("mode") !== "pppoe" ? null : data.get("secret") ? (await call("/api/secret", { value: data.get("secret") })).secret : plan.secret;
       const before = clone(draft), mode = data.get("mode"), text = (key) => (data.get(key) || "").trim();
       if (mode !== "static") networkOff("ipv6", name);
       if (!mode && draft.ipv6 && draft.ipv6.port === name) draft.ipv6 = null;
       if (!mode) delete draft.interface_addresses[name];
       else if (mode === "dhcp") draft.interface_addresses[name] = { mode };
+      else if (mode === "pppoe") draft.interface_addresses[name] = { mode, user: text("user"), ...(secret && { secret }), ...(text("service") && { service: text("service") }) };
       else {
         const servers = text("dns").split(",").map((s) => s.trim()).filter(Boolean);
         draft.interface_addresses[name] = { mode, address: text("address"), ...(text("gateway") && { gateway: text("gateway") }), ...(servers.length && { dns: servers }) };
@@ -595,14 +603,15 @@ function addVlan() {
   const follow = (port) => { for (const [key, box] of extras) box.checked = draft[key].networks.includes(port); };
   follow(choices[0]);
   const range = h("div", { className: "stack" }, field("First address to give out", from), field("Last address to give out", to), extras.map(([, box, text]) => h("label", { className: "check" }, box, text)));
+  const inside = h("div", { className: "stack" }, field("Address of the firewall in this VLAN", address, "Every VLAN needs its own network. The suggestion is free"),
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "dhcp", checked: true, onchange: (e) => { range.hidden = !e.target.checked; } }), "Give devices an address and answer name lookups (DHCP and DNS)"),
+    range);
   dialog("Add VLAN", (close) => form([
     field("Name", input("name"), "For example guests or cameras"),
     field("VLAN number", input("id", { inputMode: "numeric", oninput: (e) => { suggest(address, networkFor(Number(e.target.value))); suggestRange(); } }), "1 to 4094. Afterwards you choose its devices here, or your switch or WiFi uses the same number"),
     field("On port", h("select", { name: "port", onchange: (e) => follow(e.target.value) }, choices.map((port) => h("option", { value: port }, draft.interfaces[port] ? `${port} (${draft.interfaces[port]})` : port)))),
-    field("Zone", h("select", { name: "zone" }, ["LAN", "DMZ", "MGMT"].map((zone) => h("option", { value: zone }, `${zone}: ${ZONE_HELP[zone]}`))), "The rules of this zone count for the VLAN"),
-    field("Address of the firewall in this VLAN", address, "Every VLAN needs its own network. The suggestion is free"),
-    h("label", { className: "check" }, h("input", { type: "checkbox", name: "dhcp", checked: true, onchange: (e) => { range.hidden = !e.target.checked; } }), "Give devices an address and answer name lookups (DHCP and DNS)"),
-    range,
+    field("Zone", h("select", { name: "zone", onchange: (e) => { inside.hidden = e.target.value === "WAN"; } }, ["LAN", "DMZ", "MGMT", "WAN"].map((zone) => h("option", { value: zone }, `${zone}: ${zone === "WAN" ? "for a provider that uses a VLAN number" : ZONE_HELP[zone]}`))), "The rules of this zone count for the VLAN"),
+    inside,
   ], "Save to draft", async (data) => {
     const text = (key) => data.get(key).trim(), item = { name: text("name"), port: text("port"), id: numberOr(text("id")) }, name = vlanPort(item);
     refuseTwice("vlans", item, null);
@@ -610,15 +619,17 @@ function addVlan() {
     const before = clone(draft);
     draft.vlans.push(item);
     draft.interfaces[name] = text("zone");
-    draft.interface_addresses[name] = { mode: "static", address: text("address") };
-    if (data.has("dhcp")) {
+    const wan = text("zone") === "WAN";
+    draft.interface_addresses[name] = wan ? { mode: "dhcp" } : { mode: "static", address: text("address") };
+    if (data.has("dhcp") && !wan) {
       draft.network_services[name] = { dhcp: { from: text("from"), to: text("to") } };
       for (const [key] of extras) if (data.has(key)) draft[key] = { ...draft[key], networks: [...draft[key].networks, name].sort() };
     }
     try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
     close();
     save();
-    warnPublic(text("address"));
+    if (wan) editAddress(name);
+    else warnPublic(text("address"));
   }, close));
 }
 
@@ -1193,7 +1204,7 @@ const SECTIONS = {
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
   time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6",
 };
-const LABELS = { ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
+const LABELS = { user: "User name", ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : SECURE_DNS[item] || item;
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || { main: "They join the main network", refuse: "They are not let in" }[value] || String(value);

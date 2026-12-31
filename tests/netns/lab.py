@@ -5,6 +5,7 @@ Needs root.
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import unittest
@@ -18,6 +19,11 @@ from tests.test_model import LAB
 PROBE = str(Path(__file__).parent / "probe.py")
 PREFIX = f"fwt{os.getpid()}-"
 HAS_IPV6 = os.path.exists("/proc/sys/net/ipv6")
+try:
+    socket.socket(24, socket.SOCK_STREAM, 0).close()  # AF_PPPOX; asking for it loads it
+    HAS_PPPOE = True
+except OSError:
+    HAS_PPPOE = False
 PORTS = ["80", "443", "22", "8080", "9999"]
 # zone: (IPv4 prefix, IPv6 prefix, host number)
 NETS = {

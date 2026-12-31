@@ -13,10 +13,10 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, reporter, securedns, services, terminal, vlanserver
+from . import addresses, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, pppoe, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
-from .model import Config, loads, merge
+from .model import PPPOE_INTERFACE, Config, loads, merge
 from .schedule import is_on
 from .store import State, Store
 
@@ -36,7 +36,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -439,7 +439,12 @@ class Engine:
             version = status["pending"] or status["confirmed"]
             config = json.loads(self._store.read(version)) if version else None
             found = self._kernel.warnings(config["interfaces"]) if config else []
-            return {**status, "config": config, "warnings": found, "interfaces": self._kernel.interfaces(), "clock": time.strftime("%H:%M %Z", self._local())}
+            ports = self._kernel.interfaces()
+            port = next((name for name, item in (config or {}).get("interface_addresses", {}).items() if item.get("mode") == "pppoe"), None)
+            if port:  # the page shows the connection at its port
+                line = next((item for item in ports if item["name"] == PPPOE_INTERFACE), {"addresses": []})
+                ports = [{**item, "addresses": line["addresses"], "pppoe": self._kernel.pppoe_status()} if item["name"] == port else item for item in ports if item["name"] != PPPOE_INTERFACE]
+            return {**status, "config": config, "warnings": found, "interfaces": ports, "clock": time.strftime("%H:%M %Z", self._local())}
 
     def versions(self) -> list:
         """The stored versions, newest first, with when and by whom they were applied and if they were kept."""

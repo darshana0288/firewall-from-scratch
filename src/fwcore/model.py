@@ -20,6 +20,7 @@ from .safesearch import SAFE
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
 SERVICE_PREFIX = "vpnout-"  # for the VPN services that we use
+PPPOE_INTERFACE = "pppoe0"  # the internet behind a port where the provider asks for a user name
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
@@ -210,6 +211,9 @@ class InterfaceAddress:
     address: ipaddress.IPv4Interface | None  # None means automatic (DHCP)
     gateway: ipaddress.IPv4Address | None = None
     dns: tuple[ipaddress.IPv4Address, ...] = ()
+    user: str | None = None  # with PPPoE; then all traffic goes through PPPOE_INTERFACE
+    secret: str | None = None  # the file with the password
+    service: str | None = None
 
 
 @dataclass(frozen=True)
@@ -679,14 +683,30 @@ def _own_address(text, where: str) -> ipaddress.IPv4Interface:
 
 def _interface_address(item, iface: str, zone: str | None) -> InterfaceAddress:
     where = f"address of {iface}"
-    item = _fields(item, where, ("mode",), {"address": None, "gateway": None, "dns": []})
-    mode = _choice(item["mode"], f"{where}: mode", ("dhcp", "static"))
+    item = _fields(item, where, ("mode",), {"address": None, "gateway": None, "dns": [], "user": None, "secret": None, "service": None})
+    mode = _choice(item["mode"], f"{where}: mode", ("dhcp", "static", "pppoe"))
     if zone is None:
         raise ConfigError(f"{where}: choose a zone for {iface} first")
+    if mode != "pppoe" and (item["user"] or item["secret"] or item["service"]):
+        raise ConfigError(f"{where}: only PPPoE has a user name")
     if mode == "dhcp":
         if item["address"] or item["gateway"] or item["dns"]:
             raise ConfigError(f"{where}: an automatic address has no other settings")
         return InterfaceAddress(None)
+    if mode == "pppoe":
+        if zone != "WAN":
+            raise ConfigError(f"{where}: signing in with a user name (PPPoE) is only for an internet port (zone WAN)")
+        if item["address"] or item["gateway"]:
+            raise ConfigError(f"{where}: with PPPoE, the provider gives the address and the gateway")
+        for key, name, needed in (("user", "user name", True), ("service", "name of the service", False)):
+            if item[key] is None and not needed:
+                continue
+            if not isinstance(item[key], str) or not item[key].isprintable() or not 1 <= len(item[key]) <= 200:
+                raise ConfigError(f"{where}: enter the {name} from your internet provider")
+        if item["secret"] is None:
+            raise ConfigError(f"{where}: enter the password from your internet provider")
+        dns = tuple(ipaddress.IPv4Address(_host(server, f"{where}: DNS")) for server in _list(item["dns"], f"{where}: DNS"))
+        return InterfaceAddress(None, None, dns, item["user"], _secret(item["secret"], where), item["service"])
     address = _own_address(item["address"], where)
     network = address.network
     if zone != "WAN" and (item["gateway"] is not None or item["dns"]):
@@ -713,6 +733,8 @@ def _interface_addresses(items, interfaces: dict[str, str], gateways: int) -> di
         for other, taken in fixed[:index]:
             if network.overlaps(taken):
                 raise ConfigError(f"address of {name}: {network} overlaps the network of {other}; every port needs its own network")
+    if sum(a.user is not None for a in found.values()) > 1:
+        raise ConfigError("interface_addresses: only one port can sign in with PPPoE")
     if sum(a.gateway is not None for a in found.values()) > gateways:
         raise ConfigError("interface_addresses: only one port can have a gateway, unless one of two is the backup")
     return found
@@ -1618,7 +1640,7 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE) or iface.startswith(SERVICE_PREFIX):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE, PPPOE_INTERFACE) or iface.startswith(SERVICE_PREFIX):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
 
@@ -1762,6 +1784,11 @@ def parse(data) -> Config:
 
     failover = _failover(top["failover"], interfaces)
     ports = _interface_addresses(top["interface_addresses"], interfaces, 2 if failover else 1)
+    signs_in = next((name for name, port in ports.items() if port.user), None)
+    if signs_in:
+        for used, what in ((failover, "a second internet port"), (top["one_to_one"], "1:1 NAT"), (top["ipv6"], "IPv6")):
+            if used:
+                raise ConfigError(f"address of {signs_in}: {what} does not work together with PPPoE yet")
     for name in failover or ():
         if name not in ports or ports[name].address and not ports[name].gateway:
             raise ConfigError(f"backup connection: set the address of {name} on this page, automatic or with a gateway")
@@ -1785,6 +1812,8 @@ def parse(data) -> Config:
     if dnssec and top["secure_dns"] is None and not top["dns_servers"]:
         raise ConfigError("DNSSEC: choose a DNS server on the page DHCP and DNS first, best with encryption. The one of an internet provider often cannot do this, and then no site would open")
     _device_info(top["device_info"])
+    if signs_in:
+        interfaces[PPPOE_INTERFACE] = "WAN"
     interfaces |= {service.interface: "WAN" for service in vpn_services}  # the same rules count for the internet behind it
 
     return Config(
@@ -1827,7 +1856,7 @@ def parse(data) -> Config:
         wan_guard=_wan_guard(top["wan_guard"]),
         ipv6=_ipv6(top["ipv6"], interfaces, ports),
         share=top["failover"].get("share", 0) if failover else 0,
-        line_speeds=_line_speeds(top["line_speeds"], interfaces),
+        line_speeds=tuple((PPPOE_INTERFACE if port == signs_in else port, down, up) for port, down, up in _line_speeds(top["line_speeds"], interfaces)),
         priorities=_priorities(top["priorities"], addresses, services),
         dns_names=_dns_names(top["dns_names"]),
         dnssec=dnssec,
