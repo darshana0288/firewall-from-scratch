@@ -38,20 +38,78 @@ class WebsitesTest(unittest.TestCase):
     def test_wrong_ones(self):
         forward = [{"name": "old", "protocol": "tcp", "port": 443, "to_zone": "LAN", "to_address": "192.168.50.9"}]
         for more, words in (({"websites": [{**SITE, "host": "nas"}]}, "whole name"), ({"websites": [{**SITE, "host": "192.168.50.20"}]}, "whole name"), ({"websites": [{**SITE, "host": "a.de {\n"}]}, "whole name"),
-                            ({"websites": [SITE, {**SITE, "name": "two"}]}, "already"), ({"websites": [SITE], "port_forwards": forward}, "already used"), ({"websites": [{**SITE, "to_address": "192.168.50.0/24"}]}, "address")):
+                            ({"websites": [SITE, {**SITE, "name": "two"}]}, "already"), ({"websites": [SITE], "port_forwards": forward}, "already used"), ({"websites": [{**SITE, "to_address": "192.168.50.0/24"}]}, "address"),
+                            ({"websites": [{**SITE, "more": ["192.168.50.20"]}]}, "only once"), ({"websites": [{**SITE, "more": ["nas {"]}]}, "address"), ({"websites": [{**SITE, "spread": "random"}]}, "servers")):
             with self.subTest(words), self.assertRaisesRegex(ConfigError, words):
                 config(**more)
 
     @unittest.skipUnless(shutil.which("caddy"), "this machine has no Caddy")
     def test_caddy_accepts_the_settings(self):
         sites = json.loads(websites.render(config(websites=[SITE, {**SITE, "name": "nas", "host": "nas.darshana.net", "https": True}]))[websites.WEBSITES_FILE])
-        self.assertEqual(sites[0], {"host": "cloud.darshana.net", "address": "192.168.50.20", "port": 8080, "https": False})
+        self.assertEqual(sites[0], {"host": "cloud.darshana.net", "address": "192.168.50.20", "port": 8080, "https": False, "others": [], "spread": "share"})
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "Caddyfile"
             file.write_text(websites.settings(sites, Path(folder)))
             done = subprocess.run(["caddy", "adapt", "--config", str(file), "--adapter", "caddyfile"], text=True, capture_output=True, env={"HOME": folder, "PATH": "/usr/bin"})
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn('"insecure_skip_verify":true', done.stdout)
+
+    @unittest.skipUnless(shutil.which("caddy"), "this machine has no Caddy")
+    def test_several_servers(self):
+        """Real requests, without the certificates: each visitor stays at one server, and one that fails is left out."""
+        import http.server
+        servers = {}
+
+        def serve(address, port=0):
+            class Answer(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(address)))
+                    self.end_headers()
+                    self.wfile.write(address.encode())
+
+                def log_message(self, *_):
+                    pass
+            servers[address] = http.server.ThreadingHTTPServer((address, port), Answer)
+            threading.Thread(target=servers[address].serve_forever, daemon=True).start()
+            return servers[address].server_address[1]
+
+        def stop(address):
+            servers[address].shutdown()
+            servers[address].server_close()
+        port = serve("127.0.0.2")
+        serve("127.0.0.3", port)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for spread, wanted in (("backup", {"127.0.0.2"}), ("share", {"127.0.0.2", "127.0.0.3"})):
+            with self.subTest(spread):
+                sites = json.loads(websites.render(config(websites=[{**SITE, "to_address": "127.0.0.2", "more": ["127.0.0.3"], "to_port": port, "spread": spread}]))[websites.WEBSITES_FILE])
+                with socket.create_server(("127.0.0.1", 0)) as free:
+                    ours = free.getsockname()[1]
+                (folder / "Caddyfile").write_text(websites.settings(sites, folder).replace("cloud.darshana.net {", f"http://cloud.darshana.net:{ours} {{"))
+                process = subprocess.Popen(["caddy", "run", "--config", str(folder / "Caddyfile"), "--adapter", "caddyfile"], env={"HOME": str(folder), "PATH": "/usr/bin"}, stderr=subprocess.DEVNULL)
+                self.addCleanup(process.wait)
+                self.addCleanup(process.terminate)
+
+                def visit(source, ours=ours):
+                    with socket.create_connection(("127.0.0.1", ours), 5, (source, 0)) as s:
+                        s.sendall(b"GET / HTTP/1.1\r\nHost: cloud.darshana.net\r\nConnection: close\r\n\r\n")
+                        s.settimeout(12)
+                        return b"".join(iter(lambda: s.recv(4000), b"")).decode()
+                for _ in range(50):
+                    try:
+                        visit("127.0.0.1")
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                visitors = [f"127.0.1.{number}" for number in range(1, 21)]
+                before = [visit(one)[-9:] for one in visitors]
+                self.assertEqual(set(before), wanted)
+                self.assertEqual(before, [visit(one)[-9:] for one in visitors])
+                stop("127.0.0.2")
+                self.assertEqual({visit(one)[-9:] for one in visitors}, {"127.0.0.3"})
+                serve("127.0.0.2", port)
+        for address in servers:
+            stop(address)
 
     def test_what_went_wrong_in_words(self):
         line = json.dumps({"level": "error", "logger": "tls.obtain", "identifier": "cloud.darshana.net", "error": "[cloud.darshana.net] Obtain: urn:ietf:params:acme:error:connection - Timeout"})

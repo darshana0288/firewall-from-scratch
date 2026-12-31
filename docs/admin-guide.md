@@ -153,6 +153,8 @@ Some things do not work together with a pair yet; the page says which when you a
 2. TCP ports 80 and 443 must arrive at this firewall. If another router is in front of it, forward both there.
 3. Enter the address and the port of the server, and apply. After about a minute, the list shows until when the certificate is good, or what is wrong.
 
+If several servers have the same website, enter the addresses of the others under **More servers with the same website**. They can share the visitors, or wait until the first one fails. A visitor stays at the same server. A server that does not answer is left out, and gets visitors again when it is back.
+
 Everybody on the internet can open such a website, so keep the program on that server up to date. The server sees the address of the visitor in the header `X-Forwarded-For`.
 
 ### Intrusion prevention

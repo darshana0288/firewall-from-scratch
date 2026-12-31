@@ -188,6 +188,8 @@ class Website:
     address: ipaddress.IPv4Address
     port: int
     https: bool  # how the server itself speaks
+    others: tuple[ipaddress.IPv4Address, ...] = ()  # more servers with the same website
+    spread: str = "share"  # what the others are for
 
 
 @dataclass(frozen=True)
@@ -1220,14 +1222,19 @@ def _syslog(item) -> Syslog | None:
 def _websites(items, taken: dict) -> tuple[Website, ...]:
     found, hosts = [], set()
     for name, item, label in _named(items, "website"):
-        item = _fields(item, label, ("name", "host", "to_address"), {"to_port": 80, "https": False})
+        item = _fields(item, label, ("name", "host", "to_address"), {"to_port": 80, "https": False, "more": [], "spread": "share"})
         host = item["host"].strip().lower().rstrip(".") if isinstance(item["host"], str) else ""
         if not _HOST_NAME.fullmatch(host) or "." not in host or _is_address(host) or host.endswith((".local", ".lan", ".internal", ".localhost", ".home")):
             raise ConfigError(f"{label}: enter the whole name that people type, without https, such as cloud.duckdns.org. It must be a name on the internet")
         if host in hosts:
             raise ConfigError(f"{label}: another website has the name {host} already")
         hosts.add(host)
-        found.append(Website(name, host, ipaddress.IPv4Address(_host(item["to_address"], f"{label}: address of the server")), _port(item["to_port"], label), _bool(item["https"], f"{label}: https")))
+        first, *others = [ipaddress.IPv4Address(_host(one, f"{label}: address of the server")) for one in (item["to_address"], *_list(item["more"], f"{label}: more servers"))]
+        if len({first, *others}) != len(others) + 1:
+            raise ConfigError(f"{label}: each server can be there only once")
+        if len(others) > 9:
+            raise ConfigError(f"{label}: at most 10 servers for one website")
+        found.append(Website(name, host, first, _port(item["to_port"], label), _bool(item["https"], f"{label}: https"), tuple(others), _choice(item["spread"], f"{label}: use of the servers", ("share", "backup"))))
     for port in (80, 443) if found else ():
         if ("tcp", port) in taken:
             raise ConfigError(f"websites: TCP port {port} is already used by {taken['tcp', port]!r}. Delete that port forward and add its server as a website, or choose another port there")

@@ -422,6 +422,7 @@ function editNeighbor(name = null) {
 /* ---------- websites on servers inside ---------- */
 
 let certificates = {};
+const SITE_SPREAD = { share: "share the visitors", backup: "wait until the first one fails" };
 
 function siteState(site) {
   if (!same(draft.websites, active().websites)) return h("span", { className: "soft" }, "Not applied yet");
@@ -433,7 +434,7 @@ function siteState(site) {
 
 const websitesPart = () => part("Websites", "Several websites on your own servers behind one internet address, each found by its name. The firewall gets a free certificate for each name from Let's Encrypt and renews it. For this, the ports 80 and 443 must arrive here from the internet.",
   button("Add website", () => edit("websites")),
-  table("websites", [["Name", (s) => s.name], ["On the internet", (s) => h("a", { href: `https://${s.host}`, target: "_blank", rel: "noreferrer" }, s.host)], ["Goes to", (s) => `${s.to_address}:${s.to_port || 80}${s.https ? ", https" : ""}`], ["Certificate", siteState]], "No websites. With this, you need no port forward for a web server."),
+  table("websites", [["Name", (s) => s.name], ["On the internet", (s) => h("a", { href: `https://${s.host}`, target: "_blank", rel: "noreferrer" }, s.host)], ["Goes to", (s) => [`${s.to_address}:${s.to_port || 80}${s.https ? ", https" : ""}`, (s.more || []).length > 0 && [h("br", {}), h("small", {}, `${s.spread === "backup" ? "If it fails" : "Shared with"}: ${s.more.join(", ")}`)]]], ["Certificate", siteState]], "No websites. With this, you need no port forward for a web server."),
   draft.websites.length > 0 && h("p", { className: "soft" }, "Everybody on the internet can open these websites, so each needs a good login of its own. By adding one, you accept the terms of Let's Encrypt."));
 
 /* ---------- records of connections ---------- */

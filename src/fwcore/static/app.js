@@ -324,7 +324,9 @@ const KINDS = {
     title: "website", fields: [NAME, { key: "host", label: "Name that people type", hint: "For example cloud.duckdns.org, without https. It must lead to your internet address" },
       { key: "to_address", label: "Address of the server", type: "device", names: false, hint: "The device in your network that has the website" },
       { key: "to_port", label: "Port on the server", type: "number", initial: 80, hint: "Many use 80, 8080 or 443" },
-      { key: "https", label: "The server itself uses https", type: "bool" }],
+      { key: "https", label: "The server itself uses https", type: "bool" },
+      { key: "more", label: "More servers with the same website", type: "words", optional: true, hint: "Only if you have several. Their addresses, with the same port, for example 192.168.50.21" },
+      { key: "spread", label: "These servers", type: "select", options: () => Object.entries(SITE_SPREAD), hint: "Counts only with more servers. One that does not answer is left out until it is back" }],
   },
   dynamic_dns: {
     title: "dynamic DNS name", fields: [NAME, { key: "provider", label: "Service", type: "select", options: () => Object.entries(DNS_PROVIDERS) }, { key: "host", label: "Your name there", hint: "For example myhouse.duckdns.org" },

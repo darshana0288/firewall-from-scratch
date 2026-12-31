@@ -108,7 +108,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Avahi | Yes, new | |
 | FRR | Yes, new | See dynamic routing |
 | FreeRADIUS | Partly | The firewall tells switches and WiFi the VLAN of a device. It holds no passwords of people |
-| HAProxy, ACME | Yes, new | With Caddy: several websites on one address, each on its own server, with free certificates. No sharing of the load between servers |
+| HAProxy, ACME | Yes, new | With Caddy: several websites on one address, each on its own server, with free certificates. Up to 10 servers can share the visitors of one website, or wait as a spare |
 | Squid | No | Most traffic is encrypted now, so a cache helps little |
 | iperf | Yes, new | In the terminal. There is also a speed test to the internet |
 

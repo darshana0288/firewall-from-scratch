@@ -26,7 +26,7 @@ def render(config: Config) -> dict[str, str]:
     """Return {file name: content}, or nothing without a website."""
     if not config.websites:
         return {}
-    return {WEBSITES_FILE: json.dumps([{"host": s.host, "address": str(s.address), "port": s.port, "https": s.https} for s in config.websites], indent=2) + "\n"}
+    return {WEBSITES_FILE: json.dumps([{"host": s.host, "address": str(s.address), "port": s.port, "https": s.https, "others": [str(other) for other in s.others], "spread": s.spread} for s in config.websites], indent=2) + "\n"}
 
 
 def settings(sites: list[dict], state: Path, extra: str = "") -> str:
@@ -55,9 +55,17 @@ def settings(sites: list[dict], state: Path, extra: str = "") -> str:
 """]
     for site in sites:
         # A server inside often has a certificate that it made itself. The way to it is our own network.
-        inner = "\n\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n\t\t}" if site["https"] else ""
+        way = ["tls_insecure_skip_verify"] if site["https"] else []
+        inner, servers = "", [site["address"], *site["others"]]
+        if len(servers) > 1:
+            # A visitor stays at one server, where the login is. One that does not answer is left out for half a minute.
+            way.append("dial_timeout 2s")
+            inner = f"\n\t\tlb_policy {'first' if site['spread'] == 'backup' else 'ip_hash'}\n\t\tlb_try_duration 8s\n\t\tfail_duration 30s"
+        if way:
+            inner += "\n\t\ttransport http {\n\t\t\t" + "\n\t\t\t".join(way) + "\n\t\t}"
+        to = " ".join(f"{'https' if site['https'] else 'http'}://{server}:{site['port']}" for server in servers)
         parts.append(f"""{site["host"]} {{
-	reverse_proxy {"https" if site["https"] else "http"}://{site["address"]}:{site["port"]} {{{inner}
+	reverse_proxy {to} {{{inner}
 	}}
 }}
 """)
