@@ -14,17 +14,21 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import countries
+from . import countries, lists
 from .countries import COUNTRIES_FILE
 from . import addresses
 from .addresses import DEVICE, PREFIX, SUFFIX, VPN_FILE, VPN_KEY, key_file
 from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
+from .lists import LISTS_FILE
+from .local import LOCAL_FILE
 from .model import SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .page import PAGE_FILE
+from .reporter import REPORT_FILE, SECRETS
+from .reporter import RUN as REPORT_RUN
 from .securedns import SECURE_DNS_FILE
 from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
@@ -37,7 +41,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -168,10 +172,20 @@ def country_ranges(codes) -> tuple:
     return countries.ranges(codes)
 
 
+def lists_stamp() -> int | None:
+    """Changes when an address list does."""
+    return lists.stamp()
+
+
+def list_ranges(entries) -> dict[str, tuple]:
+    return {entry.name: lists.ranges(entry.name, entry.url) for entry in entries}
+
+
 def remove() -> None:
     """Remove our table, whether or not it exists, and send no device to a VLAN."""
     with contextlib.suppress(KernelError):
         place_devices([])
+        shape({})
     _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
 
 
@@ -208,6 +222,54 @@ def send_single_packets(ports) -> list[str]:
                     changed.append(port)
         except OSError as error:
             raise KernelError(f"could not change how {port} sends: {error}") from None
+    return changed
+
+
+# --- the queue of the internet line ---
+
+INCOMING = "fwin"  # what comes from the internet waits in an interface of its own, because Linux can only queue what it sends
+_SHAPE = 883
+
+
+def _cake(kind: str, speed: float) -> list[str]:
+    # Upload: the marks from the priorities count. Both ways: the devices share the line, however many connections each one has.
+    return ["cake", "bandwidth", f"{round(speed * 1000)}kbit", *(["diffserv4", "dual-srchost"] if kind == "up" else ["besteffort", "dual-dsthost", "ingress"]), "nat"]
+
+
+def shape(speeds: dict[str, tuple[float, float]]) -> bool:
+    """Queue on our side of the internet line, not in the modem: {port: (down, up) in Mbit/s}. True if something changed."""
+    index = {name: number for number, name in socket.if_nameindex()}
+    now = {item["dev"]: item for item in json.loads(_tell("the line speed", "tc", "-j", "qdisc", "show") or "[]") if item.get("kind") == "cake" and item.get("root")}
+    changed, wanted = False, {f"{INCOMING}{index[port]}": port for port in speeds if port in index}
+
+    def right(dev: str, speed: float) -> bool:
+        return dev in now and now[dev].get("options", {}).get("bandwidth") == round(speed * 1000) * 125
+
+    for dev in [dev for dev in index if dev.startswith(INCOMING) and dev not in wanted]:
+        _tell("the line speed", "ip", "link", "delete", "dev", dev)
+        changed = True
+    for dev in now:
+        if not dev.startswith(INCOMING) and dev not in speeds and now[dev]["handle"] == "8f0:":
+            _tell("the line speed", "tc", "qdisc", "delete", "dev", dev, "root")
+            subprocess.run(["tc", "filter", "delete", "dev", dev, "ingress", "pref", str(_SHAPE)], capture_output=True, timeout=RELOAD_SECONDS)  # noqa: S607  (gone if the port was made new)
+            changed = True
+    for incoming, port in wanted.items():
+        down, up = speeds[port]
+        if not right(port, up):
+            _tell("the line speed", "tc", "qdisc", "replace", "dev", port, "root", "handle", "8f0:", *_cake("up", up))
+            changed = True
+        if incoming not in index:
+            _tell("the line speed", "ip", "link", "add", incoming, "type", "ifb")
+            _tell("the line speed", "ip", "link", "set", incoming, "up")
+        if not right(incoming, down):
+            _tell("the line speed", "tc", "qdisc", "replace", "dev", incoming, "root", *_cake("down", down))
+            changed = True
+        if not any(item.get("dev") == port and item.get("kind") == "clsact" for item in json.loads(_tell("the line speed", "tc", "-j", "qdisc", "show", "dev", port) or "[]")):
+            _tell("the line speed", "tc", "qdisc", "add", "dev", port, "clsact")
+        if incoming not in _tell("the line speed", "tc", "filter", "show", "dev", port, "ingress", "pref", str(_SHAPE)):
+            subprocess.run(["tc", "filter", "delete", "dev", port, "ingress", "pref", str(_SHAPE)], capture_output=True, timeout=RELOAD_SECONDS)  # noqa: S607
+            _tell("the line speed", "tc", "filter", "add", "dev", port, "ingress", "pref", str(_SHAPE), "protocol", "all", "matchall", "action", "mirred", "egress", "redirect", "dev", incoming)
+            changed = True
     return changed
 
 
@@ -291,7 +353,7 @@ def interfaces() -> list[dict]:
             "addresses": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet"],
         }
         for item in found
-        if item["ifname"] != "lo"
+        if item["ifname"] != "lo" and not item["ifname"].startswith(INCOMING)
     ]
 
 
@@ -473,6 +535,66 @@ def vpn_devices() -> list[dict]:
         key, _, endpoint, _, seen, received, sent, _ = line.split("\t")
         found.append({"public_key": key, "from": "" if endpoint == "(none)" else endpoint, "seen": int(seen), "received": int(received), "sent": int(sent)})
     return found
+
+
+# --- dynamic DNS and notifications ---
+
+
+def save_secret(value: str) -> str:
+    """Keep a password, and return the name of its file."""
+    name = "s" + secrets.token_hex(12)
+    try:
+        group = grp.getgrnam("fwcore-report").gr_gid  # only its service reads it
+        SECRETS.mkdir(mode=0o755, parents=True, exist_ok=True)
+        write_file(SECRETS / name, value + "\n", 0o600)
+        os.chown(SECRETS / name, 0, group)
+        (SECRETS / name).chmod(0o640)
+    except (OSError, KeyError) as error:
+        raise KernelError(f"could not save the password: {error}") from None
+    return name
+
+
+def report_status() -> dict:
+    if not (DNS_FILES / REPORT_FILE).exists():
+        return {}
+    try:
+        return json.loads((REPORT_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def send_test() -> bool:
+    if not (DNS_FILES / REPORT_FILE).exists():
+        return False
+    _tell("the notifications", "systemctl", "kill", "-s", "USR1", "fwcore-report.service")
+    return True
+
+
+def wake(mac: str, ports) -> list[str]:
+    """Send the packet that starts a sleeping device to these ports. Return those that could send it."""
+    data, sent = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16, []
+    for port in ports:
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, port.encode())
+            s.sendto(data, ("255.255.255.255", 9))
+            sent.append(port)
+    return sent
+
+
+def dns_works(port: str) -> bool:
+    """Whether our own DNS service answers names from the internet."""
+    from . import safesearch
+
+    address = next((item["addresses"][0].split("/")[0] for item in interfaces() if item["name"] == port and item["addresses"]), None)
+    if address is None:
+        return True  # not to be asked now, for example a VPN without its address yet
+    for name in ("www.google.com", "www.cloudflare.com", "www.wikipedia.org", "www.google.com"):
+        with contextlib.suppress(OSError):
+            if safesearch.look_up(name, lambda question: safesearch.ask(question, (address, 53), 4)):
+                return True
+        time.sleep(1)
+    return False
 
 
 def _wait_for(expected: dict[str, str], wait: float = 8) -> None:

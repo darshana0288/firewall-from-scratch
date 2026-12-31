@@ -4,6 +4,7 @@ from .model import SECURE_DNS_PORT, Config
 DNS_FILE = "dnsmasq.conf"
 LEASES = "/var/lib/fwcore-dns/leases"
 LEASE_TIME = "1h"  # a device that moves to another network notices after half of it at the latest
+ROOT_KEYS = ("20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D", "38696,8,2,683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16")
 SCRIPT = "/usr/share/fwcore/lease-seen"
 VENDORS = "/var/lib/fwcore-dns/vendors"
 
@@ -31,6 +32,12 @@ def render(config: Config) -> dict[str, str]:
         # A site on the internet must not lead a browser to a device in our networks ("DNS rebinding"). A DNS server that
         # the admin chose inside may name such devices. Plex uses these answers on purpose.
         lines += ["stop-dns-rebind", "rebind-domain-ok=/plex.direct/"]
+    for entry in config.dns_names:
+        names = [entry.name] if "." in entry.name else [entry.name, f"{entry.name}.lan"]
+        lines += [f"address=/{name}/{entry.address}" for name in names] if entry.everything else [f"host-record={','.join(names)},{entry.address}"]
+    if config.dnssec:
+        # The keys of the root zone (KSK-2017 and KSK-2024), from https://data.iana.org/root-anchors/
+        lines += ["dnssec", *(f"trust-anchor=.,{key}" for key in ROOT_KEYS)]
     if config.secure_dns:
         lines += ["no-resolv", f"server=127.0.0.1#{SECURE_DNS_PORT}"]
     elif config.dns_servers:
@@ -49,6 +56,7 @@ def render(config: Config) -> dict[str, str]:
             "dhcp-name-match=set:no-name,wpad",
             "dhcp-ignore-names=tag:no-name",
             *(f"dhcp-range={s.first},{s.last},{s.address.netmask},{LEASE_TIME}" for s in ranges),
+            *(f"dhcp-option=tag:{name},option:ntp-server,0.0.0.0" for name in config.time_networks),  # this means the firewall itself
             *(f"dhcp-host={r.mac},{r.address},{r.name}" for r in config.reservations),
         ]
     return {DNS_FILE: "\n".join(lines) + "\n"}

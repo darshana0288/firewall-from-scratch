@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import countries
+from . import countries, lists
 from . import blocked
 from .apps import APP_OF
 from .blocked import Blocked
@@ -537,11 +537,13 @@ def _listen_names(activity: Activity, records: Blocked, run: Path) -> None:
                     records.learn(device, name, address)
 
 
-def serve(settings: str, places: str | None = None, failover: str | None = None, refused: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
+def serve(settings: str, places: str | None = None, failover: str | None = None, refused: str | None = None, wanted: str | None = None, folder: Path = FOLDER, run: Path = RUN) -> None:
     database, activity, pinger = Database(folder), Activity(), _Pinger()
     pinger.start()
     if places:
         threading.Thread(target=countries.keep_current, args=(places, folder / "countries"), daemon=True).start()
+    if wanted:
+        threading.Thread(target=lists.keep_current, args=(wanted, folder / "lists"), daemon=True).start()
     changed = collections.deque(maxlen=100)
     if failover:
         threading.Thread(target=watch_ways, args=(failover, run, changed), daemon=True).start()

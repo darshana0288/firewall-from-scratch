@@ -10,12 +10,12 @@ RestartSec=1
 RuntimeDirectory=fwcore
 StateDirectory=fwcore
 StateDirectoryMode=0700
-# To read what the DNS filter counted.
-SupplementaryGroups=fwcore-filter
+# To read what the DNS filter counted, and whether notices were sent.
+SupplementaryGroups=fwcore-filter fwcore-report
 NoNewPrivileges=yes
-# NET_RAW is for the ping of the terminal.
+# NET_RAW is for the ping and the capture of the terminal.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_NET_RAW
-RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_PACKET
 ProtectSystem=strict
 ReadWritePaths=/etc/systemd/network /etc/fwcore
 ProtectHome=yes

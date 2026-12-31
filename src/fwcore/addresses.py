@@ -36,10 +36,13 @@ def render(config: Config) -> dict[str, str]:
             # Only the internet side may set the default route and the DNS servers.
             lines += ["DHCP=ipv4", "", "[DHCPv4]", f"RouteMetric={metric}", "UseMTU=yes"]
             lines += [] if wan else ["UseGateway=no", "UseRoutes=no", "UseDNS=no"]
+            for entry in config.one_to_one:
+                lines += ["", "[Address]", f"Address={entry.public}/32"] if entry.port == name else []
         else:
             # Without a cable the port keeps its address, so nothing that uses it fails.
             lines += ["DHCP=no", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
             lines += [f"Address={decoy.address}/32" for decoy in config.decoys if decoy.interface == name]
+            lines += [f"Address={entry.public}/32" for entry in config.one_to_one if entry.port == name]
             lines += [f"Gateway={item.gateway}"] if item.gateway and not config.failover else []
             lines += [f"DNS={server}" for server in item.dns]
             lines += ["", "[Route]", f"Gateway={item.gateway}", f"Metric={metric}"] if item.gateway and config.failover else []

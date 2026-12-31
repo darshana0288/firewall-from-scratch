@@ -1,0 +1,44 @@
+[Unit]
+Description=Firewall: dynamic DNS, notifications and remote log
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/fwcore/report.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl report
+User=fwcore-report
+# To read what the monitor saw and what the firewall logs.
+SupplementaryGroups=fwcore-filter systemd-journal
+RuntimeDirectory=fwcore-report
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+StateDirectory=fwcore-report
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryMax=128M
+TasksMax=20
+
+[Install]
+WantedBy=multi-user.target

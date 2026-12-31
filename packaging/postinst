@@ -2,7 +2,7 @@
 # Installs or updates the services. It never changes the active rules.
 set -e
 [ "$1" = configure ] || exit 0
-units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-monitor.service"
+units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-monitor.service"
 state=/var/lib/fwcore web=/var/lib/fwcore-web
 
 systemd-sysusers fwcore.conf
@@ -35,7 +35,7 @@ systemctl reenable -q $units
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl restart fwcore-helper.service fwcore-monitor.service fwcore-web.service
-    systemctl try-restart fwcore-vlans.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service
+    systemctl try-restart fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service
 fi
 echo "The active rules did not change; see: sudo fwctl status"
 if [ ! -f "$web/users.json" ] && [ ! -f "$web/account.json" ]; then

@@ -38,6 +38,18 @@ def _match_source(ranges: tuple[Range, ...], macs: tuple[str, ...]) -> list[list
     return [[f"ether saddr {{ {', '.join(macs)} }}"], *([_match_ip("saddr", ranges)] if ranges else [])]
 
 
+def _sides(config: Config, rule: Rule) -> tuple[list[list[str]], list[list[str]]]:
+    """The matches for the source and for the destination of a rule. Any one of each is enough."""
+    numbers = {entry.name: number for number, entry in enumerate(config.address_lists)}
+    source = [[f"ip saddr @list_{numbers[name]}"] for name in rule.source_lists]
+    destination = [[f"ip daddr @list_{numbers[name]}"] for name in rule.destination_lists]
+    if rule.source or rule.source_macs or not source:
+        source = _match_source(rule.source, rule.source_macs) + source
+    if rule.destination or not destination:
+        destination = [_match_ip("daddr", rule.destination), *destination]
+    return source, destination
+
+
 def _match_service(service: Service | None) -> list[str]:
     if service is None:
         return []
@@ -66,11 +78,11 @@ def _filter_rule(config: Config, rule: Rule) -> list[str]:
     if not rule.enabled or not inside or not outside:
         return []
     lines = []
-    for service, source in itertools.product(rule.services or (None,), _match_source(rule.source, rule.source_macs)):
+    for service, source, destination in itertools.product(rule.services or (None,), *_sides(config, rule)):
         match = [
             f"iifname {_names(inside)} oifname {_names(outside)}",
             *source,
-            *_match_ip("daddr", rule.destination),
+            *destination,
             *_match_service(service),
         ]
         log = f"{rule.action} {rule.name}" if rule.log or config.blocked and rule.action != "allow" else None
@@ -173,8 +185,8 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
             continue
         if rule.services and not any(service.protocol == "tcp" and any(low <= port <= high for low, high in service.ports) for service in rule.services):
             continue
-        for source in _match_source(rule.source, rule.source_macs):
-            match = [f"iifname {_names(zone)} {out(to)}", *source, *_match_ip("daddr", rule.destination)]
+        for source, destination in itertools.product(*_sides(config, rule)):
+            match = [f"iifname {_names(zone)} {out(to)}", *source, *destination]
             if rule.action == "allow":
                 lines.append(" ".join([*match, "return"]))
             else:
@@ -183,8 +195,8 @@ def _to_page(config: Config, now, port: int, page_port: int) -> list[str]:
 
 
 def wan_marks(config: Config) -> dict[str, int]:
-    """The mark for the traffic of each internet port that something was sent to by choice."""
-    return {port: number for number, port in enumerate(sorted(config.failover or ()), 1) if any(choice.port == port for choice in config.wan_choices)}
+    """The mark for the traffic of each internet port that something was sent to by choice, or came from."""
+    return {port: number for number, port in enumerate(sorted(config.failover or ()), 1) if config.share or config.port_forwards or config.one_to_one or any(choice.port == port for choice in config.wan_choices)}
 
 
 SERVICE_MARK = 16  # and the ones after it, for traffic that goes through a VPN service; the lower ones are for internet ports
@@ -285,8 +297,17 @@ def _choose_wan(config: Config, first: list[str]) -> list[str]:
         for service, source in itertools.product(choice.services or (None,), _match_source(choice.source, choice.source_macs)):
             match = [f"iifname {_names(inside)} ct state new ct mark 0", *source, *_match_ip("daddr", choice.destination), *_match_service(service)]
             lines.append(" ".join([*match, f'counter ct mark set {marks[choice.port]} comment "internet choice {choice.name}"']))
+    if config.share:
+        # The same device and server always get the same way, or a bank would see two addresses.
+        backup = marks[config.failover[1]]
+        lines.append(f'iifname {_names(inside)} ct state new ct mark 0 ct mark set jhash ip saddr . ip daddr mod 100 map {{ 0-{config.share - 1} : {backup}, {config.share}-99 : {marks[config.failover[0]]} }}')
     # Later packets of a connection follow the first one. What comes back finds its way by itself.
-    return [*lines, f"iifname {_names(inside)} ct direction original meta mark set ct mark"]
+    lines.append(f"iifname {_names(inside)} ct direction original meta mark set ct mark")
+    if config.port_forwards or config.one_to_one:
+        # Who comes in on one internet port gets the answer from the same one.
+        for port, mark in marks.items():
+            lines += [f'iifname "{port}" ct state new ct mark 0 ct mark set {mark}', f"iifname {_names(inside)} ct direction reply ct mark {mark} meta mark set ct mark"]
+    return lines
 
 
 def _chain(name: str, hook: str, lines: list[str]) -> list[str]:
@@ -326,11 +347,63 @@ def _limit(config: Config, now) -> tuple[list[str], list[str]]:
     return parts, lines
 
 
-def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) -> str:
+# Nobody on the internet has these (RFC 6890).
+_NOT_PUBLIC = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0-255.255.255.255")
+
+
+def _guard(config: Config) -> list[str]:
+    """Rules against senders that cannot be on the internet."""
+    wan = [name for name in config.zone_interfaces("WAN") if name not in service_marks(config)]
+    if not config.wan_guard or not wan:
+        return []
+    lines = []
+    if config.wan_guard.private:
+        lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(_NOT_PUBLIC)} }}"], "drop", "not an internet address", "deny *private")
+    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network)} if config.vpn else set()))
+    if config.wan_guard.spoofed and own:
+        lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(own)} }}"], "drop", "address of an inside network", "deny *spoofed")
+    return lines
+
+
+def _reflection(config: Config) -> tuple[list[str], list[str], list[str]]:
+    """(dnat, forward, snat) for port forwards that are used from inside, with the internet address."""
+    inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)]
+    if not config.nat_reflection or not config.zone_interfaces("WAN") or not inside:
+        return [], [], []
+    own = sorted(str(item.address.ip) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN")
+    others = f" ip daddr != {{ {', '.join(own)} }}" if own else ""
+    dnat, forward, snat = [], [], []
+    for item in config.port_forwards:
+        to = config.zone_interfaces(item.to_zone)
+        if not to:
+            continue
+        comment = f'comment "forward {item.name}, from inside"'
+        dnat.append(f"iifname {_names(inside)} fib daddr type local fib daddr . iif type != local{others} {item.protocol} dport {item.port} dnat ip to {_ip(item.to_address)}:{item.to_port} {comment}")
+        target = f"ct status dnat ip daddr {_ip(item.to_address)} {item.protocol} dport {item.to_port}"
+        forward.append(f"iifname {_names(inside)} oifname {_names(to)} {target} counter accept {comment}")
+        # In the same network the server would answer the device directly, and the device would not know it.
+        snat += [f'iifname "{name}" oifname "{name}" {target} masquerade {comment}' for name in to]
+    return dnat, forward, snat
+
+
+def _priorities(config: Config) -> list[str]:
+    """Marks in the packets that the queue of the internet port reads (DSCP: EF first, CS1 last)."""
+    wan, lines = [port for port, _, _ in config.line_speeds], []
+    for item in config.priorities if wan else ():
+        for service, source in itertools.product(item.services or (None,), _match_source(item.source, item.source_macs)):
+            ports = [_match_service(service)]
+            if service and service.protocol != "icmp":
+                ports.append([ports[0][0].replace("dport", "sport", 1)])  # also when the device is the server
+            for port in ports:
+                lines.append(" ".join([f"oifname {_names(wan)}", *source, *port, f'ip dscp set {"ef" if item.first else "cs1"} counter return comment "priority {item.name}"']))
+    return lines
+
+
+def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), lists: dict[str, tuple[Range, ...]] | None = None) -> str:
     """Return a script for ``nft -f``. Only our own table is ever touched.
 
     Rules whose schedule is off at the local time now are left out. Without a time, all are in it.
-    countries holds the addresses of the blocked countries, which are not part of the configuration.
+    countries holds the addresses of the blocked countries, and lists those of each address list; they are not part of the configuration.
     """
     default_drop = [
         f'{_LOG_LIMIT} log prefix "{TABLE} deny *default: "',
@@ -365,7 +438,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         # It answers a ping, so that it looks like a device, and nothing else.
         inbound += [f'{to_decoy} {_LOG_LIMIT} log prefix "{TABLE} deny *decoy: "', f'{to_decoy} icmp type echo-request counter accept comment "decoy ping"',
                     f'{to_decoy} counter drop comment "decoy"']
-    inbound += stateful
+    inbound += stateful + _guard(config)
     inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)] if config.block_page else []
     pages = {port: (to, _to_page(config, now, port, to)) for port, to in ((80, PAGE_PORT), (443, PAGE_TLS_PORT)) if inside and (port == 80 or config.block_page.https)}
     if inside:
@@ -384,6 +457,10 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         source = f'iifname "{name}" ip saddr {service.address.network} ip daddr {service.address.ip}'
         inbound.append(f'{source} meta l4proto {{ tcp, udp }} th dport 53 counter accept comment "dns {name}"')
 
+    if config.time_networks:
+        inbound.append(f'iifname {_names(list(config.time_networks))} udp dport 123 counter accept comment "time"')
+    if config.mdns_networks:
+        inbound.append(f'iifname {_names(list(config.mdns_networks))} ip daddr 224.0.0.251 udp dport 5353 counter accept comment "finding devices"')
     if config.filtering:
         found = [port for port, _ in config.filtering]
         inbound.append(f'iifname {_names(sorted(config.network_services))} ct status dnat meta l4proto {{ tcp, udp }} th dport {{ {", ".join(map(str, found))} }} counter accept comment "dns filter, templates"')
@@ -407,7 +484,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
-    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful]
+    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
         forward.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} meta l4proto tcp counter reject with tcp reset comment "block page"')
@@ -448,6 +525,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     # After the admin's rules, so a deny rule can restrict a port forward.
     for item in config.port_forwards:
         forward += _forward_accept(config, item)
+    reflect_to, reflected, reflect_from = _reflection(config)
+    forward += reflected
     for access in config.vpn_access:
         forward += _vpn_access(config, access)
     forward += default_drop
@@ -472,13 +551,19 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         for port, (to, _) in pages.items():
             dnat.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} tcp dport {port} counter redirect to :{to} comment "block page"')
             dnat.append(f"iifname {_names(inside)} meta nfproto ipv4 tcp dport {port} jump blocked_{port}")
+    # The page for blocked sites takes what goes to a web server; a forwarded port is no blocked site.
+    dnat = reflect_to + dnat
+    snat += reflect_from
     if wan:
+        for item in config.one_to_one:
+            snat.append(f'oifname "{item.port}" ip saddr {item.address} snat ip to {item.public} comment "1:1 {item.name}"')
         for item in config.port_forwards:
             if config.zone_interfaces(item.to_zone):
                 dnat.append(
                     f"iifname {_names(wan)} fib daddr type local {item.protocol} dport {item.port} "
                     f'dnat ip to {_ip(item.to_address)}:{item.to_port} comment "forward {item.name}"'
                 )
+        dnat += [f'iifname "{item.port}" ip daddr {item.public} dnat ip to {item.address} comment "1:1 {item.name}"' for item in config.one_to_one]
         if config.vpn_services:
             snat.append(f'oifname {_names(sorted(service_marks(config)))} masquerade comment "vpn services"')  # they know only the address they gave us
         for item in config.outbound_nat:
@@ -506,12 +591,15 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     isolated.append("\t}")
     if places:
         isolated += ["\tset countries {", "\t\ttype ipv4_addr", "\t\tflags interval", *([f"\t\telements = {{ {_elements(countries, _ip)} }}"] if countries else []), "\t}"]
+    for number, entry in enumerate(config.address_lists):
+        addresses = (lists or {}).get(entry.name, ())
+        isolated += [f"\tset list_{number} {{", "\t\ttype ipv4_addr", "\t\tflags interval", *([f"\t\telements = {{ {_elements(addresses, _ip)} }}"] if addresses else []), "\t}"]
     if config.friction:
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
     isolated += limit_parts + template_parts
-    steer = _choose_wan(config, template_vpn)
+    steer, first = _choose_wan(config, template_vpn), _priorities(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
         f"table inet {TABLE}",
@@ -522,6 +610,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
         *(line for port, (_, lines) in pages.items() for line in _chain(f"blocked_{port}", "", lines)),
         *(_chain("internet_choice", "type filter hook prerouting priority mangle; policy accept;", steer) if steer else []),
+        *(_chain("priorities", "type filter hook forward priority mangle; policy accept;", first) if first else []),
         *(_chain("segment_size", "type filter hook forward priority mangle; policy accept;", clamp) if clamp else []),
         *_chain("prerouting", "type nat hook prerouting priority dstnat; policy accept;", dnat),
         *_chain("postrouting", "type nat hook postrouting priority srcnat; policy accept;", snat),

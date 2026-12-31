@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, monitor, page, securedns, services, terminal, vlanserver
+from . import addresses, blocked, countries, diff, filter, lists, local, monitor, page, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
@@ -36,7 +36,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -46,7 +46,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities"}
 
 
 @dataclass(frozen=True)
@@ -64,9 +64,11 @@ class Engine:
         self._wall = wall
         self._timed: tuple | None = None  # the version in use, its configuration, and which rules with a schedule are on
         self._places: tuple = (None, None, ())  # the blocked countries, the date of the list, and their addresses
+        self._lists: tuple = (None, None, {})  # the address lists, when they were updated, and their addresses
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
         self._placed: tuple = (None, None, 0)  # the version whose devices are in their VLAN, these devices, and when to look again
+        self._shaped: dict | None = None  # the speeds of the internet lines that are set
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
         self._macs: tuple[dict[str, str], float] = ({}, 0)  # the hardware address of each device, and until when to believe that
@@ -160,6 +162,38 @@ class Engine:
                 self._load(self._timed[0], self._timed[1])
                 log.info("the list of countries is loaded: %d address ranges", len(self._places[2]))
             return 10
+
+    def follow_lists(self) -> float | None:
+        """Use the address lists when they are downloaded or renewed. Return the seconds until the next look."""
+        with self._mutex, self._store.lock():
+            if not self._in_use() or not self._timed[1].address_lists:
+                return None
+            if self._lists[1] != self._kernel.lists_stamp():
+                before = self._lists[2]
+                self._script(self._timed[1], self._local())
+                if self._lists[2] != before:
+                    self._load(self._timed[0], self._timed[1])
+                    log.info("the address lists are loaded: %s", ", ".join(f"{name} {len(found)}" for name, found in self._lists[2].items()))
+            return 5
+
+    def follow_lines(self) -> float | None:
+        """Keep the queue of each internet line short, so that calls and games stay quick while something loads."""
+        with self._mutex, self._store.lock():
+            if not self._in_use():
+                return None
+            speeds = {port: (down, up) for port, down, up in self._timed[1].line_speeds}
+            if not speeds and self._shaped == {}:
+                return None
+            try:
+                changed = self._kernel.shape(speeds)
+            except real_kernel.KernelError as error:
+                log.warning("%s", error)
+                self._shaped = None
+                return 60
+            if changed:
+                log.info("line speed: %s", ", ".join(f"{port} {down:g} down, {up:g} up" for port, (down, up) in speeds.items()) or "off")
+            self._shaped = speeds
+            return 60 if speeds else None
 
     def follow_ports(self) -> float | None:
         """Keep uploads fast on Hyper-V. Looked at again and again, because a port that is made new forgets it."""
@@ -445,6 +479,34 @@ class Engine:
         self._note("vpn service key", who, "a key for a VPN service was saved")
         return {"key": public}
 
+    def save_secret(self, value: str, who: dict) -> dict:
+        """Keep a password for dynamic DNS or notifications. The settings only hold the name of its file."""
+        if not isinstance(value, str) or not re.fullmatch(r"[!-~]([ -~]{0,498}[!-~])?", value):
+            raise ApplyError("the password must be one line of up to 500 normal characters")
+        name = self._kernel.save_secret(value)
+        self._note("password saved", who, "for dynamic DNS or a notification")
+        return {"secret": name}
+
+    def reports(self, test: bool = False, who: dict = CONSOLE) -> dict:
+        """What the services for dynamic DNS and notifications did last. With test: send everything now."""
+        if test is True:
+            if not self._kernel.send_test():
+                raise ApplyError("nothing is set up yet, or it was not applied yet")
+            self._note("test notice", who, "")
+        return self._kernel.report_status()
+
+    def wake(self, mac: str, who: dict) -> dict:
+        """Start a device that sleeps (Wake-on-LAN)."""
+        if not isinstance(mac, str) or not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac.lower()):
+            raise ApplyError("that is not a hardware address")
+        with self._mutex:
+            zones = self._timed[1].interfaces if self._in_use() else {}
+        ports = self._kernel.wake(mac.lower(), [port for port, zone in zones.items() if zone not in ("WAN", "VPN")])
+        if not ports:
+            raise ApplyError("no inside port could send it")
+        self._note("wake", who, mac.lower())
+        return {"ports": ports}
+
     def audit_read(self, limit: int = 200) -> list:
         return self._audit.read(limit) if self._audit else []
 
@@ -519,6 +581,8 @@ class Engine:
                 self._kernel.use_settings(changed, addresses.fixed(config))
                 if securedns.SECURE_DNS_FILE in changed and securedns.SECURE_DNS_FILE in after and not self._kernel.secure_dns_works():
                     raise real_kernel.KernelError("the encrypted DNS server did not answer; the internet provider or a router in front may block it (TCP port 853)")
+                if config.dnssec and config.network_services and services.DNS_FILE in changed and not self._kernel.dns_works(next(iter(config.network_services))):
+                    raise real_kernel.KernelError("with DNSSEC, names could not be looked up; the DNS server that you chose may not support it")
             except real_kernel.KernelError as error:
                 log.warning("the new network settings did not work: %s", error)
                 self._roll_back(f"the new network settings did not work: {error}")
@@ -585,7 +649,11 @@ class Engine:
             wanted = config.countries.codes, self._kernel.country_list()
             if self._places[:2] != wanted:
                 self._places = (*wanted, self._kernel.country_ranges(wanted[0]))
-        return compile_config(config, now, self._places[2] if config.countries and config.countries.codes else ())
+        if config.address_lists:
+            wanted = config.address_lists, self._kernel.lists_stamp()
+            if self._lists[:2] != wanted:
+                self._lists = (*wanted, self._kernel.list_ranges(wanted[0]))
+        return compile_config(config, now, self._places[2] if config.countries and config.countries.codes else (), self._lists[2] if config.address_lists else {})
 
     def _load(self, version: int, config: Config) -> None:
         now = self._local()

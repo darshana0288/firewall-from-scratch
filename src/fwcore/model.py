@@ -77,6 +77,87 @@ class Rule:
     enabled: bool
     schedule: Schedule | None = None  # always on
     source_macs: tuple[str, ...] = ()  # a device matches by either one
+    source_lists: tuple[str, ...] = ()  # and by the address lists from the internet
+    destination_lists: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AddressList:
+    """Addresses from the internet, downloaded every day."""
+
+    name: str
+    url: str
+
+
+@dataclass(frozen=True)
+class OneToOne:
+    """A public address that belongs to one device inside, in both directions."""
+
+    name: str
+    port: str
+    public: ipaddress.IPv4Address
+    address: ipaddress.IPv4Address
+
+
+@dataclass(frozen=True)
+class WanGuard:
+    """What can not really come from the internet."""
+
+    private: bool  # addresses that nobody has on the internet
+    spoofed: bool  # addresses of our own networks
+
+
+@dataclass(frozen=True)
+class Priority:
+    """Uploads that go first, or last, when the line is full. It needs the speed of the line."""
+
+    name: str
+    source: tuple[Range, ...]
+    source_macs: tuple[str, ...]
+    services: tuple[Service, ...]
+    first: bool
+
+
+@dataclass(frozen=True)
+class DnsName:
+    """A name of our own."""
+
+    name: str
+    address: ipaddress.IPv4Address
+    everything: bool  # also every name under it
+
+
+@dataclass(frozen=True)
+class DynamicDns:
+    """A public name that follows our internet address."""
+
+    name: str
+    provider: str
+    host: str
+    user: str
+    secret: str | None  # the name of a file with the password
+
+
+@dataclass(frozen=True)
+class Notice:
+    """Who is told when something happens."""
+
+    name: str
+    kind: str
+    to: str
+    server: str
+    port: int
+    user: str
+    sender: str
+    secret: str | None
+    events: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Syslog:
+    server: str
+    port: int
+    protocol: str
 
 
 @dataclass(frozen=True)
@@ -405,6 +486,20 @@ class Config:
     dns_servers: tuple[ipaddress.IPv4Address, ...]  # empty means the ones that the internet side gave us
     dns_filter: DnsFilter | None  # None also when no network uses it
     activity: Activity | None
+    address_lists: tuple[AddressList, ...] = ()
+    one_to_one: tuple[OneToOne, ...] = ()
+    nat_reflection: bool = False
+    wan_guard: WanGuard | None = None
+    share: int = 0  # percent of the connections that use the backup port also while the main one works
+    line_speeds: tuple[tuple[str, float, float], ...] = ()  # (port, down, up) in Mbit/s, to keep the line quick when it is full
+    priorities: tuple[Priority, ...] = ()
+    dns_names: tuple[DnsName, ...] = ()
+    dnssec: bool = False
+    time_networks: tuple[str, ...] = ()
+    mdns_networks: tuple[str, ...] = ()
+    dynamic_dns: tuple[DynamicDns, ...] = ()
+    notices: tuple[Notice, ...] = ()
+    syslog: Syslog | None = None
 
     @property
     def watched(self) -> tuple[str, ...]:
@@ -595,11 +690,186 @@ def _failover(item, zones: dict[str, str]) -> tuple[str, str] | None:
     if item is None:
         return None
     where = "backup connection"
-    backup = _fields(item, where, ("backup",), {})["backup"]
+    item = _fields(item, where, ("backup",), {"share": 0})
+    backup, share = item["backup"], item["share"]
+    if isinstance(share, bool) or not isinstance(share, int) or not 0 <= share <= 90:
+        raise ConfigError(f"{where}: the share must be 0 to 90 percent")
     ports = sorted(name for name, zone in zones.items() if zone == "WAN")
     if len(ports) != 2 or backup not in ports:
         raise ConfigError(f"{where}: this needs exactly two ports in the zone WAN, and one of them is the backup")
     return next(name for name in ports if name != backup), backup
+
+
+def _wan_port(value, where: str, zones: dict[str, str]) -> str:
+    if not isinstance(value, str) or zones.get(value) != "WAN":
+        raise ConfigError(f"{where}: {value!r} is not an internet port (zone WAN)")
+    return value
+
+
+def _one_to_one(items, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> tuple[OneToOne, ...]:
+    found: list[OneToOne] = []
+    for name, item, label in _named(items, "1:1 NAT"):
+        item = _fields(item, label, ("name", "port", "public", "address"), {})
+        port = _wan_port(item["port"], label, zones)
+        public, address = (ipaddress.IPv4Address(_host(item[key], label)) for key in ("public", "address"))
+        if port not in ports:
+            raise ConfigError(f"{label}: set the address of {port} on the page Network first, automatic or fixed, so that the firewall can add {public} there")
+        if any(own.address and own.address.ip in (public, address) for own in ports.values()):
+            raise ConfigError(f"{label}: that is the address of the firewall itself; use another public address from your provider")
+        if any(own.address and zones.get(other) != "WAN" and public in own.address.network for other, own in ports.items()):
+            raise ConfigError(f"{label}: {public} is in one of your own networks; enter the public address here")
+        if public == address or public.is_multicast or public.is_loopback or public.is_unspecified or address.is_multicast or address.is_loopback or address.is_unspecified:
+            raise ConfigError(f"{label}: enter one public address and the address of one device inside")
+        if any(public == other.public or address == other.address for other in found):
+            raise ConfigError(f"{label}: one of these addresses is in another entry already")
+        found.append(OneToOne(name, port, public, address))
+    return tuple(found)
+
+
+def _wan_guard(item) -> WanGuard | None:
+    if item is None:
+        return None
+    item = _fields(item, "protection of the internet ports", (), {"private": False, "spoofed": False})
+    guard = WanGuard(*(_bool(item[key], f"protection of the internet ports: {key}") for key in ("private", "spoofed")))
+    return guard if guard.private or guard.spoofed else None
+
+
+def _address_lists(items, taken) -> tuple[AddressList, ...]:
+    found = []
+    for name, item, label in _named(items, "address list"):
+        item = _fields(item, label, ("name", "url"), {})
+        if name in taken:
+            raise ConfigError(f"{label}: an address, a group or a VPN user has this name already")
+        if not isinstance(item["url"], str) or len(item["url"]) > 500 or not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[!-~]*)?", item["url"]):
+            raise ConfigError(f"{label}: enter the full address of the list, such as https://www.spamhaus.org/drop/drop.txt")
+        found.append(AddressList(name, item["url"]))
+    if len(found) > 20:
+        raise ConfigError("address lists: at most 20")
+    return tuple(found)
+
+
+def _line_speeds(items, zones: dict[str, str]) -> tuple[tuple[str, float, float], ...]:
+    if not isinstance(items, dict):
+        raise ConfigError("line speed: expected an object of port: speeds")
+    found = []
+    for port, item in sorted(items.items()):
+        label = f"line speed of {port}"
+        _wan_port(port, label, zones)
+        item = _fields(item, label, ("down", "up"), {})
+        for key in ("down", "up"):
+            speed = item[key]
+            if isinstance(speed, bool) or not isinstance(speed, int | float) or not 0.1 <= speed <= 100_000:
+                raise ConfigError(f"{label}: a speed must be 0.1 to 100000 Mbit/s")
+        found.append((port, item["down"], item["up"]))
+    return tuple(found)
+
+
+def _priorities(items, known: dict, services: dict) -> tuple[Priority, ...]:
+    found = []
+    for name, item, label in _named(items, "priority"):
+        item = _fields(item, label, ("name",), {"devices": [], "services": [], "level": "first"})
+        ranges, macs = _devices(item["devices"], known, f"{label}: devices")
+        chosen = _resolve(item["services"], services, f"{label}: services")
+        if not ranges and not macs and not chosen:
+            raise ConfigError(f"{label}: choose at least one device or service")
+        found.append(Priority(name, ranges, macs, chosen, _choice(item["level"], f"{label}: level", ("first", "last")) == "first"))
+    return tuple(found)
+
+
+def _dns_names(items) -> tuple[DnsName, ...]:
+    found: list[DnsName] = []
+    for item in _list(items, "own names"):
+        item = _fields(item, "own names", ("name", "address"), {"everything": False})
+        name = item["name"].strip().rstrip(".").lower() if isinstance(item["name"], str) else ""
+        if not _HOST_NAME.fullmatch(name) or name.replace(".", "").isdigit():
+            raise ConfigError(f"own names: {item['name']!r} is not a name, such as nas or cloud.home.lan")
+        if any(name == other.name for other in found):
+            raise ConfigError(f"own names: {name!r} is used twice")
+        found.append(DnsName(name, ipaddress.IPv4Address(_host(item["address"], f"own name {name!r}")), _bool(item["everything"], f"own name {name!r}")))
+    return tuple(found)
+
+
+def _secret(value, where: str) -> str | None:
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"s[0-9a-f]{24}", value)):
+        raise ConfigError(f"{where}: type the password again")
+    return value
+
+
+def _line(value, where: str, most: int = 200) -> str:
+    if not isinstance(value, str) or len(value) > most or not value.isprintable():
+        raise ConfigError(f"{where}: enter one line of text")
+    return value.strip()
+
+
+def _server(value, where: str) -> str:
+    value = value.strip().lower() if isinstance(value, str) else ""
+    if not _HOST_NAME.fullmatch(value):
+        raise ConfigError(f"{where}: enter the name or the address of the server, such as smtp.gmail.com")
+    return value
+
+
+DNS_PROVIDERS = {"duckdns": "DuckDNS", "cloudflare": "Cloudflare", "noip": "No-IP", "dynv6": "dynv6", "dyndns": "Dyn", "ovh": "OVH"}
+NOTICE_KINDS = ("email", "telegram", "pushover", "webhook")
+NOTICE_EVENTS = ("internet", "device", "machine")
+
+
+def _dynamic_dns(items) -> tuple[DynamicDns, ...]:
+    found = []
+    for name, item, label in _named(items, "dynamic DNS"):
+        item = _fields(item, label, ("name", "provider", "host"), {"user": "", "secret": None})
+        provider = _choice(item["provider"], f"{label}: provider", tuple(DNS_PROVIDERS))
+        host = item["host"].strip().lower().rstrip(".") if isinstance(item["host"], str) else ""
+        if not _HOST_NAME.fullmatch(host) or ("." not in host and provider != "duckdns"):
+            raise ConfigError(f"{label}: enter the whole name, such as home.duckdns.org")
+        secret, user = _secret(item["secret"], label), _line(item["user"], f"{label}: user")
+        if not secret:
+            raise ConfigError(f"{label}: enter the password or token from {DNS_PROVIDERS[provider]}")
+        if provider in ("noip", "dyndns", "ovh") and not user:
+            raise ConfigError(f"{label}: {DNS_PROVIDERS[provider]} needs a user name too")
+        found.append(DynamicDns(name, provider, host, user, secret))
+    return tuple(found)
+
+
+def _notices(items, names) -> tuple[Notice, ...]:
+    found = []
+    taken = {item.get("name") for item in names if isinstance(item, dict)} if isinstance(names, list) else set()
+    for name, item, label in _named(items, "notification"):
+        item = _fields(item, label, ("name", "kind"), {"to": "", "server": "", "port": 587, "user": "", "sender": "", "secret": None, "events": ["internet"]})
+        if name in taken:
+            raise ConfigError(f"{label}: an entry for dynamic DNS has this name already")
+        kind, secret = _choice(item["kind"], f"{label}: kind", NOTICE_KINDS), _secret(item["secret"], label)
+        to, user, sender = (_line(item[key], f"{label}: {key}") for key in ("to", "user", "sender"))
+        server = _server(item["server"], label) if kind == "email" else ""
+        if kind == "email" and not re.fullmatch(r"[^@\s,]+@[^@\s,]+", to):
+            raise ConfigError(f"{label}: enter the email address that gets the notices")
+        if kind == "email" and not re.fullmatch(r"[^@\s,]+@[^@\s,]+", sender or user):
+            raise ConfigError(f"{label}: enter the email address that sends the notices")
+        if kind in ("telegram", "pushover") and not re.fullmatch(r"@?[A-Za-z0-9_-]+", to):
+            raise ConfigError(f"{label}: enter the {'chat ID, such as 123456789' if kind == 'telegram' else 'user key of Pushover'}")
+        if not secret and (kind != "email" or user):
+            raise ConfigError(f"{label}: enter the {'address (URL)' if kind == 'webhook' else 'password or token'}")
+        events = _list(item["events"], f"{label}: events")
+        if not events or any(event not in NOTICE_EVENTS for event in events):
+            raise ConfigError(f"{label}: choose what it tells")
+        found.append(Notice(name, kind, to, server, _port(item["port"], label), user, sender, secret, tuple(sorted(set(events)))))
+    return tuple(found)
+
+
+def _syslog(item) -> Syslog | None:
+    if item is None:
+        return None
+    item = _fields(item, "remote log", ("server",), {"port": 514, "protocol": "udp"})
+    return Syslog(_server(item["server"], "remote log"), _port(item["port"], "remote log"), _choice(item["protocol"], "remote log: protocol", ("udp", "tcp")))
+
+
+def _some_networks(item, where: str, services: dict[str, NetworkService]) -> tuple[str, ...]:
+    if item is None:
+        return ()
+    networks = _list(_fields(item, where, (), {"networks": []})["networks"], where)
+    for name in networks:
+        if not isinstance(name, str) or name not in services:
+            raise ConfigError(f"{where}: {name!r} does not use DHCP or DNS from this firewall; turn that on first, on the page DHCP and DNS")
+    return tuple(sorted(set(networks)))
 
 
 def _wan_choices(items, failover: tuple[str, str] | None, known: dict, services: dict) -> tuple[WanChoice, ...]:
@@ -1209,6 +1479,19 @@ SECTIONS = {
     "dns_filter": None,
     "activity": None,
     "routes": [],
+    "address_lists": [],
+    "one_to_one": [],
+    "nat_reflection": False,
+    "wan_guard": None,
+    "line_speeds": {},
+    "priorities": [],
+    "dns_names": [],
+    "dnssec": False,
+    "time_server": None,
+    "mdns": None,
+    "dynamic_dns": [],
+    "notices": [],
+    "syslog": None,
 }
 
 
@@ -1269,6 +1552,14 @@ def parse(data) -> Config:
             raise ConfigError(f"{label}: a group needs at least one member")
     addresses.update(groups)
 
+    address_lists = _address_lists(top["address_lists"], addresses)
+    on_lists = {entry.name for entry in address_lists}
+
+    def with_lists(values, label):
+        """(the names of address lists, everything else)"""
+        values = _list(values, label)
+        return tuple(dict.fromkeys(v for v in values if isinstance(v, str) and v in on_lists)), [v for v in values if not (isinstance(v, str) and v in on_lists)]
+
     services: dict[str, tuple[Service]] = {}
     for name, item, label in _named(top["services"], "services"):
         item = _fields(item, label, ("name", "protocol"), {"ports": []})
@@ -1288,8 +1579,10 @@ def parse(data) -> Config:
             ("name", "src_zone", "dst_zone", "action"),
             {"source": [], "destination": [], "services": [], "log": False, "enabled": True, "schedule": None},
         )
-        source, source_macs = _devices(item["source"], addresses, f"{label}: source")
-        destination, macs = _devices(item["destination"], addresses, f"{label}: destination")
+        source_lists, plain = with_lists(item["source"], f"{label}: source")
+        source, source_macs = _devices(plain, addresses, f"{label}: source")
+        destination_lists, plain = with_lists(item["destination"], f"{label}: destination")
+        destination, macs = _devices(plain, addresses, f"{label}: destination")
         if macs:
             raise ConfigError(f"{label}: a hardware (MAC) address only works for source devices; use the IP address {macs[0]} has, or an address or group without hardware addresses, as the destination")
         rules.append(
@@ -1300,6 +1593,8 @@ def parse(data) -> Config:
                 source=source,
                 source_macs=source_macs,
                 destination=destination,
+                source_lists=source_lists,
+                destination_lists=destination_lists,
                 services=_resolve(item["services"], services, f"{label}.services"),
                 action=_choice(item["action"], f"{label}.action", ACTIONS),
                 log=_bool(item["log"], f"{label}.log"),
@@ -1376,6 +1671,9 @@ def parse(data) -> Config:
     templates = _templates(top["network_templates"], addresses, single, interfaces, network_services, vpn_services)
     vlans, switches = _vlans(top["vlans"], ports), _switches(top["vlan_switches"])
     limits = _limits(top["limits"], addresses, interfaces)
+    dnssec = _bool(top["dnssec"], "DNSSEC")
+    if dnssec and top["secure_dns"] is None and not top["dns_servers"]:
+        raise ConfigError("DNSSEC: choose a DNS server on the page DHCP and DNS first, best with encryption. The one of an internet provider often cannot do this, and then no site would open")
     _device_info(top["device_info"])
     interfaces |= {service.interface: "WAN" for service in vpn_services}  # the same rules count for the internet behind it
 
@@ -1413,6 +1711,20 @@ def parse(data) -> Config:
         dns_servers=_dns_servers(top["dns_servers"], ports),
         dns_filter=_dns_filter(top["dns_filter"], network_services, addresses),
         activity=_activity(top["activity"], network_services),
+        address_lists=address_lists,
+        one_to_one=_one_to_one(top["one_to_one"], interfaces, ports),
+        nat_reflection=_bool(top["nat_reflection"], "port forwards from inside"),
+        wan_guard=_wan_guard(top["wan_guard"]),
+        share=top["failover"].get("share", 0) if failover else 0,
+        line_speeds=_line_speeds(top["line_speeds"], interfaces),
+        priorities=_priorities(top["priorities"], addresses, services),
+        dns_names=_dns_names(top["dns_names"]),
+        dnssec=dnssec,
+        time_networks=_some_networks(top["time_server"], "time server", network_services),
+        dynamic_dns=_dynamic_dns(top["dynamic_dns"]),
+        notices=_notices(top["notices"], top["dynamic_dns"]),
+        syslog=_syslog(top["syslog"]),
+        mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),
     )
 
 

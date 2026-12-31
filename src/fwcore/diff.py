@@ -18,7 +18,7 @@ def _items(section: str, value) -> dict[str, dict]:
     """Every section as {name: fields}."""
     if isinstance(value, list) and value and isinstance(value[0], dict):
         return {item["name"]: item for item in value}
-    if section in ("interfaces", "interface_addresses", "network_services", "device_vlans"):
+    if section in ("interfaces", "interface_addresses", "network_services", "device_vlans", "line_speeds"):
         return {name: item if isinstance(item, dict) else {"zone": item} for name, item in (value or {}).items()}
     return {"": value if isinstance(value, dict) else {"value": value}} if value else {}
 
@@ -36,6 +36,6 @@ def compare(old: dict | None, new: dict) -> list[dict]:
                 found.append({"section": section, "name": name, "what": what, "fields": fields})
         # The first rule that matches decides, so their order counts.
         both = [[name for name in items if name in before and name in after] for items in (before, after)]
-        if section in ("rules", "wan_choices") and both[0] != both[1]:
+        if section in ("rules", "wan_choices", "priorities") and both[0] != both[1]:
             found.append({"section": section, "name": "", "what": "order", "fields": [{"key": "order", "before": both[0], "after": both[1]}]})
     return found
