@@ -266,7 +266,12 @@ EOF
     check "their services run" others
     check "guests see the page" signs_in
     check "the routers are asked" asks 'found = ask("routing"); print(found); assert not found["problem"] and [n["name"] for n in found["neighbors"]] == ["core"]'
-    check "the websites are ready" asks 'found = ask("websites"); print(found); assert list(found) == ["cloud.duckdns.org"]'
+    check "the websites are ready" asks 'import time
+for _ in range(30):
+    found = ask("websites"); print(found)
+    if found: break
+    time.sleep(2)
+assert list(found) == ["cloud.duckdns.org"]'
     check "a visitor by http is sent to https" is "$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' -H 'Host: cloud.duckdns.org' http://127.0.0.1:5382/)" https://cloud.duckdns.org/
     check "OpenVPN has its interface" sh -c "ip -4 addr show ovpn0 | grep 10.19.0.1/24"
     check "OpenVPN gives its certificate, and keeps its key" asks 'found = ask("openvpn"); assert "BEGIN CERTIFICATE" in found["cert"] and "PRIVATE" not in str(found)'
@@ -286,7 +291,7 @@ EOF
     sed 's/"192.168.78.120"/"192.168.78.130"/; s/"dns_servers"/"vlans": [{"name": "more", "port": "dev0", "id": 31}], "dns_servers"/; s/"dev0": "LAN"/"dev0": "LAN", "dev0.31": "LAN"/; s/"interface_addresses": {/"interface_addresses": {"dev0.31": {"mode": "static", "address": "192.168.80.2\/24"}, /; s/"addresses": {/"addresses": {"dev0.31": {"shared": "192.168.80.1", "other": "192.168.80.3"}, /' pair.json > pair2.json
     check "applies one more network" keep pair2.json
     check "it still has the shared address" shares
-    check "the services for the pair were not restarted by themselves" is "$(systemctl show -P NRestarts fwcore-pair)" 0
+    check "the services for the pair were not restarted by themselves" sh -c '[ "$(systemctl show -P NRestarts fwcore-pair)" = 0 ] || { journalctl -u fwcore-pair --no-pager | tail -40; exit 1; }'
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn

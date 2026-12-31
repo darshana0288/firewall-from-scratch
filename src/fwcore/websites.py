@@ -66,12 +66,16 @@ def settings(sites: list[dict], state: Path, extra: str = "") -> str:
 
 def certificate(host: str, state: Path) -> int | None:
     """Until when the certificate for this name counts."""
+    import datetime
+
     from cryptography import x509
 
     ends = []
     for path in state.glob(f"certificates/*/{host}/{host}.crt"):
         try:
-            ends.append(int(x509.load_pem_x509_certificate(path.read_bytes()).not_valid_after_utc.timestamp()))
+            found = x509.load_pem_x509_certificate(path.read_bytes())
+            until = getattr(found, "not_valid_after_utc", None) or found.not_valid_after.replace(tzinfo=datetime.timezone.utc)  # the library of Ubuntu 24.04 has only the second
+            ends.append(int(until.timestamp()))
         except (OSError, ValueError):
             continue
     return max(ends, default=None)

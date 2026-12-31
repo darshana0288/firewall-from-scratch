@@ -249,7 +249,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **Sign-in through RADIUS:** a real FreeRADIUS said yes, no, and nothing with a wrong secret.
    - **OpenVPN with the real program on both sides,** over UDP and TCP: the user reaches the network of the user group and no other, a certificate that the server does not know is refused, and the page sees when somebody leaves.
    - **Records of connections:** NetFlow 9 and IPFIX arrived and were read, with the right sizes.
-   What the tests found: OpenVPN over TCP did not start, because one setting is only for UDP. The usual exporter, softflowd, saw no packets on Ubuntu 24.04, so the firewall has its own.
+   What the tests found: OpenVPN over TCP did not start, because one setting is only for UDP. The usual exporter, softflowd, saw no packets on Ubuntu 24.04, so the firewall has its own. On Ubuntu 24.04, the page could not read when a certificate ends, because the library there is older.
 
 ## Known limits
 
