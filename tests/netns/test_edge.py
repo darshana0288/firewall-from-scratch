@@ -89,6 +89,9 @@ class EdgeTest(NetLab):
 
         wan, dmz, lan, refused = "fd00:4::10", "fd00:2::10", "fd00:1::10", "ConnectionRefusedError"
         use({("lan0", mac)})
+        for _ in range(5):  # the first packets wait until both sides have found each other
+            if self.probe("lan", wan, 80)[0] == "open":
+                break
         self.assertOpen("lan", wan, 80, seen=lan)
         self.assertEqual(run(*inside("lan", "ping", "-6", "-c1", "-W2", wan)).returncode, 0)
         self.assertEqual(self.probe("lan", wan, 22)[0], "blocked")

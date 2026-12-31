@@ -288,6 +288,8 @@ class NetworkdTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("pppd") and HAS_PPPOE, "this machine has no PPPoE")
     def test_pppoe(self):
         """A provider that asks for a user name. A wrong password is refused, the right one leads to the internet."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
         other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
@@ -458,6 +460,7 @@ class NetworkdTest(unittest.TestCase):
     def test_ipv6_from_the_provider(self):
         """A provider that announces itself and hands out a prefix (DHCPv6-PD), and a device that makes its address from it."""
         others = []
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
         for port in ("far0", "far2"):
             other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
             self.addCleanup(other.wait)
@@ -467,7 +470,6 @@ class NetworkdTest(unittest.TestCase):
             there = ["nsenter", "-t", str(other.pid), "-n"]
             self.addCleanup(run, *there, "ip", "link", "set", port, "netns", str(os.getpid()))
             others.append(there)
-        self.addCleanup(run, "ip", "link", "set", "far0", "up")
         provider, device = others
         for line in ("ip link set lo up", "ip link set far0 up", "ip addr add 2001:db8:1::1/64 dev far0 nodad"):
             run(*provider, *line.split())
@@ -481,7 +483,7 @@ class NetworkdTest(unittest.TestCase):
 
         def six(name, where=()):
             found = json.loads(run(*where, "ip", "-j", "-6", "addr", "show", "dev", name, "scope", "global").stdout)
-            return [a["local"] for item in found for a in item.get("addr_info", []) if not a.get("tentative")]
+            return [a["local"] for item in found for a in item.get("addr_info", []) if "local" in a and not a.get("tentative")]
 
         ways = {"eth0": {"mode": "dhcp"}, "eth2": "192.168.50.1/24"}
         self.keep(more={"ipv6": {"port": "eth0", "networks": ["eth2"]}}, **ways)

@@ -11,6 +11,7 @@ import secrets
 import socket
 import struct
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -378,8 +379,8 @@ def interfaces() -> list[dict]:
         {
             "name": item["ifname"],
             "up": item.get("operstate") == "UP",
-            "addresses": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet"],
-            "ipv6": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet6" and a.get("scope") == "global"],
+            "addresses": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a.get("family") == "inet"],
+            "ipv6": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a.get("family") == "inet6" and a.get("scope") == "global"],
         }
         for item in found
         if item["ifname"] != "lo" and not item["ifname"].startswith(INCOMING)
