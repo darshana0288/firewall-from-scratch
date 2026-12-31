@@ -65,6 +65,7 @@ All times are 2026.
 | 30 Dec | Page for blocked sites and its records, sites allowed for some devices, groups, traffic through a chosen line, safe search, speed limits, encrypted DNS | 1.2 |
 | 30 Dec | Network templates, VPN services, new Devices page, terminal, the VLAN of each device, deleting with everything that needs it, a security review | 1.3.0~rc1 to rc8 |
 | 30 Dec | Steps and live status for the VPN, dark look, terminal colors, VPN users with keys and user groups | 1.3.0~rc9 to rc11 |
+| 30 Dec | Search with suggestions above the menu, a VPN status that notices within about a minute that somebody left | 1.3.0~rc12 |
 
 ## Decisions, and why
 

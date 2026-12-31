@@ -1344,6 +1344,7 @@ function mark(move = false) {
 }
 
 function go(name, back = false) {
+  if (wantedText) endSearch();
   page = name;
   lookAt = null;
   everything = { Log: null, History: null };
@@ -1380,7 +1381,7 @@ function render() {
   const frame = h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
       button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"), lookButton()),
-    h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))),
+    h("div", { className: "side" }, h("div", { className: "rail" }, searchField(), h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))))),
     canChange() ? main : readOnly(main));
   app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));
   const old = app.firstElementChild, view = [page, activityDevice, draft];

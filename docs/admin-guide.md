@@ -83,6 +83,17 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
+## Search
+
+The search field is above the menu. While you type, it suggests pages and settings, and also what is yours: devices by name, IP or hardware
+address, rules, groups, VLANs, VPN users and everything else with a name. It knows other words too: "whitelist" finds **Allowed sites**. Choose a
+suggestion, and the page opens at that place, with a frame around it. "add rule" or "add vlan" opens the form for a new one.
+
+![Suggestions while typing, with sample data](images/search.png)
+
+On the keyboard: **/** or Ctrl+K goes to the search, the arrow keys choose, Enter opens, Esc goes back to the menu. The search runs in your
+browser; what you type is not sent anywhere.
+
 ## Dashboard
 
 The first page shows the firewall at a glance: its internet address, the speed at this moment, how fast well-known sites answer, and a

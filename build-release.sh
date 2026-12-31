@@ -13,6 +13,8 @@ mkdir "$root/$name"
 cp "dist/fwcore_${version}_all.deb" packaging/install.sh "$root/$name/"
 cp docs/install-from-scratch.md "$root/$name/INSTALL.md"
 cp docs/admin-guide.md "$root/$name/ADMIN-GUIDE.md"
+mkdir "$root/$name/images"
+cp docs/images/search.png "$root/$name/images/"  # the picture in the guide
 (cd "$root/$name" && sha256sum ./*.deb install.sh ./*.md > SHA256SUMS)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$SOURCE_DATE_EPOCH" -C "$root" -cf - "$name" | gzip -n9 > "dist/$name.tar.gz"
 echo "dist/$name.tar.gz"

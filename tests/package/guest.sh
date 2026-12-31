@@ -96,6 +96,8 @@ slowed() {
 }
 recorded() {
     for _ in $(seq 50); do
+        # Again each time: the first visits can be over before the records listen.
+        for site in casino.net 1.1.1.1; do ip netns exec pc curl -s -m 3 -o /dev/null "http://$site/"; done
         PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=fwcore --regid=fwcore --groups=fwcore-filter python3 -c '
 from fwcore.monitor import Reader
 rows = Reader().blocked(1); print(rows)
