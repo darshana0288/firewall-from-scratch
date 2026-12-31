@@ -106,17 +106,18 @@ def serve(path: str) -> None:
         log.error("%s", text)
         signal.pause()
         return
-    if (PROGRAMS / "mgmtd").exists():  # newer versions need it
-        files = {"mgmtd": "", **files}
+    if (PROGRAMS / "mgmtd").exists():  # newer versions need it, and it takes no file
+        files = {"mgmtd": None, **files}
     stopping, running = [], {}
     MEET.mkdir(mode=0o755, exist_ok=True)
     shutil.chown(MEET, "frr", "frr")  # systemd makes it for root
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     for name, text in files.items():
         file = RUN / f"{name}.conf"
-        write_file(file, text, 0o600)
-        shutil.chown(file, "frr", "frr")
-        running[name] = subprocess.Popen([str(PROGRAMS / name), "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", "-f", str(file)], stdin=subprocess.DEVNULL)
+        if text is not None:
+            write_file(file, text, 0o600)
+            shutil.chown(file, "frr", "frr")
+        running[name] = subprocess.Popen([str(PROGRAMS / name), "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", str(file)] if text is not None else [])], stdin=subprocess.DEVNULL)
         time.sleep(1)
     after = 0.0
     while not stopping and all(process.poll() is None for process in running.values()):

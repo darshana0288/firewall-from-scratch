@@ -497,7 +497,7 @@ class NetworkdTest(unittest.TestCase):
         for name, text in theirs.items():
             Path(f"/run/theirs/{name}").write_text(text)
             run("chown", "frr:frr", f"/run/theirs/{name}")
-            process = subprocess.Popen([*router, f"/usr/lib/frr/{name}", "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", "-f", f"/run/theirs/{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen([*router, f"/usr/lib/frr/{name}", "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", *(["-f", f"/run/theirs/{name}"] if name != "mgmtd" else [])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.addCleanup(process.wait)
             self.addCleanup(process.terminate)
             time.sleep(0.5)
