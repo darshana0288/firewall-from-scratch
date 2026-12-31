@@ -264,7 +264,9 @@ class Engine:
             working = {port for port in marks if works.get(port)}
         self._kernel.use_choices(marks, working)  # each time, because networkd takes away what it does not know
         self._chosen = (config.wan_choices if config else (), working)
-        if before is not None and before != self._chosen:
+        # Answers to visitors need no new start; only traffic that was sent somewhere by choice does.
+        chose = bool(config and (config.wan_choices or config.share)) or before is not None and bool(before[0])
+        if before is not None and before != self._chosen and chose:
             self._kernel.end_connections()  # an open one would leave with the address of the other port
 
     def follow_friction(self) -> float | None:

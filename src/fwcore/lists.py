@@ -98,7 +98,7 @@ def update(wanted: dict[str, str], folder: Path = FOLDER, fetch=_fetch, now=None
     folder.mkdir(mode=0o750, exist_ok=True)
     for name, url in wanted.items():
         entry = new.get(name, {"url": url, "updated": None, "entries": 0, "problem": None, "tried": 0})
-        if now - (entry["updated"] or 0) < EVERY or now - entry["tried"] < RETRY:
+        if entry["updated"] and now - entry["updated"] < EVERY or entry["tried"] and now - entry["tried"] < RETRY:
             continue
         try:
             found = parse(fetch(url))

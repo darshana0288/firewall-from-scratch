@@ -11,7 +11,7 @@ from fwcore.helper import answer
 from fwcore.kernel import EMERGENCY, KernelError
 from fwcore.model import ConfigError
 from fwcore.store import KEEP, State, Store
-from tests.test_model import lab
+from tests.test_model import lab, rule
 
 KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 1002, 1003))
@@ -64,6 +64,33 @@ class FakeKernel:
 
     def country_ranges(self, codes):
         return ((1 << 24, (1 << 24) + 255),) if self.list_date else ()
+
+    def lists_stamp(self):
+        return self.list_date
+
+    def list_ranges(self, entries):
+        return {entry.name: ((1 << 25, (1 << 25) + 255),) if self.list_date else () for entry in entries}
+
+    def shape(self, speeds):
+        changed, self.shaped = speeds != getattr(self, "shaped", {}), speeds
+        return changed
+
+    def dns_works(self, port):
+        return self.answers
+
+    def save_secret(self, value):
+        self.secret = value
+        return "s" + "1" * 24
+
+    def report_status(self):
+        return {"home": {"ok": True, "text": "ok", "time": 1}}
+
+    def send_test(self):
+        return "test" not in self.refuse
+
+    def wake(self, mac, ports):
+        self.woken = mac, ports
+        return ports
 
     def hold(self, addresses, macs=frozenset(), sites=frozenset()):
         self.held, self.held_macs, self.held_sites = addresses, macs, sites
@@ -177,6 +204,54 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(self.engine.vpn()["devices"][0]["online"])  # was never there
         self.kernel.peers = []
         self.assertEqual(self.engine.vpn()["devices"], [])
+
+    def test_address_lists_are_used_when_they_arrive(self):
+        self.assertIsNone(self.engine.follow_lists())
+        self.keep(json.dumps(lab(address_lists=[{"name": "bad", "url": "https://a.org/x"}], rules=[rule(destination=["bad"], action="deny")])))
+        self.assertIn("ip daddr @list_0", self.kernel.script)
+        self.assertNotIn("2.0.0.0", self.kernel.script)
+        self.assertEqual(self.engine.follow_lists(), 5)
+        self.kernel.list_date = 7
+        self.engine.follow_lists()
+        self.assertIn("elements = { 2.0.0.0-2.0.0.255 }", self.kernel.script)
+
+    def test_line_speed_is_set_and_taken_away(self):
+        self.keep(A)
+        self.assertIsNone(self.engine.follow_lines())  # takes away what an earlier start left
+        self.assertEqual(self.kernel.shaped, {})
+        self.engine.apply(json.dumps(lab(line_speeds={"wan0": {"down": 100, "up": 20.5}})), 30)
+        self.assertEqual(self.engine.follow_lines(), 60)
+        self.assertEqual(self.kernel.shaped, {"wan0": (100, 20.5)})
+        self.engine.cancel()
+        self.engine.follow_lines()
+        self.assertEqual(self.kernel.shaped, {})
+
+    def test_secrets_tests_and_waking(self):
+        who = {"user": "dana", "source": "10.1.0.9"}
+        self.assertRegex(self.engine.save_secret("p4ss word", who)["secret"], "^s1{24}$")
+        self.assertNotIn("p4ss", (self.store.directory / "audit.log").read_text())
+        for bad in ("", "a\nb", " a", 5, "x" * 501):
+            with self.assertRaises(ApplyError):
+                self.engine.save_secret(bad, who)
+        self.assertIn("home", self.engine.reports(True, who))
+        self.kernel.refuse = ("test",)
+        with self.assertRaisesRegex(ApplyError, "nothing is set up"):
+            self.engine.reports(True, who)
+        self.keep(A)
+        self.engine.wake("02:00:00:00:00:0A", who)
+        self.assertEqual(self.kernel.woken[0], "02:00:00:00:00:0a")
+        self.assertNotIn("wan0", self.kernel.woken[1])
+        with self.assertRaisesRegex(ApplyError, "hardware address"):
+            self.engine.wake("nas; reboot", who)
+
+    def test_dnssec_that_does_not_work_goes_back(self):
+        self.keep(A)
+        text = lab(interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, network_services={"lan0": {}}, secure_dns="cloudflare", dnssec=True)
+        self.kernel.answers = False
+        self.engine.apply(json.dumps(text), 60)
+        self.now += 3
+        self.engine.tick()
+        self.assertIsNone(self.engine.status()["pending"])
 
     def test_internet_ports_send_single_packets(self):
         self.assertIsNone(self.engine.follow_ports())  # without a version nobody knows which port that is

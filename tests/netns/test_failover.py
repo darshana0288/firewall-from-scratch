@@ -112,6 +112,26 @@ class RealFailoverTest(unittest.TestCase):
                 self.assertEqual((use("10.1.0.5"), use("10.1.0.6")), (tv, "far0 10.90.0.1"))
             engine.cancel()
             engine.follow_internet()
+            # Half of the connections, but the same device and server always the same way. More servers make more chances.
+            run("sh", "-ec", "for n in 0 1; do for i in $(seq 1 30); do ip -n far$n addr add 9.9.9.$i/32 dev lo; done; done; ip -n far0 addr add 8.8.0.9/32 dev lo; ip -n far1 addr add 8.8.1.9/32 dev lo")
+            web = {"name": "web", "protocol": "tcp", "port": 80, "to_zone": "LAN", "to_address": "10.1.0.5"}
+            engine.apply(json.dumps(two(**rules, failover={"backup": "wan1", "share": 50}, port_forwards=[web])), 600)
+            time.sleep(0.5)
+            engine.follow_internet()
+            many = ask.replace("'1.1.1.1'", "sys.argv[1]").replace(", (sys.argv[1], 0)", "")
+            ways = [[run("ip", "netns", "exec", "pc", sys.executable, "-c", many, f"9.9.9.{i}").stdout.strip() for i in range(1, 31)] for _ in range(2)]
+            self.assertEqual(ways[0], ways[1])
+            self.assertTrue(5 <= ways[0].count("far1 10.91.0.1") <= 25 and set(ways[0]) == {"far0 10.90.0.1", "far1 10.91.0.1"}, ways[0])
+            # Who comes in on the backup port gets the answer from there, whatever the default way is.
+            process = subprocess.Popen(["ip", "netns", "exec", "pc", sys.executable, "-c", serve, "pc"])
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            time.sleep(0.3)
+            for n in (0, 1):
+                come = many.replace("(sys.argv[1], 80)", f"('10.9{n}.0.1', 80)").replace(", 2)", f", 2, ('8.8.{n}.9', 0))")
+                self.assertEqual(run("ip", "netns", "exec", f"far{n}", sys.executable, "-c", come).stdout.strip(), f"pc 8.8.{n}.9")
+            engine.cancel()
+            engine.follow_internet()
             self.assertNotIn("88", run("ip", "rule").stdout)
 
     def test_only_internet_ports_on_hyper_v_stop_cutting_large_blocks(self):

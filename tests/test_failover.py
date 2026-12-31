@@ -71,7 +71,7 @@ class FailoverTest(unittest.TestCase):
         kernel.ports["wan1"] = []
         engine = Engine(Store(folder.name), kernel, lambda: 100.0)
         choice = {"name": "tv", "port": "wan1", "source": ["10.1.0.5", "02:00:00:00:00:07"]}
-        engine.apply(json.dumps(two(wan_choices=[choice])), 600)
+        engine.apply(json.dumps(two(wan_choices=[choice], port_forwards=[])), 600)
         for match in ("ip saddr { 10.1.0.5 }", "ether saddr { 02:00:00:00:00:07 }"):
             self.assertIn(f'ct state new ct mark 0 {match} counter ct mark set 2 comment "internet choice tv"', kernel.script)
         ended = kernel.ended
