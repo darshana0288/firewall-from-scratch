@@ -46,6 +46,47 @@ const lineParts = () => wanPorts().length > 0 && [
     !Object.keys(draft.line_speeds).length && h("p", { className: "notice" }, "This does nothing until the speed of the line is set above.")),
 ];
 
+/* ---------- IPv6 ---------- */
+
+function editIpv6(wans) {
+  const old = draft.ipv6 || {};
+  dialog("IPv6", (close) => {
+    const fixed = h("div", { className: "stack" }, field("Address and size", input("address", { value: old.address || "" }), "The address of the firewall on the internet side, for example 2001:db8:1::2/64"),
+      field("Gateway", input("gateway", { value: old.gateway || "" })), field("Prefix for your networks", input("prefix", { value: old.prefix || "" }), "Often a /48 or /56. Every network gets a part of it"));
+    const show = (mode) => { fixed.hidden = mode !== "fixed"; };
+    show(old.address ? "fixed" : "");
+    return form([
+      field("Internet port", h("select", { name: "port" }, wans.map((name) => h("option", { value: name, selected: name === old.port }, name)))),
+      field("How it gets its addresses", h("select", { name: "mode", onchange: (e) => show(e.target.value) }, h("option", { value: "" }, "Automatic, from the provider"), h("option", { value: "fixed", selected: Boolean(old.address) }, "Fixed, as the provider wrote them")), "Automatic fits most internet connections"),
+      fixed,
+    ], "Save to draft", async (data) => {
+      const before = clone(draft), text = (key) => data.get(key).trim();
+      if (data.get("mode") && !(text("address") && text("gateway") && text("prefix"))) throw new Error("Enter the address, the gateway and the prefix. Your provider wrote them down for you. If not, “Automatic” is right.");
+      const inside = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN" && (planned(draft, name) || {}).mode === "static").sort();
+      draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
+      try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+      close();
+      save();
+    }, close);
+  });
+}
+
+// Why a network has to stay on IPv4. The same words as in ipv6.py.
+const onIpv4 = (name) => draft.network_templates.some((t) => (t.networks || []).includes(name)) ? "Stays on IPv4, because it has a network template" : draft.limits.some((l) => (l.networks || []).includes(name)) ? "Stays on IPv4, because it has a speed limit" : "";
+
+function ipv6Part(wans) {
+  const now = draft.ipv6, names = Object.keys(draft.interfaces).filter((name) => ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[name]) && (planned(draft, name) || {}).mode === "static").sort();
+  const running = now && same(now, active().ipv6), received = (name) => ((live.interfaces.find((i) => i.name === name) || {}).ipv6 || []).join(", ");
+  const note = (name) => !now.networks.includes(name) ? "" : onIpv4(name) || (running ? received(name) || "No addresses yet" : "Not applied yet");
+  return part("IPv6", "The newer kind of internet addresses. Your networks reach the internet with it, and nobody on the internet can start a connection to them. Your rules for whole networks count for it too. A device with rules or limits of its own stays on IPv4, so that nothing gets around them.",
+    h("div", { className: "choices" }, button(now ? "Change" : "Turn on", () => editIpv6(wans), now ? "" : "main", { ariaLabel: now ? "Change IPv6" : "Turn on IPv6" }), now && button("Turn off", () => { draft.ipv6 = null; save(); }, "danger", { ariaLabel: "Turn off IPv6" })),
+    !now ? h("p", { className: "soft" }, "Off. All IPv6 is blocked, and your devices use IPv4.", unapplied("ipv6") && " This is not applied yet.") : [
+      simpleTable(["Internet port", "How", "Address"], [[now.port, now.address ? "Fixed" : "Automatic", running ? received(now.port) || h("span", { className: "deny" }, "None yet. Not every provider offers IPv6.") : [now.address || "", " ", h("small", { className: "soft" }, "not applied yet")]]], ""),
+      names.length ? h("div", { className: "options" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `IPv6 on ${name}`, checked: now.networks.includes(name), onchange: (e) => { draft.ipv6 = { ...draft.ipv6, networks: toggled(draft.ipv6.networks, name, e.target.checked).sort() }; save(); } }),
+        h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, note(name)))))) : h("p", { className: "soft" }, "First give a network a fixed address below."),
+    ]);
+}
+
 function guardPart() {
   const now = () => ({ private: false, spoofed: false, ...draft.wan_guard });
   const set = (key, on) => { const next = { ...now(), [key]: on }; draft.wan_guard = next.private || next.spoofed ? next : null; save(); };
