@@ -214,6 +214,19 @@ To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo s
 
 The page shows these as **Next steps**, says which are done, and has a button for each one that is missing.
 
+**Example: one user on a Windows laptop.** This is how the first user was set up on the lab machine.
+
+1. **VPN**, **Set up the VPN**. Check the internet address, leave the port 51820 and the address 10.8.0.1/24, and choose **Save to draft**.
+2. **Add a user group**: name `home-users`, tick **LAN**, **Save to draft**.
+3. **Review and apply**, **Apply**. The VPN now runs, and nobody can connect yet.
+4. **Add a user**: name `darshana`, tick `home-users`, label `laptop`, **Add and make the key**.
+5. **Download file**, then **Done**. The file is shown only this once.
+6. **Review and apply**, **Apply**. The key works from now on.
+7. On the laptop, in the WireGuard app: **Import tunnel(s) from file**, choose `darshana-laptop.conf`, **Activate**.
+8. The page VPN shows the user as **Connected**.
+
+For the next person, only steps 4 to 8 are needed.
+
 **Users and keys.** A key belongs to one user and works on one device at a time, because WireGuard has no user names or passwords. A person with a phone and a laptop gets two keys: choose **Add key** next to the user.
 Every key carries the name of its user, so you see who is connected and when each key was last used.
 
