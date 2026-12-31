@@ -96,7 +96,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **373 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **381 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -127,7 +127,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** signed packages, a map of the network, changing the settings of other firewalls from one page, a cache for websites (Squid). The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 
