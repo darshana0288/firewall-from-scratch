@@ -1,6 +1,9 @@
 "use strict";
-const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0", OPENVPN = "ovpn0";
-const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access", VPN: "your devices elsewhere" };
+const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0", OPENVPN = "ovpn0", IKE = "ike0";
+const INSIDE = "INSIDE", ANY = "ANY", RULE_ZONES = [...ZONES, INSIDE, ANY];  // a rule may name several zones at once
+const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access", VPN: "your devices elsewhere", [INSIDE]: "every zone except the internet", [ANY]: "every zone, also the internet" };
+const ZONE_NAMES = { [INSIDE]: "All your zones", [ANY]: "Everywhere" }, zoneName = (z) => ZONE_NAMES[z] || z;
+const inZone = (wanted, z) => wanted === z || wanted === ANY || (wanted === INSIDE && z !== "WAN");
 const ROLES = {
   Admin: "can do everything", Operator: "can change the firewall, but not the users", Auditor: "can see everything except the users, and change nothing",
 };
@@ -9,7 +12,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, ike: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null,
 };
 const app = document.getElementById("app");
@@ -263,10 +266,10 @@ function rename(kind, from, to) {
 /* ---------- editing one item ---------- */
 
 const NAME = { key: "name", label: "Name", hint: "Letters, digits, - and _. Start with a letter" };
-const zone = (key, label, zones = ZONES) => ({ key, label, type: "select", options: () => zones.map((z) => [z, `${z}, ${ZONE_HELP[z]}`]) });
+const zone = (key, label, zones = ZONES) => ({ key, label, type: "select", options: () => zones.map((z) => [z, `${zoneName(z)}, ${ZONE_HELP[z]}`]) });
 const KINDS = {
   rules: {
-    title: "rule", fields: [NAME, zone("src_zone", "From"), zone("dst_zone", "To"),
+    title: "rule", fields: [NAME, zone("src_zone", "From", RULE_ZONES), zone("dst_zone", "To", RULE_ZONES),
       { key: "source", label: "Source devices", type: "devices", lists: true, hint: "Devices, groups and address lists. Empty means any" },
       { key: "destination", label: "Destination devices", type: "devices", lists: true, macs: false, hint: "Empty means any" },
       { key: "from_networks", label: "Only from these networks", type: "networks", wan: true, hint: "For a rule about a part of the zone. None ticked means the whole zone" },
@@ -384,8 +387,9 @@ const KINDS = {
   },
   vpn_devices: {
     title: "VPN key", fields: [NAME, { key: "user", label: "User", type: "select", optional: true, options: () => [["", "No user"], ...draft.vpn_users.map((u) => [u.name, u.name])] },
-      { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there. With OpenVPN, it marks the certificate and stays as it is" }],
-    make(item, old) { if (old && old.openvpn) Object.assign(item, { openvpn: old.openvpn, public_key: old.public_key }); },
+      { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there. With another app, it marks the certificate and stays as it is" }],
+    make(item, old) { if (!old || !(old.openvpn || old.ike)) return;
+      for (const key of ["openvpn", "ike", "certificate", "networks", "public_key"]) if (old[key]) item[key] = old[key]; },
   },
   vpn_users: {
     title: "VPN user", fields: [NAME, { key: "groups", label: "User groups", type: "multi", options: () => draft.vpn_groups.map((g) => g.name), none: "None yet. Add one under User groups" }, { key: "enabled", label: "The user may connect", type: "bool", initial: true }],
@@ -829,7 +833,7 @@ function browserFile(install) {
 /* ---------- VPN ---------- */
 
 const vpnOn = () => Boolean(draft.vpn && draft.vpn.enabled !== false);
-const zoneOf = (iface) => iface === VPN || iface === OPENVPN || iface === "ipsec0" ? "VPN" : draft.interfaces[iface];
+const zoneOf = (iface) => iface === VPN || iface === OPENVPN || iface === IKE || iface === "ipsec0" ? "VPN" : draft.interfaces[iface];
 const toNumber = (ip) => ip.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
 const toAddress = (n) => [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join(".");
 
@@ -889,7 +893,7 @@ function crossing(from, to) {
   // The VPN is one interface, but its devices reach each other only through the firewall.
   if (from === to && from !== "VPN" && interfacesIn(from).length < 2) return h("span", { className: "none" }, "Same zone");
   if (!interfacesIn(from).length || !interfacesIn(to).length) return h("span", { className: "none" }, "Not connected");
-  const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && r.src_zone === from && r.dst_zone === to).length;
+  const allowed = draft.rules.filter((r) => r.enabled !== false && r.action === "allow" && inZone(r.src_zone, from) && inZone(r.dst_zone, to)).length;
   const guests = to === "WAN" ? draft.guest_networks.filter((g) => g.zone === from).length : 0;
   const forwards = from === "WAN" ? draft.port_forwards.filter((f) => f.to_zone === to).length : 0;
   const text = [allowed && `${allowed} allow ${allowed > 1 ? "rules" : "rule"}`, forwards && `${forwards} port ${forwards > 1 ? "forwards" : "forward"}`,
@@ -976,7 +980,7 @@ const PAGES = {
   Blocked: () => blockedPage(),
   "Intrusion prevention": () => intrusionPage(),
   Network() {
-    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN && name !== "ipsec0" && !name.startsWith("vpnout-")).sort();
+    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => ![VPN, OPENVPN, IKE, "ipsec0"].includes(name) && !name.startsWith("vpnout-")).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const wans = names.filter((name) => draft.interfaces[name] === "WAN");
     const role = (name) => wans.length === 1 ? "Main" : !draft.failover ? "Not chosen" : draft.failover.backup === name ? "Backup" : "Main";
@@ -1051,7 +1055,7 @@ const PAGES = {
     h("div", { className: "head" }, h("h1", {}, "Rules"), button("Add rule", () => edit("rules"), "main")),
     h("section", {}, h("p", { className: "soft" }, "The first rule that matches decides, so a new rule that blocks goes on top. Traffic that matches no rule is blocked."),
       table("rules", [
-        ["Name", (r) => r.name], ["Direction", (r) => `${[r.src_zone, ...(r.from_networks || []).map(networkName)].join(", ")} to ${[r.dst_zone, ...(r.to_networks || []).map(networkName)].join(", ")}`], ["Source", (r) => shownDevices(r.source)],
+        ["Name", (r) => r.name], ["Direction", (r) => `${[zoneName(r.src_zone), ...(r.from_networks || []).map(networkName)].join(", ")} to ${[zoneName(r.dst_zone), ...(r.to_networks || []).map(networkName)].join(", ")}`], ["Source", (r) => shownDevices(r.source)],
         ["Destination", (r) => shownDevices(r.destination)], ["Services", (r) => words(r.services, "Any")], ["When", (r) => shownSchedule(r.schedule)],
         ["Action", (r) => h("span", { className: r.action }, ACTIONS[r.action] + (r.enabled === false ? " (off)" : ""))],
       ], "No rules yet, so nothing passes between zones. Add a rule to allow something.", true)),
@@ -1164,12 +1168,12 @@ const PAGES = {
   },
   VPN: () => [
     vpnTitle(),
-    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app, or with the OpenVPN app if you turn that on below. Only the users below get in, each with a key of their own.", h("div", { className: "both" }, draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")),
+    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app, or with what iPhones, iPads and Macs have built in, or with OpenVPN, if you turn those on below. Only the users below get in, each with a key of their own.", h("div", { className: "both" }, draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")),
       h("p", {}, !draft.vpn ? (active().vpn ? "You deleted the VPN in your draft. It keeps running until you apply." : "The VPN is not set up yet.") : !vpnOn() ? "The VPN is off. Its users are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
         draft.vpn && !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
     vpnOn() && !(draft.vpn_sites.length && !draft.vpn_users.length) && vpnSteps(),
-    ...(draft.vpn ? [...userParts(), openvpnPart(), sitePart()] : []),
+    ...(draft.vpn ? [...userParts(), ikePart(), openvpnPart(), sitePart()] : []),
     ipsecPart(),
     servicePart(),
   ],
@@ -1265,7 +1269,7 @@ function readOnly(main) {
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
-  interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", ike: "VPN of iPhones, iPads and Macs", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
   time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests", ipsec_sites: "Site with IPsec", routing: "Dynamic routing", intrusion: "Intrusion protection", pair: "Second firewall", websites: "Website", flow_export: "Records of connections", sign_in_server: "Server for logins",

@@ -40,7 +40,7 @@ class IpsecTest(unittest.TestCase):
         self.assertNotIn("ipsec", compile_config(parse(lab())))
 
     def test_the_settings_of_strongswan(self):
-        sites = json.loads(ipsec.render(parse(with_site(our_id="home")))["ipsec.json"])
+        sites = json.loads(ipsec.render(parse(with_site(our_id="home")))["ipsec.json"])["sites"]
         text = ipsec.connections(sites, {KEY: 'a "key"'}.get)
         for part in ("remote_addrs = vpn.office.net", 'id = "home"', 'id = "vpn.office.net"', "local_ts = 10.2.0.0/24", "remote_ts = 192.168.71.0/24", "secret = 0x" + b'a "key"'.hex(), "start_action = trap|start"):
             self.assertIn(part, text)

@@ -30,7 +30,7 @@ from .ipsec import IPSEC_FILE
 from .ipsec import RUN as IPSEC_RUN
 from .lists import LISTS_FILE
 from .local import LOCAL_FILE
-from .model import IPSEC_INTERFACE, SERVICE_PREFIX, VPN_INTERFACE
+from .model import IKE_INTERFACE, IPSEC_INTERFACE, SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .pair import PAIR_FILE
@@ -48,7 +48,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
-from . import openvpn
+from . import ike, openvpn
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -483,6 +483,8 @@ def save_settings(files: dict[str, str]) -> None:
             _vlans_key()
         if openvpn.OPENVPN_FILE in files:
             openvpn_keys()
+        if any(IKE_INTERFACE in name for name in files):
+            ike_certificate()
         for name, text in files.items():
             for path in re.findall(r"^(?:PrivateKeyFile|PresharedKeyFile)=(\S+)$", text, re.M) if name.startswith(PREFIX + SERVICE_PREFIX) else ():
                 if not Path(path).exists():
@@ -534,7 +536,7 @@ def _exists(name: str) -> bool:
 
 def _remove_device(name: str) -> None:
     if _exists(name):
-        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name == IPSEC_INTERFACE else "vlan")
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name in (IPSEC_INTERFACE, IKE_INTERFACE) else "vlan")
 
 
 # --- the VPN ---
@@ -596,6 +598,31 @@ def openvpn_keys() -> dict:
         return {"cert": found["cert"], "shared": found["shared"]}
     except (OSError, KeyError, ValueError) as error:
         raise KernelError(f"could not prepare the key for OpenVPN: {error}") from None
+
+
+def ike_certificate() -> str:
+    """The certificate by which the built-in VPN of a device knows this firewall. Makes it the first time."""
+    try:
+        if not ike.KEY.exists():
+            ike.KEY.parent.mkdir(mode=0o755, exist_ok=True)
+            write_file(ike.KEY, ike.authority(), 0o600)
+        return json.loads(ike.KEY.read_text(encoding="utf-8"))["certificate"]
+    except (OSError, KeyError, ValueError) as error:
+        raise KernelError(f"could not prepare the certificate of the VPN: {error}") from None
+
+
+def ike_devices() -> list[dict]:
+    """The same as vpn_devices, for the keys that use the built-in VPN of a device."""
+    try:
+        chosen = json.loads((DNS_FILES / IPSEC_FILE).read_text(encoding="utf-8"))
+        devices = chosen["phones"]["devices"] if isinstance(chosen, dict) and chosen["phones"] else []
+    except (OSError, ValueError):
+        return []
+    try:
+        known = json.loads((IPSEC_RUN / "phones.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    return [{"public_key": device["key"], "from": "", "seen": 0, "received": 0, "sent": 0, "online": False, **known.get(device["id"], {})} for device in devices]
 
 
 def openvpn_devices() -> list[dict]:

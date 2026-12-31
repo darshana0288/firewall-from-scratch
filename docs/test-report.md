@@ -254,6 +254,9 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **Rules for a part of a zone:** with two networks in one zone and a rule for one of them, traffic from the other one stayed blocked.
    - **LDAP with a real OpenLDAP:** yes for the right password, no for a wrong one, an empty one and an unknown person. A server with a certificate that is not trusted, or made for another name, gets no password.
    - **Priority of a VLAN:** set, read back and taken away again in a real kernel. No provider that needs it was asked.
+23. 1.4.0~rc5, the same day: one rule for several zones, and the VPN that is built into iPhone, iPad and Mac. 338 unit and web tests passed.
+   - **IKEv2 with a real strongSwan that plays the phone,** on Ubuntu 24.04 and 26.04: it asks for the same encryption as Apple's client, gets its own address, reaches the network of its user group and nothing else. It comes back from another internet address without having said goodbye. A certificate with the same name that the firewall did not make is refused. A user without a user group connects and reaches nothing.
+   - The profile for Apple devices and the file for the strongSwan app were checked for their content. No real iPhone, Mac or Android phone has used them yet.
 
 ## Known limits
 

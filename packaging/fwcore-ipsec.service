@@ -1,5 +1,5 @@
 [Unit]
-Description=Firewall: VPN to other firewalls (IPsec)
+Description=Firewall: VPN with IPsec, to other firewalls and for devices
 After=network.target systemd-resolved.service strongswan.service
 Conflicts=strongswan.service
 ConditionPathExists=/etc/fwcore/ipsec.json
@@ -18,7 +18,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_IPC_LOC
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_KEY AF_ALG
 ProtectSystem=strict
-ReadWritePaths=/etc/swanctl/conf.d /etc/strongswan.d /run
+ReadWritePaths=/etc/swanctl/conf.d -/etc/swanctl/x509 -/etc/swanctl/private /etc/strongswan.d /run
 ProtectHome=yes
 LockPersonality=yes
 RestrictRealtime=yes

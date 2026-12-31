@@ -1,4 +1,5 @@
 """The unprivileged web app: HTTPS, login, and a small JSON API for the pages."""
+import base64
 import hashlib
 import hmac
 import json
@@ -27,7 +28,7 @@ from .helper import SOCKET, ask
 from .model import ConfigError, parse
 from .monitor import RANGES, Reader
 from .store import write_file
-from . import openvpn
+from . import ike, openvpn
 from .vpn import device_file, device_networks, read_service, site_file
 
 IDLE_SECONDS = 30 * 60
@@ -424,6 +425,9 @@ class _Handler(BaseHTTPRequestHandler):
         if app == "openvpn":
             name = "k" + secrets.token_hex(8)
             key, cert, public = openvpn.certificate(name, False)
+        elif app in ("apple", "android"):
+            key, cert, kept = ike.device(f"m{secrets.token_hex(8)}.vpn")
+            public = kept["public_key"]
         elif not public:
             key = _wg("genkey")
             public = _wg("pubkey", key)
@@ -431,17 +435,29 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(draft, dict) or not isinstance(draft.get("vpn_devices"), list):
             raise ApplyError("Set up the VPN first")
         device = {"name": data.get("name"), "address": data.get("address"), "public_key": public, **({"user": data["user"]} if data.get("user") else {}), **({"openvpn": name} if app == "openvpn" else {})}
+        if app in ("apple", "android"):
+            device |= {**kept, "networks": ["0.0.0.0/0"]}
         config = parse({**draft, "vpn_devices": [*draft["vpn_devices"], device]})
         if config.vpn is None:
             raise ApplyError("Turn the VPN on first")
         if app == "openvpn" and config.openvpn is None:
             raise ApplyError("Turn OpenVPN on first")
-        made = next((other for other in (config.openvpn if app == "openvpn" else config.vpn).devices if other.name == device["name"]), None)
+        if app in ("apple", "android") and config.ike is None:
+            raise ApplyError("Turn on the VPN that is built into devices first")
+        part = config.openvpn if app == "openvpn" else config.ike if app in ("apple", "android") else config.vpn
+        made = next((other for other in part.devices if other.name == device["name"]), None)
         if made is None:
             raise ApplyError("This user is turned off. Turn the user on first")
         if app == "openvpn":
             networks = device_networks(config, made, self._ask("overview")["interfaces"])
             self._json(200, {"device": device, "file": openvpn.device_file(config, key, cert, self._ask("openvpn"), networks, data.get("everything") is True), "qr": None})
+            return
+        if app in ("apple", "android"):
+            if data.get("everything") is not True:
+                device["networks"] = device_networks(config, made, self._ask("overview")["interfaces"])
+            trust = base64.b64decode(self._ask("ike")["certificate"])
+            file, password = (ike.apple(config.vpn.endpoint, config.ike.address, device["name"], key, cert, trust, device["networks"]), None) if app == "apple" else ike.android(config.vpn.endpoint, device["name"], key, cert, trust)
+            self._json(200, {"device": device, "file": file.decode(), "password": password, "app": app, "qr": None})
             return
         text = device_file(config, made, key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"], data.get("everything") is True)
         qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None

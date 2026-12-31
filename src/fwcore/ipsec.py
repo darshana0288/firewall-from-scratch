@@ -3,6 +3,7 @@
 strongSwan does the work. The traffic goes through an interface of its own, ipsec0, so the rules are the same as for
 the other VPN. This part writes the settings for strongSwan, starts it, and writes down how each connection is going.
 """
+import base64
 import json
 import logging
 import re
@@ -11,12 +12,14 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import ike, openvpn
 from .model import IPSEC_INTERFACE, Config
 from .reporter import SECRETS
 from .store import write_file
 
 IPSEC_FILE = "ipsec.json"
 RUN = Path("/run/fwcore-ipsec")
+CERTIFICATES, PRIVATE, PREFIX = Path("/etc/swanctl/x509"), Path("/etc/swanctl/private"), "fwcore-"
 SETTINGS, CONNECTIONS, LOG = Path("/etc/strongswan.d/fwcore.conf"), Path("/etc/swanctl/conf.d/fwcore.conf"), Path("/run/charon.fwcore.log")  # AppArmor lets strongSwan use these
 ID = 42  # ties the connections to the interface
 MTU = 1400  # what is left of a packet, also behind NAT and PPPoE
@@ -35,14 +38,15 @@ log = logging.getLogger("fwcore")
 
 
 def render(config: Config) -> dict[str, str]:
-    if not config.ipsec_sites:
+    phones = ike.render(config)
+    if not config.ipsec_sites and not phones:
         return {}
     ours = {name: str(item.address.network) for name, item in config.interface_addresses.items() if item.address}
-    return {IPSEC_FILE: json.dumps([{"name": site.name, "endpoint": site.endpoint, "version": site.version, "our_id": site.our_id, "their_id": site.their_id, "secret": site.secret,
-                                     "ours": [ours[name] for name in site.ours], "networks": [str(network) for network in site.networks]} for site in config.ipsec_sites], indent=2) + "\n"}
+    return {IPSEC_FILE: json.dumps({"sites": [{"name": site.name, "endpoint": site.endpoint, "version": site.version, "our_id": site.our_id, "their_id": site.their_id, "secret": site.secret,
+                                     "ours": [ours[name] for name in site.ours], "networks": [str(network) for network in site.networks]} for site in config.ipsec_sites], "phones": phones}, indent=2) + "\n"}
 
 
-def connections(sites: list, read) -> str:
+def connections(sites: list, read, phones: dict | None = None) -> str:
     """The settings of strongSwan. read(name) gives the shared key. They are only for root."""
     parts, secrets = [], []
     for number, site in enumerate(sites):
@@ -85,7 +89,8 @@ def connections(sites: list, read) -> str:
     secret = 0x{read(site["secret"]).encode().hex()}
   }}
 """)
-    return f"connections {{\n{''.join(parts)}}}\nsecrets {{\n{''.join(secrets)}}}\n"
+    more, pools = ike.connections(phones, PREFIX, _IKE[2], _ESP[2]) if phones else ("", "")
+    return f"connections {{\n{''.join(parts)}{more}}}\nsecrets {{\n{''.join(secrets)}}}\n" + (f"pools {{\n{pools}}}\n" if pools else "")
 
 
 def daemon() -> str:
@@ -145,7 +150,8 @@ def problems(text: str, sites: list) -> dict[str, str]:
 
 def serve(path: str) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    sites = json.loads(Path(path).read_text(encoding="utf-8"))
+    chosen = json.loads(Path(path).read_text(encoding="utf-8"))
+    sites, phones = (chosen, None) if isinstance(chosen, list) else (chosen["sites"], chosen["phones"])  # up to 1.4.0~rc4 only the sites were there
     status = RUN / "status.json"
 
     def read(name: str) -> str:
@@ -159,7 +165,18 @@ def serve(path: str) -> None:
             log.error("%s: the shared key is not on this machine", site["name"])
     lost = {site["name"]: {"connected": False, "since": None, "received": 0, "sent": 0, "problem": "The shared key is not on this machine. Choose Edit and type it again"} for site in sites if site not in usable}
     write_file(SETTINGS, daemon(), 0o644)
-    write_file(CONNECTIONS, connections(usable, read), 0o600)
+    write_file(CONNECTIONS, connections(usable, read, phones), 0o600)
+    _clean()
+    seen_file, seen, until = RUN / "phones.json", {}, time.time() + ike.FRESH * 86400
+    if phones:
+        key, mine = ike.server(json.loads(ike.KEY.read_text(encoding="utf-8")), phones["endpoint"])
+        for folder, name, text in ((PRIVATE, "server", key), (CERTIFICATES, "server", ike.pem(mine)), *((CERTIFICATES, number, ike.pem(base64.b64decode(entry["certificate"]))) for number, entry in enumerate(phones["devices"]))):
+            folder.mkdir(mode=0o700, exist_ok=True)
+            write_file(folder / f"{PREFIX}{name}.pem", text, 0o600)
+        try:
+            seen = {entry["id"]: old[entry["id"]] for old in [json.loads(seen_file.read_text(encoding="utf-8"))] for entry in phones["devices"] if entry["id"] in old}
+        except (OSError, ValueError):
+            seen = {}
     LOG.unlink(missing_ok=True)
     charon = subprocess.Popen(["/usr/sbin/charon-systemd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     signal.signal(signal.SIGTERM, lambda *_: charon.terminate())  # it says goodbye to the other sides
@@ -185,6 +202,11 @@ def serve(path: str) -> None:
                     found = states(done.stdout, usable)
                     said = {name: words for name, words in said.items() if not found[name]["connected"]}
                     now = int(time.time())
+                    if phones:
+                        seen = openvpn.follow(seen, ike.there(done.stdout, phones), now)
+                        write_file(seen_file, json.dumps(seen), 0o644)
+                        if now > until:  # the certificate of the firewall gets old: start again with a new one
+                            charon.terminate()
                     write_file(status, json.dumps({**{name: {**entry, "since": now - entry["since"] if entry["connected"] else None, "problem": said.get(name)} for name, entry in found.items()}, **lost}), 0o644)
             try:
                 charon.wait(5 if loaded else 0.5)
@@ -192,8 +214,17 @@ def serve(path: str) -> None:
                 continue
     finally:
         CONNECTIONS.unlink(missing_ok=True)
+        _clean()
+        if phones:
+            write_file(seen_file, json.dumps(openvpn.follow(seen, {}, time.time())), 0o644)
         status.unlink(missing_ok=True)
     raise SystemExit(charon.wait() and 1)
+
+
+def _clean() -> None:
+    for folder in (CERTIFICATES, PRIVATE):
+        for old in folder.glob(f"{PREFIX}*.pem"):
+            old.unlink()
 
 
 def _swanctl(*args: str):

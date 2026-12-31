@@ -30,7 +30,7 @@ const FINDABLE = {
   Countries: ["geo geoip region block country", { "Blocked countries": "geo geoip region" }],
   VPN: ["wireguard remote access tunnel road warrior", {
     "Reach your networks from elsewhere": "wireguard remote access server set up endpoint", "Users": "people connect", "User groups": "access rights networks", "Keys": "wireguard qr code phone laptop file configuration",
-    "OpenVPN": "ovpn openvpn connect tcp 443 hotel", "Other sites": "site to site branch office remote network tunnel", "Firewalls of other brands (IPsec)": "ikev2 ipsec site to site fortinet cisco sonicwall pfsense azure aws strongswan tunnel", "VPN services": "proton mullvad nord provider send traffic client" }],
+    "OpenVPN": "ovpn openvpn connect tcp 443 hotel", "Built into iPhone, iPad and Mac": "ikev2 ipsec native apple ios macos android strongswan profile without app", "Other sites": "site to site branch office remote network tunnel", "Firewalls of other brands (IPsec)": "ikev2 ipsec site to site fortinet cisco sonicwall pfsense azure aws strongswan tunnel", "VPN services": "proton mullvad nord provider send traffic client" }],
   Templates: ["profiles policy", {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],

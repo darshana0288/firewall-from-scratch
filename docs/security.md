@@ -57,6 +57,8 @@ The rules on the machine, the logins, and access from one zone to another.
 - Sign-in through RADIUS sends the password with weak encryption (MD5). Keep that server in a network that others cannot listen to. The firewall accepts only answers that are signed (Message-Authenticator), and always asks for the phone code itself.
 - Sign-in through LDAP is always encrypted, and the firewall checks the certificate and the name of the server. It sends the password only to that server and never keeps it. An empty password is refused here, because LDAP servers say yes to it.
 - An OpenVPN file works like a WireGuard key: whoever has it gets in as its user. The server stays silent for everybody without the key that is in every file, and takes only certificates whose fingerprint it knows.
+- The file for an iPhone, iPad or Mac holds its key and the password for it, so it works like a WireGuard key. Delete it after you installed it. The firewall takes only the certificates it knows, each with its own address.
+  The authority that signs the certificate of the firewall is in `/etc/fwcore/ike.key`, only for root. Whoever steals it could pretend to be your firewall towards these devices, but could not get in. The device trusts it as long as the profile is installed.
 - Records of connections go out without encryption, as NetFlow always does. Send them only inside your own network.
 - Intrusion prevention looks at the first 2 MB of each connection. If Suricata stops, traffic passes without it, and all other rules still count. It cannot look into encrypted traffic.
 - The sign-in page for guests goes by the hardware address of a device. Somebody close by can copy the one of a guest who signed in.

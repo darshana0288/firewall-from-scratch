@@ -81,6 +81,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Speed limits** (Templates): a download and an upload speed for devices, groups, or whole networks and VLANs, for each device or for all of them together, always or at set times. Only
   internet traffic counts. A speed is reached within a second or two, because the firewall drops what comes too fast and the sender then slows down. Traffic to the firewall itself is not limited.
 - **Rules for a part of a zone** (Rules): under **Only from these networks** and **Only to these networks**, tick for example one VLAN and one internet port. Nothing ticked means the whole zone.
+- **One rule for several zones** (Rules): choose **All your zones** (every zone except the internet) or **Everywhere** (also the internet) under **From** or **To**. A rule that blocks something for everybody goes to the top of the list. Be careful with **Allow** and **From: Everywhere**: it also lets the internet in.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
@@ -116,6 +117,11 @@ Some things do not work together with a pair yet; the page says which when you a
 - **Other sites**: a second firewall of this kind, or anything with WireGuard. The page gives you the settings for the other side.
 - **Firewalls of other brands (IPsec)**: enter the internet address of the other side, its networks, yours, and one shared key. Both sides must name the same networks. The page says what is wrong if they do not agree, for example a different key.
 
+- **Built into iPhone, iPad and Mac**: these devices connect without an app (IKEv2). Choose **Set up**. Then add a user or a key as always, and choose **Nothing to install: iPhone, iPad or Mac**. Download the file and bring it to the device, for example with AirDrop.
+  On an iPhone or iPad, open the file, then **Settings**, **Profile Downloaded**, **Install**. On a Mac, open it, then **System Settings**, **General**, **Device Management**. The device says that the profile is not signed; that is normal for a file you made yourself. After that, the VPN is in the settings under **VPN**.
+  On an Android phone, install the free strongSwan app, open the file with it, and enter the password that the page shows. On Windows, use WireGuard.
+  If another router is in front of the firewall, forward the UDP ports 500 and 4500 there. Every device needs a new file if the internet address or name of the firewall changes, so use a name from a dynamic DNS service.
+  A new key, or a change for a user, restarts this VPN: connected devices are back after a moment. It does not work together with a pair of two firewalls.
 - **OpenVPN**: for devices that cannot use WireGuard, and for places that block it. Choose **Set up**. UDP 1194 is usual, TCP 443 gets through most hotel and office networks. Then add a user or a key as always, and choose **OpenVPN** as the app.
   Download the file, bring it to the device and import it into OpenVPN Connect. Users, user groups and what they reach are the same as with WireGuard. If another router is in front of the firewall, forward the port there too.
   A new key, or a change for a user, restarts the server: connected devices are back after a few seconds.

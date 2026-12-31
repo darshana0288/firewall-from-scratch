@@ -4,7 +4,7 @@
 const keysOf = (user, config = draft) => config.vpn_devices.filter((d) => d.user === user);
 const usersIn = (group, config = draft) => config.vpn_users.filter((u) => (u.groups || []).includes(group));
 const reaches = (g) => Boolean((g.networks || []).length || (g.devices || []).length || g.internet);
-const allowsVpn = (r) => r.src_zone === "VPN" && r.action === "allow" && r.enabled !== false;
+const allowsVpn = (r) => inZone(r.src_zone, "VPN") && r.action === "allow" && r.enabled !== false;
 // Rules without a source count for every VPN user, whatever the group says.
 const openRules = () => draft.rules.filter((r) => allowsVpn(r) && !(r.source || []).length);
 const countOf = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -25,14 +25,14 @@ function stepList(title, steps) {
 const applyStep = () => [isChanged() ? "todo" : "done", "Apply your changes", "Until then, everything here is only a draft.", isChanged() && button("Review and apply", review, "", { ariaLabel: "Review and apply the VPN" })];
 
 function vpnSteps() {
-  const allowed = draft.rules.filter(allowsVpn), out = allowed.some((r) => r.dst_zone === "WAN"), shares = draft.outbound_nat.some((n) => n.src_zone === "VPN");
+  const allowed = draft.rules.filter(allowsVpn), out = allowed.some((r) => inZone(r.dst_zone, "WAN")), shares = draft.outbound_nat.some((n) => n.src_zone === "VPN");
   const share = () => { draft.outbound_nat.push({ name: uniqueName("vpn-internet", draft.outbound_nat.map((n) => n.name)), src_zone: "VPN" }); save(); };
   const addresses = live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
   const behind = addresses.length > 0 && addresses.every(privateNet), hidden = privateNet(draft.vpn.endpoint), connected = vpn.devices.filter((d) => d.seen);
   const groups = draft.vpn_groups.filter(reaches), open = openRules(), ready = groups.filter((g) => usersIn(g.name).length);
   return stepList("Next steps", [
     (behind || hidden) && [connected.some((d) => d.from && !privateNet(d.from)) ? "done" : "check", "Let devices outside your home find the firewall",
-      [behind && `Another router is between this firewall and the internet. On that router, forward UDP port ${draft.vpn.port} to ${addresses[0]}.`,
+      [behind && `Another router is between this firewall and the internet. On that router, forward ${ikeOn() ? `the UDP ports ${draft.vpn.port}, 500 and 4500` : `UDP port ${draft.vpn.port}`} to ${addresses[0]}.`,
         hidden && `The VPN now uses ${draft.vpn.endpoint}, which works only inside your home. Change it to the public address of your internet connection or a dynamic DNS name, before you add users.`, "Only testing at home? Skip this step."].filter(Boolean).join(" "),
       hidden && button("Change the address", editVpn, "", { ariaLabel: "Next step: change the address" })],
     [groups.length || allowed.length ? "done" : "todo", "Make a user group", groups.length ? `${groups.map((g) => g.name).join(", ")}.` : allowed.length ? `Your ${allowed.length === 1 ? "rule" : "rules"} ${allowed.map((r) => r.name).join(", ")} already let VPN users in.` : "It says what its users reach, for example your LAN and the internet.",
@@ -43,7 +43,7 @@ function vpnSteps() {
       button(open.length === 1 ? "Delete the rule" : "Delete the rules", () => { draft.rules = draft.rules.filter((r) => !open.includes(r)); save(); }, "danger", { ariaLabel: "Next step: delete the rules for every VPN user" })],
     out && !shares && ["todo", "Finish the way to the internet", "The rule to the internet is there, but the outbound translation (NAT) is missing.", button("Add it", share, "", { ariaLabel: "Next step: add the outbound translation" })],
     applyStep(),
-    [connected.length ? "done" : "todo", "Connect and try it", "Turn the VPN on in the WireGuard app, away from home, for example with WiFi off. The user then shows “Connected” below. A Windows PC does not answer pings from another network unless its own firewall allows it."],
+    [connected.length ? "done" : "todo", "Connect and try it", "Switch the VPN on in the phone or laptop, away from home, for example with WiFi off. The user then shows “Connected” below. A Windows PC does not answer pings from another network unless its own firewall allows it."],
   ].filter(Boolean));
 }
 
@@ -53,16 +53,19 @@ const uniqueName = (name, taken) => { let n = 1, found = name; while (taken.some
 const THROUGH = { "": "What the user groups allow", inside: "Only traffic to your networks", everything: "Everything, also internet traffic" };
 const throughField = () => field("What goes through the VPN", h("select", { name: "through" }, Object.entries(THROUGH).map(([value, text]) => h("option", { value }, text))), "Fixed in the settings of the key. If a user gets the internet later, make a new key");
 const openvpnOn = () => Boolean(vpnOn() && draft.openvpn && draft.openvpn.enabled !== false);
-const appField = () => openvpnOn() && field("App on the device", h("select", { name: "app" }, h("option", { value: "" }, "WireGuard (faster, best for phones)"), h("option", { value: "openvpn" }, "OpenVPN")), "OpenVPN is for devices that cannot use WireGuard, and for networks that block it");
+const ikeOn = () => Boolean(vpnOn() && draft.ike && draft.ike.enabled !== false);
+const APPS = { "": "WireGuard app (fastest, for every device)", apple: "Nothing to install: iPhone, iPad or Mac", android: "strongSwan app on Android", openvpn: "OpenVPN app" };
+const appField = () => (openvpnOn() || ikeOn()) && field("How the device connects", h("select", { name: "app" }, Object.entries(APPS).filter(([app]) => !app || (app === "openvpn" ? openvpnOn() : ikeOn())).map(([value, text]) => h("option", { value }, text))));
+const appOf = (d) => d.openvpn ? "OpenVPN" : d.ike ? "Built in, or strongSwan" : "WireGuard";
 const labelField = () => field("Label of the key", input("label", { value: "phone", maxLength: 20 }), "Where it is used, for example phone or work-laptop. A key works on one device at a time");
 
 // Makes a key for a user and puts it in the draft. The answer holds the settings, which are shown once.
 async function makeKey(user, data) {
   const text = (key) => (data.get(key) || "").trim(), groups = (draft.vpn_users.find((u) => u.name === user).groups || []);
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(text("label"))) throw new Error("Label of the key: use letters, digits, - and _.");
-  const internet = draft.vpn_groups.some((g) => g.internet && groups.includes(g.name)) || draft.rules.some((r) => allowsVpn(r) && r.dst_zone === "WAN" && (!(r.source || []).length || [user, ...groups].some((name) => r.source.includes(name))));
+  const internet = draft.vpn_groups.some((g) => g.internet && groups.includes(g.name)) || draft.rules.some((r) => allowsVpn(r) && inZone(r.dst_zone, "WAN") && (!(r.source || []).length || [user, ...groups].some((name) => r.source.includes(name))));
   const name = uniqueName(`${user}-${text("label")}`.slice(0, 32), draft.vpn_devices.map((d) => d.name));
-  const made = await call("/api/vpn/device", { config: draft, name, user, ...(text("app") ? { app: text("app") } : {}), address: text("address") || freeVpnAddress(text("app") ? draft.openvpn.address : undefined), public_key: text("public_key"), everything: text("through") ? text("through") === "everything" : internet });
+  const made = await call("/api/vpn/device", { config: draft, name, user, ...(text("app") ? { app: text("app") } : {}), address: text("address") || freeVpnAddress({ openvpn: draft.openvpn, apple: draft.ike, android: draft.ike }[text("app")]?.address), public_key: text("public_key"), everything: text("through") ? text("through") === "everything" : internet });
   draft.vpn_devices.push(made.device);
   return made;
 }
@@ -103,7 +106,17 @@ function addKey(user) {
   }, close));
 }
 
-function showVpnFile({ device, file, qr }) {
+function showVpnFile({ device, file, qr, app, password }) {
+  if (device.ike) {
+    const apple = app === "apple";
+    dialog(`Key ${device.name}`, (close) => h("div", { className: "stack" },
+      h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), apple ? ". Download the file and bring it to the device, for example with AirDrop." : ". Install the free strongSwan app on the phone, bring this file to it and open it."),
+      apple ? h("p", {}, "On an iPhone or iPad, open the file and then Settings, Profile Downloaded, Install. On a Mac, open it and then System Settings, General, Device Management. The VPN is then in the settings under VPN.")
+        : h("p", {}, "The app asks for the password of the certificate: ", h("code", {}, password)),
+      h("p", { className: "notice" }, `It is shown only now, and it works like a password: whoever has it gets in. If it is lost, delete the key and make a new one. It works after you apply the change.${apple ? " The device says that the profile is not signed. That is normal for a file you made yourself." : ""}`),
+      h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "application/octet-stream" }), `${device.name}.${apple ? "mobileconfig" : "sswan"}`)), button("Done", close, "main"))));
+    return;
+  }
   if (device.openvpn) {
     dialog(`Key ${device.name}`, (close) => h("div", { className: "stack" },
       h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), ". Download the file, bring it to the device, and import it into the OpenVPN Connect app."),
@@ -135,7 +148,7 @@ function userStatus(u) {
 function userParts() {
   const turn = (u) => { const user = draft.vpn_users.find((other) => other.name === u.name); user.enabled = user.enabled === false; save(); };
   const at = (u) => draft.vpn_users.findIndex((other) => other.name === u.name), lone = draft.vpn_devices.filter((d) => !d.user).length;
-  const rules = draft.rules.filter((r) => r.src_zone === "VPN" && r.enabled !== false);
+  const rules = draft.rules.filter((r) => inZone(r.src_zone, "VPN") && r.enabled !== false);
   return [
     part("Users", "The people who may connect. Turning a user off stops all their keys at once when you apply.", vpnOn() && button("Add user", addVpnUser, "main"),
       !draft.vpn_users.length ? h("p", { className: "soft" }, "No users yet.") : h("div", { className: "scroll" }, h("table", {},
@@ -146,9 +159,9 @@ function userParts() {
             button("Edit", () => edit("vpn_users", at(u)), "plain", { ariaLabel: `Edit the user ${u.name}` }), button("Delete", () => remove("vpn_users", at(u)), "plain danger", { ariaLabel: `Delete the user ${u.name}` })))))))),
     part("User groups", "What users reach. A user in several groups reaches what any of them allows. You can also name a user or a user group in rules, network templates and speed limits.", button("Add user group", () => edit("vpn_groups")),
       table("vpn_groups", [["Name", (g) => g.name], ["May reach", reachText], ["Users", (g) => usersIn(g.name).map((u) => u.name).join(", ") || "None"]], "No user groups yet."),
-      rules.length > 0 && h("p", { className: "soft" }, "These rules count first: ", rules.map((r, n) => [n > 0 && ", ", button(r.name, () => goTo("Rules", `rules:${r.name}`), "plain reading"), ` (${ACTIONS[r.action].toLowerCase()}, to ${r.dst_zone})`]), ".")),
+      rules.length > 0 && h("p", { className: "soft" }, "These rules count first: ", rules.map((r, n) => [n > 0 && ", ", button(r.name, () => goTo("Rules", `rules:${r.name}`), "plain reading"), ` (${ACTIONS[r.action].toLowerCase()}, to ${zoneName(r.dst_zone)})`]), ".")),
     part("Keys", lone ? `${lone === 1 ? "1 key belongs" : `${lone} keys belong`} to no user, so no user group counts for ${lone === 1 ? "it" : "them"}. Choose Edit to pick the user.` : "Every key is one connection, labelled with who uses it. Delete a key to stop it.", null,
-      table("vpn_devices", [["Key", (d) => d.name], ["User", (d) => d.user || h("span", { className: "soft" }, "No user")], ["App", (d) => d.openvpn ? "OpenVPN" : "WireGuard"], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No keys yet. Add a user to make one.")),
+      table("vpn_devices", [["Key", (d) => d.name], ["User", (d) => d.user || h("span", { className: "soft" }, "No user")], ["App", (d) => appOf(d)], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No keys yet. Add a user to make one.")),
   ];
 }
 
@@ -184,6 +197,38 @@ function openvpnPart() {
     h("p", {}, !o ? (active().openvpn ? "You deleted OpenVPN in your draft. It keeps running until you apply." : "OpenVPN is not set up.") : o.enabled === false ? "OpenVPN is off. Its keys are kept."
       : !vpnOn() ? "OpenVPN is off, because the VPN above is off." : `On at ${draft.vpn.endpoint}, ${(o.protocol || "udp").toUpperCase()} port ${o.port || 1194}. ${keys ? `${countOf(keys, "key uses", "keys use")} it.` : "Choose OpenVPN when you add a key."}`,
       o && !same(o, active().openvpn) && [h("br", {}), h("small", {}, "not applied yet")]));
+}
+
+/* ---------- the VPN that is built into devices (IKEv2) ---------- */
+
+function editIke() {
+  const old = draft.ike || {};
+  dialog("VPN built into iPhone, iPad and Mac", (close) => form([
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "enabled", checked: old.enabled !== false }), "It is on"),
+    field("Address of the firewall inside this VPN", input("address", { value: old.address || "10.11.0.1/24" }), "A network that you use nowhere else"),
+    h("p", { className: "notice" }, draft.vpn_devices.some((d) => d.ike) ? "If you change the address, the devices need new files." : "It uses the UDP ports 500 and 4500. If another router is in front of the firewall, forward both there."),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft);
+    draft.ike = { enabled: data.has("enabled"), address: data.get("address").trim() };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+const removeIke = () => askRemoval("Delete the VPN that is built into iPhone, iPad and Mac?", "Delete", (notes) => {
+  const keys = draft.vpn_devices.filter((d) => d.ike);
+  if (keys.length) notes.push(`${countOf(keys.length, "key")} can no longer connect: ${keys.map((d) => d.name).join(", ")}.`);
+  draft.ike = null;
+  draft.vpn_devices = draft.vpn_devices.filter((d) => !d.ike);
+});
+
+function ikePart() {
+  const o = draft.ike, keys = draft.vpn_devices.filter((d) => d.ike).length;
+  return part("Built into iPhone, iPad and Mac", "These devices connect without an app (IKEv2). Android phones use the free strongSwan app. The users, the user groups and what they reach are the same. On Windows, use WireGuard.",
+    h("div", { className: "both" }, o && button("Delete", removeIke, "danger", { ariaLabel: "Delete the VPN built into iPhone, iPad and Mac" }), button(o ? "Change" : "Set up", editIke, "", { ariaLabel: `${o ? "Change" : "Set up"} the VPN built into iPhone, iPad and Mac` })),
+    h("p", {}, !o ? (active().ike ? "You deleted it in your draft. It keeps running until you apply." : "It is not set up.") : o.enabled === false ? "It is off. Its keys are kept."
+      : !vpnOn() ? "It is off, because the VPN above is off." : `On at ${draft.vpn.endpoint}, UDP ports 500 and 4500. ${keys ? `${countOf(keys, "key uses", "keys use")} it.` : "Choose it when you add a key."}`,
+      o && !same(o, active().ike) && [h("br", {}), h("small", {}, "not applied yet")]));
 }
 
 /* ---------- other sites ---------- */

@@ -266,7 +266,7 @@ const removeVpn = () => askRemoval("Delete the VPN?", "Delete", (notes) => {
   }
   takeNetworkAway(VPN, network, notes);
   for (const { name } of [...draft.vpn_users, ...draft.vpn_groups]) takeAway(name, null, notes);
-  Object.assign(draft, { vpn: null, openvpn: null, vpn_devices: [], vpn_users: [], vpn_groups: [], vpn_sites: [] });
+  Object.assign(draft, { vpn: null, openvpn: null, ike: null, vpn_devices: [], vpn_users: [], vpn_groups: [], vpn_sites: [] });
   return "To only switch it off and keep its users, choose Change instead.";
 });
 

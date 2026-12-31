@@ -3,6 +3,7 @@
 It runs in its own network and mount namespace, so the machine's own network
 and files are out of reach.
 """
+import base64
 import json
 import os
 import re
@@ -16,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import intrusion, kernel, pppoe
+from fwcore import ike, intrusion, kernel, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
@@ -477,6 +478,83 @@ class NetworkdTest(unittest.TestCase):
         self.keep(more={}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
         self.assertNotIn("ipsec0", run("ip", "link").stdout)
         self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
+
+    @unittest.skipUnless(HAS_IPSEC, "this machine has no strongSwan, or this kernel no IPsec interfaces")
+    def test_ike_for_devices(self):
+        """Two keys, used by a strongSwan that asks for the same things as the client in an iPhone."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        phone, lan, seen_as = self.two_sites("--mount", "--propagation", "private")
+        net, phone = phone, [*phone, "-m", "-r"]
+        for folder in ("/etc/swanctl", "/etc/strongswan.d"):
+            for number, place in enumerate(([], phone)):
+                run(*place, "sh", "-c", f"mkdir -p /run/{number}{folder} && cp -r {folder}/. /run/{number}{folder} && mount --bind /run/{number}{folder} {folder}")
+        run(*phone, "sh", "-c", "mkdir -p /run/own && mount --bind /run/own /run")
+        run(*net, "ip", "addr", "add", "203.0.113.3/24", "dev", "far0")
+        keys, devices = {}, []
+        for number, name in ((2, "anna"), (3, "ben"), (2, "stranger")):
+            key, _, kept = ike.device(f"m{number:016x}.vpn")
+            keys[name] = (number, ike._pem(key), ike.pem(base64.b64decode(kept["certificate"])))
+            if name != "stranger":
+                devices.append({"name": name, "user": name, "address": f"10.11.0.{number}", "networks": ["192.168.50.0/24", "10.11.0.0/24"], **kept})
+        Path("/run/fwcore-ipsec").mkdir(exist_ok=True)
+        self.keep(more={"vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.1"}, "ike": {"address": "10.11.0.1/24"}, "vpn_devices": devices, "rules": [],
+                        "vpn_users": [{"name": "anna", "groups": ["family"]}, {"name": "ben"}], "vpn_groups": [{"name": "family", "networks": ["eth2"]}]}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        ours = subprocess.Popen([sys.executable, "-m", "fwcore", "ipsec"])
+        self.addCleanup(ours.wait)
+        self.addCleanup(ours.terminate)
+        self.until("strongSwan", lambda: os.path.exists("/run/fwcore-ipsec/phones.json"))
+        running = []
+
+        def call(name, address="203.0.113.2", goodbye=True):
+            for process in running:
+                (process.terminate if goodbye else process.kill)()
+                process.wait()
+            if not goodbye:  # what a phone without power leaves behind
+                for line in ("ip xfrm state flush", "ip xfrm policy flush", "ip addr flush dev far0", "ip addr add 203.0.113.2/24 dev far0", "ip addr add 203.0.113.3/24 dev far0"):
+                    run(*net, *line.split())
+            number, key, cert = keys[name]
+            run(*phone, "sh", "-c", "rm -f /etc/swanctl/x509/* /etc/swanctl/private/*")
+            for place, text in (("private/k.pem", key), ("x509/c.pem", cert), ("x509ca/ca.pem", ike.pem(base64.b64decode(kernel.ike_certificate()))), ("conf.d/c.conf", f"""connections {{ fw {{ version = 2
+                local_addrs = {address}
+                remote_addrs = 203.0.113.1
+                vips = 0.0.0.0
+                proposals = aes256gcm16-prfsha256-ecp256
+                local {{ auth = pubkey
+                  certs = c.pem
+                  id = m{number:016x}.vpn }}
+                remote {{ auth = pubkey
+                  id = 203.0.113.1 }}
+                children {{ all {{ remote_ts = 0.0.0.0/0
+                  esp_proposals = aes256gcm16-ecp256 }} }} }} }}""")):
+                run(*phone, "sh", "-c", f"cat > /etc/swanctl/{place}", input=text)
+            running[:] = [subprocess.Popen([*phone, "/usr/sbin/charon-systemd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+            self.addCleanup(running[0].wait)
+            self.addCleanup(running[0].kill)
+            self.until("the strongSwan of the phone", lambda: subprocess.run([*phone, "swanctl", "--load-all", "--noprompt"], capture_output=True).returncode == 0)
+            return subprocess.run([*phone, "swanctl", "--initiate", "--child", "all", "--timeout", "10"], capture_output=True, text=True)
+
+        def there():
+            return {device["online"]: device for device in self.engine.vpn()["devices"] if device["public_key"] == devices[0]["public_key"]}
+        done = call("anna")
+        self.assertEqual(done.returncode, 0, done.stdout[-1500:] + Path("/run/charon.fwcore.log").read_text()[-1500:])
+        self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.2"), "10.11.0.2")
+        self.assertIn("dst 192.168.50.0/24", run(*net, "ip", "xfrm", "policy").stdout)  # only what the settings say
+        self.assertEqual(seen_as(net, "192.168.50.9", "203.0.113.2"), "")
+        self.until("the state", lambda: True in there(), 15)
+        self.assertGreater(there()[True]["received"], 0)
+        self.assertTrue(there()[True]["from"].startswith("203.0.113.2:"))
+        self.assertEqual(call("anna", "203.0.113.3", goodbye=False).returncode, 0)  # from another network, and we did not hear that it left
+        self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.2"), "10.11.0.2")
+        self.assertNotEqual(call("stranger").returncode, 0)
+        self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.2"), "")
+        self.until("the state", lambda: False in there(), 15)
+        self.assertGreater(there()[False]["seen"], 0)
+        self.assertEqual(call("ben").returncode, 0)
+        self.assertIn("10.11.0.3", run(*net, "ip", "addr").stdout)
+        self.assertEqual(seen_as(net, "192.168.50.9", "10.11.0.3"), "")  # no user group, so nothing
+        self.keep(more={}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        self.assertNotIn("ike0", run("ip", "link").stdout)
 
     @unittest.skipUnless(os.path.exists("/usr/lib/frr/zebra"), "this machine has no FRRouting")
     def test_dynamic_routing(self):

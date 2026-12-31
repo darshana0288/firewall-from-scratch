@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+from fwcore import ike
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.helper import answer
@@ -191,6 +192,12 @@ class FakeKernel:
 
     def vpn_devices(self):
         return [dict(device) for device in getattr(self, "peers", [])]
+
+    def ike_devices(self):
+        return []
+
+    def ike_certificate(self):
+        return json.loads(ike.authority())["certificate"]
 
     def openvpn_devices(self):
         return []

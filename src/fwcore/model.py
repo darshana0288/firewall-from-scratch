@@ -20,11 +20,14 @@ from .safesearch import SAFE
 
 PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
+INSIDE, ANYWHERE = "INSIDE", "ANY"  # in a rule: every zone but WAN, and every zone
 SERVICE_PREFIX = "vpnout-"  # for the VPN services that we use
 PPPOE_INTERFACE = "pppoe0"  # the internet behind a port where the provider asks for a user name
 IPSEC_INTERFACE = "ipsec0"  # to the firewalls of other brands
-OPENVPN_INTERFACE = "ovpn0"  # the devices with the OpenVPN app; in the settings, vpn0 means both
+OPENVPN_INTERFACE = "ovpn0"  # the devices with the OpenVPN app; in the settings, vpn0 means all three
+IKE_INTERFACE = "ike0"  # the devices that use what they have built in (IKEv2)
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
+VPN_INTERFACES = (VPN_INTERFACE, OPENVPN_INTERFACE, IKE_INTERFACE)
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
 MAX_IP = 2**32 - 1
@@ -347,6 +350,9 @@ class VpnDevice:
     public_key: str  # with OpenVPN, the fingerprint of its certificate
     user: str | None = None
     openvpn: str | None = None  # the name in its certificate; None is WireGuard
+    ike: str | None = None  # the same, for the VPN that a device has built in
+    certificate: str = ""  # only there
+    networks: tuple[ipaddress.IPv4Network, ...] = ()  # only there: what goes through the VPN
 
 
 @dataclass(frozen=True)
@@ -460,6 +466,14 @@ class OpenVpn:
     address: ipaddress.IPv4Interface
     port: int  # on the internet side
     protocol: str
+    devices: tuple[VpnDevice, ...]
+
+
+@dataclass(frozen=True)
+class IkeVpn:
+    """The same VPN for the client that iPhones, iPads and Macs have built in."""
+
+    address: ipaddress.IPv4Interface
     devices: tuple[VpnDevice, ...]
 
 
@@ -698,6 +712,7 @@ class Config:
     ipsec_sites: tuple[IpsecSite, ...] = ()
     routing: Routing | None = None
     openvpn: OpenVpn | None = None
+    ike: IkeVpn | None = None
     websites: tuple[Website, ...] = ()
     flow_export: FlowExport | None = None
     sign_in_server: SignInServer | None = None
@@ -721,12 +736,17 @@ class Config:
         return tuple(entry for entry in self.friction if entry.sites)
 
     def zone_interfaces(self, zone: str) -> list[str]:
-        return sorted(name for name, z in self.interfaces.items() if z == zone)
+        return sorted(name for name, z in self.interfaces.items() if in_zone(zone, z))
 
     def rule_ports(self, rule: Rule) -> tuple[list[str], list[str]]:
         """The ports that a rule is about: where traffic comes in, and where it leaves."""
         return ([name for name in self.zone_interfaces(rule.src_zone) if not rule.from_networks or name in rule.from_networks],
                 [name for name in self.zone_interfaces(rule.dst_zone) if not rule.to_networks or name in rule.to_networks])
+
+
+def in_zone(wanted: str, zone: str) -> bool:
+    """Whether a rule for the first one is about the second one."""
+    return zone == wanted or wanted == ANYWHERE or wanted == INSIDE and zone != "WAN"
 
 
 def merge(ranges) -> tuple[Range, ...]:
@@ -1165,7 +1185,7 @@ def _flow_export(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]
     for name in networks:
         if not isinstance(name, str) or zones.get(name, "WAN") == "WAN":
             raise ConfigError(f"{where}: {name!r} is not one of your networks")
-        if name not in (VPN_INTERFACE, OPENVPN_INTERFACE) and (name not in ports or not ports[name].address):
+        if name not in VPN_INTERFACES and (name not in ports or not ports[name].address):
             raise ConfigError(f"{where}: give {name} a fixed address on the page Network first")
     return FlowExport(ipaddress.IPv4Address(_host(item["server"], f"{where}: server")), _port(item["port"], where), _choice(item["kind"], f"{where}: kind", ("netflow", "ipfix")), tuple(sorted(set(networks))))
 
@@ -1495,7 +1515,7 @@ def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: d
 
     def networks(items, what: str) -> tuple[str, ...]:
         for name in _list(items, f"{where}: {what}"):
-            if not isinstance(name, str) or zones.get(name) not in ("LAN", "DMZ", "MGMT", "VPN") or not (name in (VPN_INTERFACE, OPENVPN_INTERFACE) and vpn or name in ports and ports[name].address):
+            if not isinstance(name, str) or zones.get(name) not in ("LAN", "DMZ", "MGMT", "VPN") or not (name in VPN_INTERFACES and vpn or name in ports and ports[name].address):
                 raise ConfigError(f"{where}: {name!r} is not one of your networks with a fixed address")
         return tuple(sorted(set(items)))
     announce, ospf, bgp = networks(item["announce"], "networks to announce"), item["ospf"], item["bgp"]
@@ -1553,7 +1573,7 @@ def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
 
 
 # What both firewalls would do at the same time, so it cannot be used with a pair yet.
-_NOT_WITH_A_PAIR = {"ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
+_NOT_WITH_A_PAIR = {"ike": "the VPN that is built into devices", "ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
 
 
 def _pair(top: dict, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Pair | None:
@@ -1655,7 +1675,7 @@ def _vpn(item, devices, sites, on: dict[str, bool], ports: dict[str, InterfaceAd
             raise ConfigError(f"VPN address: {address.network} overlaps the network of {iface}; the VPN needs its own network")
     found: list[VpnDevice] = []
     for name, entry, label in _named(devices, "VPN devices"):
-        if isinstance(entry, dict) and entry.get("openvpn") is not None:
+        if isinstance(entry, dict) and (entry.get("openvpn") is not None or entry.get("ike") is not None):
             continue
         entry = _fields(entry, label, ("name", "address", "public_key"), {"user": None, "openvpn": None})
         device = VpnDevice(name, _usable(entry["address"], address, label), _public_key(entry["public_key"], label), entry["user"])
@@ -1706,12 +1726,65 @@ def _openvpn(item, devices, vpn: Vpn | None, on: dict[str, bool], ports: dict[st
     return OpenVpn(address, port, protocol, tuple(device for device in found if device.user is None or on[device.user]))
 
 
-def _both_vpns(value):
-    """Wherever the settings name the VPN among networks, they mean the devices with OpenVPN too."""
+def _whole(text, where: str) -> ipaddress.IPv4Network:
+    try:
+        return ipaddress.IPv4Network(text if isinstance(text, str) else "")
+    except ValueError:
+        raise ConfigError(f"{where}: {text!r} is not a network, such as 192.168.50.0/24") from None
+
+
+def _ike(item, devices, vpn: Vpn | None, openvpn: OpenVpn | None, on: dict[str, bool], ports: dict[str, InterfaceAddress], taken: dict) -> IkeVpn | None:
+    where = "VPN built into devices"
+    mine = [(name, entry, label) for name, entry, label in _named(devices, "VPN devices") if entry.get("ike") is not None]
+    if item is None:
+        if mine:
+            raise ConfigError(f"{mine[0][2]}: this key is for the VPN that is built into devices; set that up first")
+        return None
+    item = _fields(item, where, ("address",), {"enabled": True})
+    address = _own_address(item["address"], where)
+    if vpn is None:
+        return None  # the VPN as a whole is off
+    others = [(f"the network of {name}", other.address.network) for name, other in ports.items() if other.address] + [("the network of the VPN", vpn.address.network)]
+    others += [("the network of OpenVPN", openvpn.address.network)] if openvpn else []
+    others += [(f"a network of the site {site.name!r}", network) for site in vpn.sites for network in site.networks]
+    for what, network in others:
+        if network.overlaps(address.network):
+            raise ConfigError(f"{where}: {address.network} overlaps {what}; it needs its own network")
+    for port in (500, 4500):
+        if ("udp", port) in taken:
+            raise ConfigError(f"{where}: it needs the UDP ports 500 and 4500, but {port} is forwarded by {taken['udp', port]!r}")
+    found: list[VpnDevice] = []
+    for name, entry, label in mine:
+        entry = _fields(entry, label, ("name", "address", "public_key", "ike", "certificate", "networks"), {"user": None})
+        if not isinstance(entry["ike"], str) or not re.fullmatch(r"m[0-9a-f]{16}\.vpn", entry["ike"]):
+            raise ConfigError(f"{label}: this is not a key that the firewall made")
+        try:
+            raw = base64.b64decode(entry["certificate"], validate=True)
+        except (TypeError, ValueError):
+            raw = b""
+        if len(raw) > 4000 or base64.b64encode(hashlib.sha256(raw).digest()).decode() != entry["public_key"]:
+            raise ConfigError(f"{label}: the certificate does not belong to this key; make a new key")
+        networks = _list(entry["networks"], label)
+        if not 1 <= len(networks) <= 100:
+            raise ConfigError(f"{label}: enter 1 to 100 networks")
+        device = VpnDevice(name, _usable(entry["address"], address, label), entry["public_key"], entry["user"], None, entry["ike"], entry["certificate"], tuple(_whole(network, label) for network in networks))
+        if device.address == address.ip:
+            raise ConfigError(f"{label}: {address.ip} is the address of the firewall itself")
+        for other in found:
+            if device.address == other.address or device.public_key == other.public_key or device.ike == other.ike:
+                raise ConfigError(f"{label}: {other.name!r} already has the same address or key")
+        found.append(device)
+    if not _bool(item["enabled"], f"{where}: enabled"):
+        return None
+    return IkeVpn(address, tuple(device for device in found if device.user is None or on[device.user]))
+
+
+def _both_vpns(value, more: list[str]):
+    """Wherever the settings name the VPN among networks, they mean the devices with OpenVPN and with the built-in VPN too."""
     if isinstance(value, dict):
-        return {key: _both_vpns(item) for key, item in value.items()}
+        return {key: _both_vpns(item, more) for key, item in value.items()}
     if isinstance(value, list):
-        return [_both_vpns(item) for item in value] + ([OPENVPN_INTERFACE] if VPN_INTERFACE in value else [])
+        return [_both_vpns(item, more) for item in value] + (more if VPN_INTERFACE in value else [])
     return value
 
 
@@ -1900,7 +1973,7 @@ def _in_zone(items, zone, interfaces: dict[str, str], where: str) -> tuple[str, 
     for name in _list(items, where):
         if not isinstance(name, str) or name not in interfaces:
             raise ConfigError(f"{where}: {name!r} is not one of your networks or ports")
-        if interfaces[name] != zone:
+        if not in_zone(zone, interfaces[name]):
             raise ConfigError(f"{where}: {name} is in the zone {interfaces[name]}, but this side of the rule is for {zone}. Untick it, or choose the other zone")
     return tuple(sorted(set(items)))
 
@@ -2144,6 +2217,7 @@ SECTIONS = {
     "vpn_users": [],
     "vpn_devices": [],
     "openvpn": None,
+    "ike": None,
     "vpn_sites": [],
     "network_services": {},
     "reservations": [],
@@ -2193,7 +2267,7 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE, OPENVPN_INTERFACE, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith(SERVICE_PREFIX):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith(SERVICE_PREFIX):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
 
@@ -2271,8 +2345,8 @@ def parse(data) -> Config:
         rules.append(
             Rule(
                 name=name,
-                src_zone=_choice(item["src_zone"], f"{label}.src_zone", ZONES),
-                dst_zone=_choice(item["dst_zone"], f"{label}.dst_zone", ZONES),
+                src_zone=_choice(item["src_zone"], f"{label}.src_zone", (*ZONES, INSIDE, ANYWHERE)),
+                dst_zone=_choice(item["dst_zone"], f"{label}.dst_zone", (*ZONES, INSIDE, ANYWHERE)),
                 source=source,
                 source_macs=source_macs,
                 destination=destination,
@@ -2363,7 +2437,13 @@ def parse(data) -> Config:
     if openvpn:
         interfaces[OPENVPN_INTERFACE] = "VPN"
         network_services[OPENVPN_INTERFACE] = NetworkService(openvpn.address)
-        top = {name: _both_vpns(value) for name, value in top.items()}
+    ike = _ike(top["ike"], top["vpn_devices"], vpn, openvpn, users_on, ports, taken)
+    if ike:
+        interfaces[IKE_INTERFACE] = "VPN"
+        network_services[IKE_INTERFACE] = NetworkService(ike.address)
+    if openvpn or ike:
+        also = [*([OPENVPN_INTERFACE] if openvpn else []), *([IKE_INTERFACE] if ike else [])]
+        top = {name: _both_vpns(value, also) for name, value in top.items()}
 
     ipsec_sites = _ipsec_sites(top["ipsec_sites"], vpn, ports, _routes(top["routes"], ports), services, interfaces)
     if ipsec_sites:
@@ -2434,6 +2514,7 @@ def parse(data) -> Config:
         pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
         openvpn=openvpn,
+        ike=ike,
         websites=_websites(top["websites"], {**taken, **({(openvpn.protocol, openvpn.port): "OpenVPN"} if openvpn else {})}),
         flow_export=_flow_export(top["flow_export"], interfaces, ports),
         sign_in_server=_sign_in_server(top["sign_in_server"]),

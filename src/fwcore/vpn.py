@@ -1,7 +1,7 @@
 """Settings files for WireGuard: for a device or another site that connects to us, and the one that a VPN service gave us."""
 import ipaddress
 
-from .model import Config, ConfigError, VpnDevice, VpnSite
+from .model import Config, ConfigError, VpnDevice, VpnSite, in_zone
 
 
 def read_service(text: str) -> dict:
@@ -34,8 +34,8 @@ def device_networks(config: Config, device: VpnDevice, interfaces: list[dict]) -
     # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
     groups = [access for access in config.vpn_access if device.user in access.users]
     chosen = {name for access in groups for name in access.networks}
-    zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
-    inside = {vpn.address.network, *([config.openvpn.address.network] if config.openvpn else [])} | {item.address.network for name, item in config.interface_addresses.items() if item.address and (config.interfaces[name] in zones or name in chosen)}
+    zones = {"LAN", "DMZ"} | {"MGMT" for rule in config.rules if rule.enabled and rule.action == "allow" and in_zone(rule.src_zone, "VPN") and in_zone(rule.dst_zone, "MGMT")}
+    inside = {vpn.address.network, *([config.openvpn.address.network] if config.openvpn else []), *([config.ike.address.network] if config.ike else [])} | {item.address.network for name, item in config.interface_addresses.items() if item.address and (config.interfaces[name] in zones or name in chosen)}
     inside |= {route.destination for route in config.routes if config.interfaces[route.interface] in zones}
     for port in interfaces:
         if (config.interfaces.get(port["name"]) in zones or port["name"] in chosen) and port["name"] not in config.interface_addresses:

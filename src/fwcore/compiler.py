@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, OPENVPN_INTERFACE, OPENVPN_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE, OPENVPN_INTERFACE, VPN_INTERFACES, OPENVPN_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -111,8 +111,9 @@ def _forward_accept(config: Config, forward: PortForward) -> list[str]:
 
 
 def _vpn_names(config: Config) -> str:
-    """Where the devices of the VPN come in: WireGuard, and OpenVPN when it is on. Both tie each key to its address."""
-    return f'{{ "{VPN_INTERFACE}", "{OPENVPN_INTERFACE}" }}' if config.openvpn else f'"{VPN_INTERFACE}"'
+    """Where the devices of the VPN come in: WireGuard, OpenVPN and IKEv2 when they are on. All tie each key to its address."""
+    names = [VPN_INTERFACE, *([OPENVPN_INTERFACE] if config.openvpn else []), *([IKE_INTERFACE] if config.ike else [])]
+    return f'{{ {", ".join(f"{chr(34)}{name}{chr(34)}" for name in names)} }}' if names[1:] else f'"{VPN_INTERFACE}"'
 
 
 def _vpn_access(config: Config, access) -> list[str]:
@@ -165,7 +166,7 @@ def _filtered(config: Config) -> list[str]:
     if not chosen.skip_macs:
         return [f"iifname {_names(list(chosen.networks))}{skip}"]
     # The VPN has no hardware addresses, and nothing there would match a rule that asks for one.
-    cable = [name for name in chosen.networks if name not in (VPN_INTERFACE, OPENVPN_INTERFACE)]
+    cable = [name for name in chosen.networks if name not in VPN_INTERFACES]
     found = [f"iifname {_names(cable)}{skip} ether saddr != {{ {', '.join(chosen.skip_macs)} }}"] if cable else []
     return found + ([f'iifname {_names([name for name in chosen.networks if name not in cable])}{skip}'] if VPN_INTERFACE in chosen.networks else [])
 
@@ -381,7 +382,7 @@ def _guard(config: Config) -> list[str]:
     lines = []
     if config.wan_guard.private:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(_NOT_PUBLIC)} }}"], "drop", "not an internet address", "deny *private")
-    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()) | ({str(config.openvpn.address.network)} if config.openvpn else set()) | {str(network) for site in config.ipsec_sites for network in site.networks})
+    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()) | ({str(config.openvpn.address.network)} if config.openvpn else set()) | ({str(config.ike.address.network)} if config.ike else set()) | {str(network) for site in config.ipsec_sites for network in site.networks})
     if config.wan_guard.spoofed and own:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(own)} }}"], "drop", "address of an inside network", "deny *spoofed")
     return lines
@@ -471,7 +472,7 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
             lines += [f'iifname {_names(whole)} {wan} counter accept comment "guest {guest.name}"', f"iifname {_names(whole)} counter {refuse}"]
     used = set()
     for rule in config.rules:
-        if not rule.enabled or rule.dst_zone != "WAN" or now is not None and rule.schedule and not is_on(rule.schedule, now):
+        if not rule.enabled or now is not None and rule.schedule and not is_on(rule.schedule, now):
             continue
         inside_ports, wan_ports = config.rule_ports(rule)
         if config.ipv6.port not in wan_ports:
@@ -632,7 +633,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         # It stays silent for whoever does not have the key that is in every profile.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} ct status dnat {config.openvpn.protocol} dport {OPENVPN_PORT} counter accept comment "openvpn"')
 
-    if config.ipsec_sites and config.zone_interfaces("WAN"):
+    if (config.ipsec_sites or config.ike) and config.zone_interfaces("WAN"):
         # strongSwan answers only who has the key. What comes out of the tunnel arrives on an interface of its own.
         where = f'iifname {_names(config.zone_interfaces("WAN"))}'
         inbound += [f'{where} udp dport {{ 500, 4500 }} counter accept comment "ipsec"', f'{where} ip protocol esp counter accept comment "ipsec"']
@@ -649,7 +650,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
-    for name in {PPPOE_INTERFACE, IPSEC_INTERFACE} & set(config.interfaces):
+    for name in {PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE} & set(config.interfaces):
         clamp = [*clamp, *[f'{way} "{name}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
     forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *portal_through, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:

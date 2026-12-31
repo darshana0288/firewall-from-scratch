@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc4, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc5, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -13,7 +13,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | pfSense | Here | Notes |
 | --- | --- | --- |
 | Stateful filtering, IPv4 and IPv6 | Yes | IPv6 is new in 1.4. Rules for whole networks count for both. A device with rules or limits of its own stays on IPv4 |
-| Floating rules | Partly | A rule can name single networks or internet ports on both sides. There is no rule for several zones at once, and none for traffic of the firewall itself |
+| Floating rules | Yes, new | One rule for all your zones or for every zone, or for single networks and internet ports. Not for traffic that the firewall itself starts |
 | Default deny, protection against locking yourself out | Yes | Every change is taken back after 90 seconds if the page does not reach the firewall |
 | Blocking false senders, private and reserved networks | Yes, new | Network, Protection of the internet ports |
 | Aliases for addresses, networks, ports | Yes | Objects: addresses, groups, services |
@@ -50,7 +50,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | WireGuard for phones and laptops | Yes | Users, user groups, labelled keys |
 | WireGuard between sites | Yes, new | |
 | IPsec between sites | Yes, new | IKEv2 and IKEv1 with a shared key, for other brands and clouds |
-| IPsec for phones and laptops | No | Use WireGuard |
+| IPsec for phones and laptops | Yes, new | IKEv2 with a certificate for each key. iPhone, iPad and Mac need no app, Android uses the strongSwan app. Not for the VPN that is built into Windows: use WireGuard there |
 | OpenVPN for phones and laptops | Yes, new | UDP or TCP, with the same users and user groups as WireGuard. A certificate for each key, no user name and password on top |
 | OpenVPN between sites | No | Use WireGuard or IPsec |
 | Traffic through a VPN service | Yes | Proton VPN, Mullvad and others with WireGuard |

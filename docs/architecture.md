@@ -253,6 +253,8 @@ The second one applies them like any change: if the first one does not reach it 
 `fwcore-websites` runs Caddy without rights, on ports 5382 and 5383; nftables sends ports 80 and 443 of the internet side there. The certificates are in `/var/lib/fwcore-websites`.
 `fwcore-openvpn` runs OpenVPN with one right (CAP_NET_ADMIN), on port 5384; nftables sends the chosen port there. There is no certificate authority: the server has the fingerprints of the certificates that may come in, and each one gets its fixed address,
 so the rules know the user by the address, as with WireGuard. In the settings, a key with `openvpn` belongs to it, and `vpn0` in a list of networks means both (`ovpn0` is added in `model.parse`). Its private key is `/etc/fwcore/openvpn.key`.
+`fwcore-ipsec` also serves the VPN that is built into phones and Macs (`ike.py`). strongSwan gets one connection for each key, with its certificate and its one address, on the interface `ike0`; the networks of the key are what goes through. In the settings, a key with `ike` belongs to it, and `ike0` is added wherever `vpn0` is named, like `ovpn0`.
+The authority in `/etc/fwcore/ike.key` signs only the certificate of the firewall, which is made at every start. The certificates of the devices sign themselves; the settings hold them, and never their keys.
 `fwcore-flows` reads the connections from the kernel (conntrack, over netlink) and writes NetFlow 9 or IPFIX itself. The check of a password by RADIUS is in `signin.py`, and the helper does it, because only the helper can read the secret.
 
 IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).

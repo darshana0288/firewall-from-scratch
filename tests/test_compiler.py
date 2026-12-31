@@ -48,6 +48,14 @@ class CompilerTest(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 parse(lab(interfaces=ports, rules=[rule(**wrong)]))
 
+    def test_rule_for_several_zones(self):
+        out = chain(text(lab(rules=[rule(name="r", src_zone="INSIDE", dst_zone="INSIDE", action="deny"), rule(name="s", src_zone="ANY", dst_zone="WAN", action="deny")])), "forward")
+        inside = 'iifname { "dmz0", "lan0", "mgmt0" } oifname { "dmz0", "lan0", "mgmt0" }'
+        self.assertIn(inside, out)
+        self.assertIn('iifname { "dmz0", "lan0", "mgmt0", "wan0" } oifname { "wan0" }', out)
+        with self.assertRaisesRegex(ConfigError, "zone WAN"):
+            parse(lab(rules=[rule(src_zone="INSIDE", from_networks=["wan0"])]))
+
     def test_log_does_not_carry_the_verdict(self):
         lines = [l for l in text(LAB).splitlines() if "limit rate" in l]
         self.assertTrue(lines)

@@ -42,6 +42,7 @@ _ARGUMENTS = {
     "threats": (),
     "websites": (),
     "openvpn": (),
+    "ike": (),
     "check_password": ("user", "password"),
     "pair": (),
     "pair_give": (),

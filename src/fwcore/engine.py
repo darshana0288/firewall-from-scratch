@@ -584,7 +584,7 @@ class Engine:
                 heard = heard if received == device["received"] else now
                 self._heard[device["public_key"]] = (device["received"], heard)
                 device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
-        return {"public_key": self._kernel.vpn_public_key(), "devices": devices + self._kernel.openvpn_devices(), "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
+        return {"public_key": self._kernel.vpn_public_key(), "devices": devices + self._kernel.openvpn_devices() + self._kernel.ike_devices(), "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
 
     def pair(self) -> dict:
         return self._kernel.pair_status()
@@ -630,6 +630,10 @@ class Engine:
     def openvpn(self) -> dict:
         """What belongs into every profile for the OpenVPN app."""
         return self._kernel.openvpn_keys()
+
+    def ike(self) -> dict:
+        """The certificate by which devices know this firewall."""
+        return {"certificate": self._kernel.ike_certificate()}
 
     def websites(self) -> dict:
         """The certificate of each website."""

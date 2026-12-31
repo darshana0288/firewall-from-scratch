@@ -252,13 +252,16 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
     echo nameserver 192.168.78.1 > /etc/netns/pc/resolv.conf
     ip link add pp0 type veth peer name provider; ip link set provider up
     key=$(asks 'print(ask("save_secret", value="long-key-for-tests", who={"user": "test"})["secret"])')
+    phone=$(PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'import json
+from fwcore import ike
+print(json.dumps({"name": "iphone", "address": "10.20.0.2", "networks": ["192.168.78.0/24"], **ike.device("m0123456789abcdef.vpn")[2]}))')
     cat > others.json <<EOF
 {"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "WAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
  "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "pppoe", "user": "me", "secret": "$key"}}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
  "guest_portal": {"networks": ["dev0"], "title": "Hello guests"}, "ipsec_sites": [{"name": "branch", "networks": ["10.30.0.0/16"], "endpoint": "203.0.113.9", "ours": ["dev0"], "secret": "$key"}],
  "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
- "vpn": {"address": "10.18.0.1/24", "endpoint": "192.168.78.1"}, "openvpn": {"address": "10.19.0.1/24"},
- "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}],
+ "vpn": {"address": "10.18.0.1/24", "endpoint": "192.168.78.1"}, "openvpn": {"address": "10.19.0.1/24"}, "ike": {"address": "10.20.0.1/24"},
+ "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}, $phone],
  "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
 EOF
@@ -280,9 +283,13 @@ for _ in range(30):
     import os
     if os.path.exists("/run/fwcore-openvpn/status.json"): break
     time.sleep(2)
-open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; print(len(found)); assert [d["online"] for d in found] == [False]'
+open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; print(len(found)); assert [d["online"] for d in found] == [False, False]'
     check "the page may read the states" sh -c 'stat -c %a /run/fwcore-openvpn/status.json /run/fwcore-websites/status.json | sort -u | grep -x 644'
     check "OpenVPN gives its certificate, and keeps its key" asks 'found = ask("openvpn"); assert "BEGIN CERTIFICATE" in found["cert"] and "PRIVATE" not in str(found)'
+    check "the VPN for iPhones has its interface" sh -c "ip -4 addr show ike0 | grep 10.20.0.1/24"
+    check "strongSwan knows the iPhone" sh -c 'swanctl --list-conns | grep m0123456789abcdef.vpn; stat -c %a /run/fwcore-ipsec/phones.json | grep -x 644'
+    check "it gives its certificate, and keeps its key" asks 'found = ask("ike"); assert len(found["certificate"]) > 500 and "PRIVATE" not in str(found)'
+    check "only root can read that key" is "$(stat -c '%U %a' /etc/fwcore/ike.key)" "root 600"
     check "the server for logins is asked" asks 'from fwcore.engine import ApplyError
 try: ask("check_password", user="bob", password="x")
 except ApplyError as error: print(error); assert "does not answer" in str(error) or "cannot be reached" in str(error)
@@ -302,7 +309,7 @@ EOF
     check "the services for the pair were not restarted by themselves" sh -c '[ "$(systemctl show -P NRestarts fwcore-pair)" = 0 ] || { journalctl -u fwcore-pair --no-pager | tail -40; exit 1; }'
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
-    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn
+    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /sys/class/net/ike0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
     check "the web app can read the measurements" measuring
