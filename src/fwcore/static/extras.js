@@ -1,0 +1,148 @@
+"use strict";
+/* The speed of the internet line, address lists, names on the internet, time, finding devices, and notices. */
+
+const unapplied = (key, name) => !same(name === undefined ? draft[key] : (draft[key] || {})[name], name === undefined ? active()[key] : (active()[key] || {})[name]) && h("small", { className: "soft" }, "not applied yet");
+const wanPorts = () => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "WAN").sort();
+const DNS_PROVIDERS = { duckdns: "DuckDNS", cloudflare: "Cloudflare", noip: "No-IP", dynv6: "dynv6", dyndns: "Dyn", ovh: "OVH" };
+const NOTICE_KINDS = { email: "Email", telegram: "Telegram", pushover: "Pushover", webhook: "Web address, such as Slack, Discord or Teams" };
+const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot" };
+const KNOWN_LISTS = { "https://www.spamhaus.org/drop/drop.txt": "Spamhaus DROP: networks of criminals", "https://feodotracker.abuse.ch/downloads/ipblocklist.txt": "Feodo Tracker: servers that control malware", "https://lists.blocklist.de/lists/all.txt": "blocklist.de: machines that attacked others lately", "https://check.torproject.org/torbulkexitlist": "Tor exit addresses" };
+let reports = {}, lists = {};
+
+// The last word of the service about an entry.
+function reportOf(name) {
+  const found = reports[name];
+  if (!found) return "";
+  return h("span", { className: found.ok ? "" : "deny" }, found.ok ? found.text : `Did not work: ${found.text}`, h("br", {}), h("small", {}, new Date(found.time * 1000).toLocaleString()));
+}
+
+/* ---------- the internet line ---------- */
+
+function editLine(port) {
+  const old = draft.line_speeds[port] || {}, tested = dash && dash.speedtest;
+  dialog(`Speed of the line on ${port}`, (close) => form([
+    h("p", {}, "Enter a little less than the line can do, about 90%. The firewall then decides who waits, and not the modem."),
+    field("Download, in Mbit/s", input("down", { value: old.down ?? (tested ? Math.floor(tested.down / 1e6 * 0.9) : "") })),
+    field("Upload, in Mbit/s", input("up", { value: old.up ?? (tested ? Math.floor(tested.up / 1e6 * 0.9) : "") }), "The button on the Dashboard measures both"),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft), [down, up] = ["down", "up"].map((key) => read({ key, type: "decimal" }, data));
+    draft.line_speeds = { ...draft.line_speeds, [port]: { down, up } };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
+const lineParts = () => wanPorts().length > 0 && [
+  part("Speed of the internet line", "Calls, games and pages stay quick while somebody downloads or uploads something big, and all devices get a fair share. For this, the firewall must know how fast the line is. Turn it off if you want to measure the full speed of the line.", null,
+    simpleTable(["Port", "Download", "Upload", ""], wanPorts().map((port) => {
+      const line = draft.line_speeds[port];
+      return [port, line ? `${line.down} Mbit/s` : "Off", [line ? `${line.up} Mbit/s` : "", unapplied("line_speeds", port)], [button(line ? "Change" : "Turn on", () => editLine(port), "plain", { ariaLabel: `Speed of the line on ${port}` }),
+        line && button("Turn off", () => { const { [port]: _, ...rest } = draft.line_speeds; draft.line_speeds = rest; save(); }, "plain danger", { ariaLabel: `Do not limit the line on ${port}` })]];
+    }), "")),
+  (Object.keys(draft.line_speeds).length > 0 || draft.priorities.length > 0) && part("What goes first", "For uploads, when the line is full. Video calls and games go first, backups go last. The first match from the top counts.",
+    button("Add", () => edit("priorities"), "", { ariaLabel: "Add a priority" }),
+    table("priorities", [["Name", (p) => p.name], ["Devices", (p) => shownDevices(p.devices, "All")], ["Services", (p) => words(p.services, "All")], ["Place", (p) => p.level === "last" ? "Goes last" : "Goes first"]], "Nothing yet. All devices share the line equally.", true),
+    !Object.keys(draft.line_speeds).length && h("p", { className: "notice" }, "This does nothing until the speed of the line is set above.")),
+];
+
+function guardPart() {
+  const now = () => ({ private: false, spoofed: false, ...draft.wan_guard });
+  const set = (key, on) => { const next = { ...now(), [key]: on }; draft.wan_guard = next.private || next.spoofed ? next : null; save(); };
+  const behind = live.interfaces.some((i) => draft.interfaces[i.name] === "WAN" && i.addresses.some(privateNet));
+  return part("Protection of the internet ports", "Connections from the internet are blocked anyway, unless a port forward or a rule allows them. This also stops senders with a false address there.", null,
+    h("div", { className: "options" }, [["spoofed", "Block senders that use an address of your own networks", "Nobody on the internet has one"], ["private", "Block senders with private and reserved addresses", "Not for a firewall behind another router, whose devices should reach it"]].map(([key, title, note]) => h("label", { className: "check" },
+      h("input", { type: "checkbox", ariaLabel: title, checked: now()[key], onchange: (e) => set(key, e.target.checked) }), h("span", {}, title, h("br", {}), h("small", { className: "soft" }, note))))),
+    now().private && behind && h("p", { className: "notice" }, "Your internet port has a private address, so another router is in front of this firewall. Devices next to that router can then no longer reach your port forwards or the VPN."), unapplied("wan_guard"));
+}
+
+// How much of the traffic uses the second port while both work.
+const shareField = () => draft.failover && field("Use both at the same time", h("select", { ariaLabel: "Share of the backup port", onchange: (e) => { const { share: _, ...rest } = draft.failover; draft.failover = { ...rest, ...(Number(e.target.value) && { share: Number(e.target.value) }) }; save(); } },
+  [...new Set([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, draft.failover.share || 0])].sort((a, b) => a - b).map((n) => h("option", { value: n, selected: (draft.failover.share || 0) === n }, n ? `${100 - n}% main, ${n}% ${draft.failover.backup}` : "No, only when the main one fails"))),
+"New connections are spread. One device always reaches one site through the same port");
+
+/* ---------- NAT and objects ---------- */
+
+const natParts = () => [
+  h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.nat_reflection, onchange: (e) => { draft.nat_reflection = e.target.checked; save(); } }), "Port forwards also work from inside, with your internet address", unapplied("nat_reflection")),
+];
+const oneToOnePart = () => part("1:1 NAT", "Gives one device a public address of its own, in both directions. For providers that give you more than one address. A rule from WAN must still allow what may come in, with the device as the destination.",
+  wanPorts().length > 0 && button("Add 1:1 NAT", () => edit("one_to_one")),
+  table("one_to_one", [["Name", (n) => n.name], ["Public address", (n) => n.public], ["Port", (n) => n.port], ["Device", (n) => shownDevice(n.address)]], "None. Most connections have only one address, and use port forwards."));
+
+function listCell(entry) {
+  const found = lists[entry.name];
+  if (!active().address_lists.some((l) => same(l, entry))) return "Not applied yet";
+  if (!found || !found.updated && !found.problem) return "Downloading now";
+  return [found.updated ? `${found.entries.toLocaleString()} entries, ${new Date(found.updated * 1000).toLocaleString()}` : "", found.problem && [found.updated > 0 && h("br", {}), h("span", { className: "deny" }, `Could not be downloaded: ${found.problem}`)]];
+}
+const addressListPart = () => part("Address lists", "Lists of addresses from the internet, for example of known attackers. The firewall downloads them every day. Use them in rules like a group, as the source or destination.", button("Add address list", () => edit("address_lists")),
+  table("address_lists", [["Name", (l) => l.name], ["From", (l) => KNOWN_LISTS[l.url] || l.url], ["Status", listCell]], "No address lists."));
+
+/* ---------- DNS ---------- */
+
+const namePart = () => part("Your own names", "Give a server or printer in your network a name that all your devices understand, for example nas or cloud.home.lan. It also works in place of a name on the internet.", button("Add name", () => edit("dns_names")),
+  table("dns_names", [["Name", (n) => n.name], ["Address", (n) => shownDevice(n.address)], ["Names under it", (n) => n.everything ? "Also go there" : ""]], "None yet. Devices with a fixed address have a name already."));
+const dnssecField = () => h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.dnssec, onchange: (e) => { draft.dnssec = e.target.checked; save(); } }),
+  h("span", {}, "Check signed answers (DNSSEC)", h("br", {}), h("small", { className: "soft" }, "Refuses forged answers for the sites that sign theirs. It needs one of the encrypted servers above, or a server that supports it")), unapplied("dnssec"));
+
+/* ---------- services for the networks ---------- */
+
+function networkBoxes(key, label) {
+  const chosen = () => (draft[key] || { networks: [] }).networks, names = Object.keys(draft.network_services).sort();
+  if (!names.length) return h("p", { className: "soft" }, "First turn on DHCP or DNS for a network, on the page DHCP and DNS.");
+  return h("div", { className: "choices" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `${label} on ${name}`, checked: chosen().includes(name), onchange: (e) => {
+    const next = toggled(chosen(), name, e.target.checked);
+    draft[key] = next.length ? { networks: next.sort() } : null;
+    save();
+  } }), networkName(name))), unapplied(key));
+}
+
+const extrasPage = () => [
+  h("h1", {}, "Network services"),
+  part("Name on the internet (dynamic DNS)", "The address that your provider gives you can change. The firewall tells it to a service such as DuckDNS, so that a name like myhouse.duckdns.org always leads to you. Use this name for the VPN.",
+    h("div", { className: "both" }, active().dynamic_dns.length > 0 && button("Update now", sendTest), button("Add name", () => edit("dynamic_dns"), "main", { ariaLabel: "Add a dynamic DNS name" })),
+    table("dynamic_dns", [["Name", (d) => d.host], ["Service", (d) => DNS_PROVIDERS[d.provider]], ["Status", (d) => reportOf(d.name)]], "No name yet.")),
+  part("Time server (NTP)", "Cameras, phones and computers without internet get the right time from the firewall. Devices that use DHCP learn it by themselves.", null, networkBoxes("time_server", "Time server")),
+  part("Find printers, TVs and speakers in other networks", "Phones look for AirPrint, AirPlay, Chromecast and Sonos only in their own network. The firewall passes these announcements on between the networks that you tick (mDNS). To use what was found, a rule must allow the connection.", null, networkBoxes("mdns", "Find devices"),
+    (draft.mdns || { networks: [] }).networks.length === 1 && h("p", { className: "notice" }, "Tick at least two networks. With one there is nothing to pass on.")),
+];
+
+async function sendTest() {
+  try {
+    await call("/api/reports/test", {});
+    toast("The firewall sends it now. The result appears here in a moment.");
+    for (const wait of [4000, 12000]) setTimeout(() => refresh(true).catch(() => {}), wait);
+  } catch (error) { toast(error.message); }
+}
+
+const noticeParts = () => [
+  part("Notifications", "The firewall tells you at once, wherever you are. If the internet is gone, the message comes when it is back.",
+    h("div", { className: "both" }, active().notices.length > 0 && button("Send a test", sendTest), button("Add notification", () => edit("notices"), "main")),
+    table("notices", [["Name", (n) => n.name], ["Goes to", (n) => [NOTICE_KINDS[n.kind].split(",")[0], n.to && `, ${n.to}`]], ["When", (n) => n.events.map((e) => NOTICE_EVENTS[e]).join(". ")], ["Status", (n) => reportOf(n.name)]], "Nobody is told yet.")),
+  part("Send the log to another machine", "To a syslog server, for example on a NAS. Then the log survives if the firewall breaks.", null,
+    draft.syslog ? simpleTable(["Server", "Status", ""], [[`${draft.syslog.server}, port ${draft.syslog.port} ${draft.syslog.protocol.toUpperCase()}`, [reportOf("remote log"), unapplied("syslog")], [button("Change", editSyslog, "plain", { ariaLabel: "Change the log server" }), button("Stop", () => { draft.syslog = null; save(); }, "plain danger", { ariaLabel: "Stop sending the log" })]]])
+      : h("div", {}, button("Choose a server", editSyslog))),
+];
+
+function editSyslog() {
+  const old = draft.syslog || { server: "", port: 514, protocol: "udp" };
+  dialog("Send the log to another machine", (close) => form([
+    field("Server", input("server", { value: old.server }), "Its address or name"), field("Port", input("port", { value: old.port })),
+    field("Protocol", h("select", { name: "protocol" }, [["udp", "UDP, the usual one"], ["tcp", "TCP"]].map(([value, text]) => h("option", { value, selected: value === old.protocol }, text)))),
+    h("p", { className: "hint" }, "The log is not encrypted on its way, so keep it inside your own network."),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft);
+    draft.syslog = { server: data.get("server").trim(), port: numberOr(data.get("port")), protocol: data.get("protocol") };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
+async function wake(device) {
+  try {
+    await call("/api/wake", { mac: device.mac });
+    toast(`The signal to start was sent to ${nameOf(device.address)}. It works only if Wake-on-LAN is on in that device.`);
+  } catch (error) { toast(error.message); }
+}

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, page, speedtest, terminal
+from . import __version__, countries, lists, page, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Ignored, Locked
 from .compiler import compile_config
 from .diff import compare
@@ -40,6 +40,7 @@ FILES = {
     "/vpn.js": ("vpn.js", "text/javascript; charset=utf-8"),
     "/look.js": ("look.js", "text/javascript; charset=utf-8"),
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
+    "/extras.js": ("extras.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/policies.js": ("policies.js", "text/javascript; charset=utf-8"),
     "/removing.js": ("removing.js", "text/javascript; charset=utf-8"),
@@ -374,6 +375,21 @@ class _Handler(BaseHTTPRequestHandler):
     def countries(self, _):
         self._json(200, countries.state())
 
+    def lists(self, _):
+        self._json(200, lists.state())
+
+    def reports(self, _):
+        self._json(200, self._ask("reports", test=False, who=self._who()))
+
+    def test_reports(self, _):
+        self._json(200, self._ask("reports", test=True, who=self._who()))
+
+    def secret(self, data):
+        self._json(200, self._ask("save_secret", value=data.get("value"), who=self._who()))
+
+    def wake(self, data):
+        self._json(200, self._ask("wake", mac=data.get("mac"), who=self._who()))
+
     def dns_filter(self, _):
         self._json(200, self._ask("dns_filter"))
 
@@ -541,6 +557,11 @@ _ROUTES = {
     ("GET", "/api/block-certificate"): (_Handler.block_certificate, "Operator"),
     ("GET", "/api/events"): (_Handler.events, "Auditor"),
     ("GET", "/api/countries"): (_Handler.countries, "Auditor"),
+    ("GET", "/api/lists"): (_Handler.lists, "Auditor"),
+    ("GET", "/api/reports"): (_Handler.reports, "Auditor"),
+    ("POST", "/api/reports/test"): (_Handler.test_reports, "Operator"),
+    ("POST", "/api/secret"): (_Handler.secret, "Operator"),
+    ("POST", "/api/wake"): (_Handler.wake, "Operator"),
     ("GET", "/api/filter"): (_Handler.dns_filter, "Auditor"),
     ("GET", "/api/vpn"): (_Handler.vpn, "Auditor"),
     ("POST", "/api/vlans"): (_Handler.vlans, "Auditor"),

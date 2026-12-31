@@ -167,6 +167,7 @@ function devicePanel(d, figures, data, now) {
     h("div", { className: "panel-head", "data-for": d.address }, picture(kind, "device-art large"), h("div", {}, h("h2", {}, name), h("p", { className: "soft" }, kindName(kind)), h("p", {}, deviceState(d))),
       h("button", { type: "button", className: "close reading", ariaLabel: "Close", onclick: () => showDevice(null) }, "×")),
     canChange() && h("div", { className: "panel-tools", "data-for": d.address }, small("Name and picture", () => describeDevice(d), `Name and picture of ${name}`),
+      d.mac && !d.online && zoneOf(d.interface) !== "VPN" && small("Wake up", () => wake(d), `Wake ${name} up`),
       info && small("Reset the name", () => { draft.device_info = draft.device_info.filter((other) => other.device !== info.device); save(); }, `Reset the name of ${name}`),
       session.role === "Admin" && active().activity && small("Sites and apps", () => { activityDevice = d.address; activityRange = "day"; go("Activity"); }, `See the sites and apps of ${name}`)),
     h("dl", { "data-for": d.address }, facts.map(([title, value]) => [h("dt", {}, title), h("dd", {}, value)])),

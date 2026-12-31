@@ -10,17 +10,19 @@ const FINDABLE = {
   Activity: ["websites sites apps usage history traffic tracking monitor", { "Apps": "usage", "Sites": "websites visited", "Traffic": "chart data", "Networks": "turn on record days keep" }],
   Devices: ["clients computers phones online offline name picture", {}],
   Blocked: ["denied refused websites reason", { "Most blocked sites": "", "What was blocked": "reason why", "Records": "turn on keep days", "Page for blocked sites": "message contact admin https certificate" }],
-  Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Decoy addresses": "honeypot trap intruder" }],
+  Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Notifications": "email mail smtp telegram pushover slack discord webhook tell message", "Send the log to another machine": "syslog remote server siem", "Decoy addresses": "honeypot trap intruder" }],
   Network: ["ports ethernet", {
-    "Internet (WAN)": "main primary backup failover outage provider isp", "Traffic for a chosen internet port": "second wan policy routing load", "Who can reach what": "zones matrix access",
+    "Internet (WAN)": "main primary backup failover outage provider isp load balancing multi wan", "Traffic for a chosen internet port": "second wan policy routing load", "Speed of the internet line": "qos bufferbloat shaping traffic cake latency lag", "What goes first": "priority qos voip calls gaming traffic", "Protection of the internet ports": "bogon spoofing private anti", "Who can reach what": "zones matrix access",
     "Interfaces": "ports ethernet zone wan lan dmz mgmt ip address dhcp static gateway", "VLANs": "virtual lan tag trunk network number", "Switches and WiFi": "radius access point ap ssid managed vlan",
     "Static routes": "gateway router next hop", "Access to the firewall itself": "management ssh cockpit open ports https login page" }],
   Rules: ["firewall policy policies allow block deny accept order priority schedule zones", {}],
-  NAT: ["address translation", { "Port forwards": "open port inbound server game destination dnat", "Outbound translation": "masquerade snat source internet address" }],
-  Objects: ["names", { "Groups": "device groups kids cameras", "Addresses": "hosts networks ip names", "Services": "ports protocols tcp udp" }],
+  NAT: ["address translation", { "Port forwards": "open port inbound server game destination dnat reflection hairpin loopback inside", "1:1 NAT": "one to one public address binat", "Outbound translation": "masquerade snat source internet address" }],
+  Objects: ["names", { "Groups": "device groups kids cameras", "Addresses": "hosts networks ip names", "Address lists": "url table alias blocklist attackers download spamhaus tor", "Services": "ports protocols tcp udp" }],
   "DHCP and DNS": ["ip addresses names", {
     "Networks": "dhcp range pool lease server gateway", "Devices with an address from the firewall": "dhcp leases clients", "Devices that always get the same address": "reservation fixed static ip mac",
-    "Where the firewall looks up names": "dns server encrypted doh dot cloudflare quad9 google upstream" }],
+    "Where the firewall looks up names": "dns server encrypted doh dot cloudflare quad9 google upstream dnssec", "Your own names": "host override record local dns" }],
+  "Network services": ["ntp mdns ddns", {
+    "Name on the internet (dynamic DNS)": "ddns duckdns cloudflare no-ip dynv6 address changes", "Time server (NTP)": "clock ntp", "Find printers, TVs and speakers in other networks": "mdns avahi bonjour airplay airprint chromecast sonos multicast" }],
   "Ad blocking": ["ads trackers dns filter content parental", {
     "Today": "counts", "Networks": "turn on where", "What to block": "lists ads trackers malware phishing adult gambling social dangerous", "Safe search": "google bing youtube restricted kids parental", "Block apps": "tiktok youtube games social",
     "Allowed sites": "whitelist allowlist exception unblock website", "Always blocked": "blacklist blocklist website domain", "Devices without the filter": "exception skip exclude", "Last blocked": "", "Most blocked today": "", "YouTube ads": "browser ublock" }],
@@ -40,6 +42,7 @@ const MADE = {  // the page of everything that has a name of its own
   rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
   vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_services: "VPN", decoys: "Alerts",
+  priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts",
 };
 const MAKE = [  // what can be started from here
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
@@ -47,6 +50,8 @@ const MAKE = [  // what can be started from here
   ["Objects", "Add group", "new devices", () => edit("address_groups")], ["Objects", "Add address", "new name", () => edit("addresses")], ["Objects", "Add service", "new port", () => edit("services")],
   ["DHCP and DNS", "Add device with a fixed address", "new reservation static", () => edit("reservations")], ["Templates", "Add speed limit", "new bandwidth", () => edit("limits")],
   ["Templates", "Add Friction Mode", "new interrupt", () => edit("friction")], ["Templates", "Add guest network", "new wifi", () => edit("guest_networks")], ["Alerts", "Add decoy", "new honeypot", () => edit("decoys")],
+  ["NAT", "Add 1:1 NAT", "new public address", () => edit("one_to_one"), () => wanPorts().length > 0], ["Objects", "Add address list", "new url", () => edit("address_lists")], ["DHCP and DNS", "Add your own name", "new host dns", () => edit("dns_names")],
+  ["Network services", "Add dynamic DNS name", "new ddns", () => edit("dynamic_dns")], ["Alerts", "Add notification", "new email telegram", () => edit("notices")],
   ["VPN", "Add VPN user", "new person key", () => addVpnUser(), () => vpnOn()], ["VPN", "Add VPN user group", "new", () => edit("vpn_groups"), () => Boolean(draft.vpn)],
   ["VPN", "Add a VPN service", "new proton mullvad", () => addVpnService()], ["Users", "Add login user", "new account admin", () => editUser(), () => session.role === "Admin"],
 ];

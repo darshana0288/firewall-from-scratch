@@ -37,6 +37,7 @@ const isOneDevice = (ref) => IP.test(ref) || MAC.test(ref);
 
 function shownDevice(ref) {
   if (draft.address_groups.some((g) => g.name === ref)) return `group ${ref}`;
+  if (draft.address_lists.some((l) => l.name === ref)) return `list ${ref}`;
   if (draft.vpn_users.some((u) => u.name === ref)) return `VPN user ${ref}`;
   if (draft.vpn_groups.some((g) => g.name === ref)) return `VPN user group ${ref}`;
   const device = MAC.test(ref) ? allDevices().find((d) => d.mac === plainMac(ref)) : null, name = IP.test(ref) ? nameOf(ref) : device ? nameOf(device.address) : ref;
@@ -47,9 +48,10 @@ const shownDevices = (refs, none = "Any") => refs && refs.length ? refs.map(show
 /* ---------- lists to choose from ---------- */
 
 // What can be chosen. by is "ip", "mac" or "any", which offers names too.
-function choices(by, { groups = true, names = true } = {}) {
+function choices(by, { groups = true, names = true, lists: some = false } = {}) {
   const note = (d) => [nameOf(d.address) !== d.address && d.address, by === "mac" ? d.mac : "", !nameOf(d.address).startsWith(d.maker || " ") && d.maker, d.online ? "Online" : ""].filter(Boolean).join(", ");
   return [
+    ...(some ? draft.address_lists.map((l) => ({ key: l.name, title: l.name, note: KNOWN_LISTS[l.url] || l.url, kind: "Address lists" })) : []),
     ...(groups ? draft.address_groups.map((g) => ({ key: g.name, title: g.name, note: `${g.members.length} ${g.members.length === 1 ? "member" : "members"}`, kind: "Groups" })) : []),
     ...(groups && by !== "mac" ? [...draft.vpn_users.map((u) => ({ key: u.name, title: u.name, note: countOf(keysOf(u.name).length, "key"), kind: "VPN users" })), ...draft.vpn_groups.map((g) => ({ key: g.name, title: g.name, note: countOf(usersIn(g.name).length, "user"), kind: "VPN user groups" }))] : []),
     ...(names ? draft.addresses.map((a) => ({ key: a.name, title: a.name, note: a.value, kind: "Saved addresses" })) : []),
@@ -114,7 +116,7 @@ function deviceBox(key, value, by = "ip", more = {}) {
 }
 
 // Many devices, with check boxes. use(list) hears about changes; in a form, FormData has them under the key.
-function devicePicker(key, chosen, { macs = true, groups = true, names = true, use = null, label = "Devices" } = {}) {
+function devicePicker(key, chosen, { macs = true, groups = true, names = true, lists: some = false, use = null, label = "Devices" } = {}) {
   let list = [...chosen], by = "ip";
   const chips = h("div", { className: "chips" }), box = input(key, { placeholder: "Search or type an address", ariaLabel: `${label}: search` });
   const changed = () => { draw(); if (use) use(list); };
@@ -126,7 +128,7 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
     return IP.test(text) || RANGE.test(text) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
   };
   const add = (entry) => { box.value = ""; toggle(entry.key); };  // text that stays would count as one more device
-  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names })], add, (entry) => list.includes(entry.key));
+  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names, lists: some })], add, (entry) => list.includes(entry.key));
   box.addEventListener("keydown", (e) => {
     const found = typed();
     if (e.key === "Enter" && !e.defaultPrevented) { e.preventDefault(); if (found.length && !list.includes(found[0].key)) add(found[0]); }

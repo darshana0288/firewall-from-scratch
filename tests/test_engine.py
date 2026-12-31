@@ -207,7 +207,7 @@ class EngineTest(unittest.TestCase):
 
     def test_address_lists_are_used_when_they_arrive(self):
         self.assertIsNone(self.engine.follow_lists())
-        self.keep(json.dumps(lab(address_lists=[{"name": "bad", "url": "https://a.org/x"}], rules=[rule(destination=["bad"], action="deny")])))
+        self.engine.apply(json.dumps(lab(address_lists=[{"name": "bad", "url": "https://a.org/x"}], rules=[rule(destination=["bad"], action="deny")])), 600)
         self.assertIn("ip daddr @list_0", self.kernel.script)
         self.assertNotIn("2.0.0.0", self.kernel.script)
         self.assertEqual(self.engine.follow_lists(), 5)

@@ -329,8 +329,9 @@ function alertsPage() {
   return [
     h("h1", {}, "Alerts"),
     fullNetworks().length > 0 && part("Now", null, null, fullNetworks().map((text) => h("p", { className: "error" }, text))),
-    part("What happened", "New devices, internet outages and touched decoys. The firewall shows them here and does not send mail.", null,
+    part("What happened", "New devices, internet outages and touched decoys.", null,
       simpleTable(["When", "What", "Details", ""], list.slice(0, 100).map((a) => [shortTime(a.time), h("span", { className: a.bad ? "deny" : "" }, a.what), a.detail, a.address && button("Show device", () => { oneDevice = a.address; go("Devices"); }, "plain reading", { ariaLabel: `Show device ${a.address}` })]), "Nothing happened yet.")),
+    ...noticeParts(),
     part("Decoy addresses", "A decoy is an address where no device is. It answers a ping and nothing else. Nobody has a reason to use it, so a device that tries it is looking around in your network, for example because of malware.",
       Object.values(draft.interface_addresses).some((a) => a.address) && button("Add decoy", () => edit("decoys")),
       table("decoys", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No decoy.")),

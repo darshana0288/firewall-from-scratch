@@ -10,6 +10,7 @@ const EMPTY = {
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
   vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null,
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -180,7 +181,7 @@ function takesAccessAway() {
     draft.rules.some((r) => r.action !== "allow" && !has(old.rules, r)) ||
     !same(old.rules.map((r) => r.name), draft.rules.map((r) => r.name).slice(0, old.rules.length)) ||
     old.port_forwards.some((f) => !has(draft.port_forwards, f)) ||
-    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn", "dns_filter", "countries", "failover", "network_templates"].some((key) => !same(old[key], draft[key]));
+    ["interfaces", "management", "addresses", "address_groups", "services", "isolated", "isolated_devices", "guest_networks", "interface_addresses", "vpn", "dns_filter", "countries", "failover", "network_templates", "address_lists", "one_to_one", "wan_guard"].some((key) => !same(old[key], draft[key]));
 }
 
 const words = (list, none) => list && list.length ? list.join(", ") : none;
@@ -206,18 +207,20 @@ function moveVlan(from, to = null) {
     for (const item of draft[kind]) if ((item.networks || []).includes(from)) item.networks = item.networks.flatMap((name) => name !== from ? name : to || []);
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
   }
-  for (const key of ["dns_filter", "activity"]) {
+  for (const key of ["dns_filter", "activity", "time_server", "mdns"]) {
     if (from !== to && networkOff(key, from) && to) draft[key] = { ...draft[key], networks: [...(draft[key] || { networks: [] }).networks, to] };
   }
+  for (const key of ["time_server", "mdns"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
 }
 
 function rename(kind, from, to) {
-  if (!["addresses", "address_groups", "services", "vpn_users", "vpn_groups"].includes(kind)) return;
+  if (!["addresses", "address_groups", "address_lists", "services", "vpn_users", "vpn_groups"].includes(kind)) return;
   const swap = (list) => (list || []).map((name) => name === from ? to : name);
   if (kind === "vpn_users") keysOf(from).forEach((key) => { key.user = to; });
   if (kind === "vpn_groups") draft.vpn_users.forEach((u) => { u.groups = swap(u.groups); });
   draft.vpn_groups.forEach((g) => { const key = kind === "services" ? "services" : "devices"; g[key] = swap(g[key]); });
-  for (const rule of [...draft.rules, ...draft.wan_choices]) {
+  if (kind !== "services") draft.priorities.forEach((p) => { p.devices = swap(p.devices); });
+  for (const rule of [...draft.rules, ...draft.wan_choices, ...draft.priorities]) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
     if (kind !== "services" && rule.source) rule.source = swap(rule.source);
     if (kind !== "services" && rule.destination) rule.destination = swap(rule.destination);
@@ -239,8 +242,8 @@ const zone = (key, label, zones = ZONES) => ({ key, label, type: "select", optio
 const KINDS = {
   rules: {
     title: "rule", fields: [NAME, zone("src_zone", "From"), zone("dst_zone", "To"),
-      { key: "source", label: "Source devices", type: "devices", hint: "Devices and groups. Empty means any" },
-      { key: "destination", label: "Destination devices", type: "devices", macs: false, hint: "Empty means any" },
+      { key: "source", label: "Source devices", type: "devices", lists: true, hint: "Devices, groups and address lists. Empty means any" },
+      { key: "destination", label: "Destination devices", type: "devices", lists: true, macs: false, hint: "Empty means any" },
       { key: "services", label: "Services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means any" },
       { key: "action", label: "What to do", type: "select", options: () => Object.entries(ACTIONS) },
       { key: "schedule", label: "When", type: "schedule" },
@@ -262,6 +265,39 @@ const KINDS = {
       { key: "services", label: "Only these services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means all" },
       { key: "destination", label: "Only to these addresses", type: "devices", macs: false, hint: "On the internet. Empty means everywhere" },
       { key: "port", label: "Send it through", type: "select", options: () => Object.keys(draft.interfaces).filter((p) => draft.interfaces[p] === "WAN").sort().map((p) => [p, `${p}, ${draft.failover && draft.failover.backup === p ? "backup" : "main"}`]) }],
+  },
+  priorities: {
+    title: "priority", fields: [{ ...NAME, hint: "Of your choice, for example calls or backups. Letters, digits, - and _" },
+      { key: "devices", label: "Devices", type: "devices", hint: "Devices and groups. Empty means all of them" },
+      { key: "services", label: "Only these services", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means all" },
+      { key: "level", label: "When the line is full, it", type: "select", options: () => [["first", "goes first"], ["last", "goes last"]] }],
+  },
+  one_to_one: {
+    title: "1:1 NAT", fields: [NAME, { key: "port", label: "Internet port", type: "select", options: () => wanPorts().map((p) => [p, p]) },
+      { key: "public", label: "Public address", hint: "Another one from your provider, not the address that the firewall itself uses" }, { key: "address", label: "Device that gets it", type: "device", names: false, hint: "Its address in your network. Give the device a fixed one" }],
+  },
+  address_lists: {
+    title: "address list", fields: [{ ...NAME, hint: "Of your choice, for example attackers. Letters, digits, - and _" },
+      { key: "url", label: "Address of the list", offers: KNOWN_LISTS, hint: "Click into the field for well-known lists. Any text file with one IPv4 address, network or range per line works" }],
+  },
+  dns_names: {
+    title: "name", fields: [{ key: "name", label: "Name", hint: "For example nas or cloud.home.lan" }, { key: "address", label: "Leads to", type: "device", names: false, hint: "An IP address" },
+      { key: "everything", label: "Every name under it leads there too", type: "bool" }],
+  },
+  dynamic_dns: {
+    title: "dynamic DNS name", fields: [NAME, { key: "provider", label: "Service", type: "select", options: () => Object.entries(DNS_PROVIDERS) }, { key: "host", label: "Your name there", hint: "For example myhouse.duckdns.org" },
+      { key: "user", label: "User name", only: { provider: ["noip", "dyndns", "ovh"] } }, { key: "secret", label: "Password or token", type: "secret", hint: "For DuckDNS and dynv6 the token on their page, for Cloudflare an API token with the right to edit DNS" }],
+  },
+  notices: {
+    title: "notification", fields: [NAME, { key: "kind", label: "How", type: "select", options: () => Object.entries(NOTICE_KINDS) },
+      { key: "to", label: "Send it to", only: { kind: ["email"] }, hint: "An email address" }, { key: "server", label: "Mail server for sending", only: { kind: ["email"] }, hint: "For example smtp.gmail.com" },
+      { key: "port", label: "Its port", type: "number", initial: 587, only: { kind: ["email"] }, hint: "587 or 465. Both are encrypted" }, { key: "user", label: "User name there", only: { kind: ["email"] }, hint: "Mostly your email address" },
+      { key: "sender", label: "Sender", optional: true, only: { kind: ["email"] }, hint: "Leave empty if the user name is your email address" },
+      { key: "secret", label: "Password", type: "secret", only: { kind: ["email"] }, hint: "Gmail and others need an “app password” that you make in your account there" },
+      { key: "to", label: "Chat ID", only: { kind: ["telegram"] }, hint: "Send a message to your bot, then ask @userinfobot for your ID" }, { key: "secret", label: "Token of your bot", type: "secret", only: { kind: ["telegram"] }, hint: "@BotFather in Telegram makes a bot and gives you the token" },
+      { key: "to", label: "User key", only: { kind: ["pushover"] } }, { key: "secret", label: "API token of your application", type: "secret", only: { kind: ["pushover"] } },
+      { key: "secret", label: "Web address (webhook)", type: "secret", only: { kind: ["webhook"] }, hint: "It is kept secret, because whoever has it can write there" },
+      { key: "events", label: "Tell me when", type: "multi", options: () => Object.keys(NOTICE_EVENTS), names: NOTICE_EVENTS, preset: ["internet"] }],
   },
   outbound_nat: {
     title: "outbound translation", fields: [NAME, zone("src_zone", "Traffic from", ["LAN", "DMZ", "MGMT", "VPN"]),
@@ -377,12 +413,17 @@ function control(spec, value, item = {}) {
   if (spec.type === "multi") {
     const options = spec.options();
     return h("fieldset", {}, h("legend", {}, spec.label), h("div", { className: "choices" }, options.length
-      ? options.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || []).includes(name) }), name))
+      ? options.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: spec.key, value: name, checked: (value || spec.preset || []).includes(name) }), spec.names ? spec.names[name] : name))
       : h("span", { className: "hint" }, spec.none || "Nothing to choose yet. Add some on the Objects page")), spec.hint && h("span", { className: "hint" }, spec.hint));
   }
   if (spec.type === "device") return h("label", { className: "field" }, spec.label, deviceBox(spec.key, value ?? "", spec.by, spec.names === false ? { groups: false, names: false } : { names: false }), spec.hint && h("span", { className: "hint" }, spec.hint));
-  if (spec.type === "devices") return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), devicePicker(spec.key, value || [], { macs: spec.macs !== false, groups: spec.groups !== false, label: spec.label }), spec.hint && h("span", { className: "hint" }, spec.hint));
+  if (spec.type === "devices") return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), devicePicker(spec.key, value || [], { macs: spec.macs !== false, groups: spec.groups !== false, lists: spec.lists === true, label: spec.label }), spec.hint && h("span", { className: "hint" }, spec.hint));
   if (spec.type === "select") return field(spec.label, h("select", { name: spec.key }, spec.options().map(([key, text]) => h("option", { value: key, selected: key === value }, text))));
+  if (spec.type === "secret") return field(spec.label, input(spec.key, { type: "password", autocomplete: "new-password", placeholder: value ? "Saved. Type here only to change it" : "" }), spec.hint);
+  if (spec.offers) {
+    const box = input(spec.key, { value: value ?? "", ariaLabel: spec.label });
+    return h("div", { className: "field" }, h("span", { className: "soft" }, spec.label), suggest(box, () => Object.entries(spec.offers).map(([key, title]) => ({ key, title, note: key, kind: "" })), (entry) => { box.value = entry.key; }), spec.hint && h("span", { className: "hint" }, spec.hint));
+  }
   return field(spec.label, input(spec.key, { value: Array.isArray(value) ? value.join(", ") : value ?? spec.initial ?? "" }), spec.hint);
 }
 
@@ -406,9 +447,21 @@ function read(spec, data) {
 
 function edit(kind, index = null, preset = {}, then = null) {
   const { title, fields } = KINDS[kind], old = index === null ? null : draft[kind][index];
-  dialog(`${old ? "Edit" : "Add"} ${title}`, (close) => form(fields.map((spec) => control(spec, (old || preset)[spec.key], old || preset)), "Save to draft", async (data) => {
+  // Some fields are only for one choice in another field. Those that are hidden are switched off, so the form leaves them out.
+  const some = fields.filter((spec) => spec.only).map((spec) => [spec, h("div", { className: "stack" }, control(spec, (old || preset)[spec.key], old || preset))]);
+  const counts = (spec, chosen) => !spec.only || Object.entries(spec.only).every(([key, values]) => values.includes(chosen(key)));
+  const show = (chosen) => some.forEach(([spec, box]) => { box.hidden = !counts(spec, chosen); box.querySelectorAll("input, select").forEach((node) => { node.disabled = box.hidden; }); });
+  dialog(`${old ? "Edit" : "Add"} ${title}`, (close) => {
+    const body = form(fields.map((spec) => spec.only ? some.find(([other]) => other === spec)[1] : control(spec, (old || preset)[spec.key], old || preset)), "Save to draft", async (data) => {
     const item = {};
     for (const spec of fields) {
+      if (!counts(spec, (key) => data.get(key))) continue;
+      if (spec.type === "secret") {
+        const text = data.get(spec.key).trim();
+        const secret = text ? (await call("/api/secret", { value: text })).secret : old && old.kind === item.kind && old.provider === item.provider && old.secret;
+        if (secret) item.secret = secret;
+        continue;
+      }
       const value = read(spec, data);
       if (value !== undefined) item[spec.key] = value;
     }
@@ -425,7 +478,14 @@ function edit(kind, index = null, preset = {}, then = null) {
     close();
     save();
     if (then) then(item);
-  }, close));
+    }, close);
+    if (some.length) {
+      const follow = () => show((key) => { const node = body.querySelector(`select[name="${key}"]`); return node && node.value; });
+      body.addEventListener("change", follow);
+      follow();
+    }
+    return body;
+  });
 }
 
 function table(kind, columns, empty, ordered = false, editable = true) {
@@ -578,7 +638,8 @@ function editService(name) {
         if (data.get("mode")) { draft.network_services[name] = {}; return; }
         delete draft.network_services[name];
         networkOff("dns_filter", name);
-        networkOff("activity", name);
+        for (const key of ["activity", "time_server", "mdns"]) networkOff(key, name);
+        for (const key of ["time_server", "mdns"]) if (draft[key] && !draft[key].networks.length) draft[key] = null;
       };
       if (saved.length) { close(); return askRemoval(`Turn DHCP off on ${networkName(name)}?`, "Turn it off", work); }
       if (!data.get("mode")) work();
@@ -832,7 +893,7 @@ const PAGES = {
     const role = (name) => wans.length === 1 ? "Main" : !draft.failover ? "Not chosen" : draft.failover.backup === name ? "Backup" : "Main";
     const useForInternet = (name) => { delete draft.network_services[name]; networkOff("dns_filter", name); networkOff("activity", name); setZone(name, "WAN"); };
     const unplanned = wans.filter((name) => { const plan = planned(draft, name); return !plan || plan.mode === "static" && !plan.gateway; });
-    const setZone = (name, value) => { if (draft.failover && draft.interfaces[name] === "WAN") draft.failover = null; if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
+    const setZone = (name, value) => { if (draft.failover && draft.interfaces[name] === "WAN") draft.failover = null; if (value !== "WAN") { const { [name]: _, ...rest } = draft.line_speeds; draft.line_speeds = rest; draft.one_to_one = draft.one_to_one.filter((n) => n.port !== name); } if (value) draft.interfaces[name] = value; else delete draft.interfaces[name]; save(); };
     const setManaged = (z, on) => { draft.management.zones = ["LAN", "MGMT"].filter((x) => x === z ? on : draft.management.zones.includes(x)); save(); };
     return [
       h("h1", {}, "Network"),
@@ -845,6 +906,7 @@ const PAGES = {
         h("div", { className: "filters" },
           wans.length === 2 && field("Main internet port", h("select", { ariaLabel: "Main internet port", onchange: (e) => { draft.failover = e.target.value ? { backup: wans.find((name) => name !== e.target.value) } : null; save(); } },
             h("option", { value: "" }, "Not chosen"), wans.map((name) => h("option", { value: name, selected: Boolean(draft.failover) && draft.failover.backup !== name }, name)))),
+          wans.length === 2 && shareField(),
           names.some((name) => draft.interfaces[name] !== "WAN") && field(wans.length ? "Add another internet port" : "Choose the internet port", h("select", { ariaLabel: "Add an internet port", onchange: (e) => e.target.value && useForInternet(e.target.value) },
             h("option", { value: "" }, "Choose…"), names.filter((name) => draft.interfaces[name] !== "WAN").map((name) => h("option", { value: name }, `${name}, now ${draft.interfaces[name] || "not used"}`))))),
         wans.length === 2 && unplanned.length > 0 && h("p", { className: "notice" }, `Before you choose the main port, set with “Address” how ${unplanned.join(" and ")} gets its address. “Automatic” fits most internet connections.`),
@@ -854,6 +916,7 @@ const PAGES = {
         draft.failover && button("Add", () => edit("wan_choices", null, { port: draft.failover.backup }), "", { ariaLabel: "Add traffic for an internet port" }),
         table("wan_choices", [["Name", (c) => c.name], ["Devices", (c) => shownDevices(c.source, "All")], ["Services", (c) => words(c.services, "All")], ["To", (c) => shownDevices(c.destination, "Everywhere")], ["Goes through", (c) => c.port]],
           draft.failover ? "Nothing yet." : "Choose the main internet port above first.", true)),
+      ...(lineParts() || []),
       part("Who can reach what", null, null,
         h("p", { className: "soft" }, "Read across: may a device in the zone on the left start a connection to the zone at the top? Everything is blocked until a rule allows it."),
         h("div", { className: "scroll" }, h("table", { className: "crossing" },
@@ -885,6 +948,7 @@ const PAGES = {
         Object.keys(draft.interface_addresses).length > 0 && button("Add route", () => edit("routes")),
         table("routes", [["Name", (r) => r.name], ["Network", (r) => r.destination], ["Router", (r) => r.gateway]],
           Object.keys(draft.interface_addresses).length ? "No routes." : "To add one, first give the port that leads to the router a fixed address above.")),
+      wans.length > 0 && guardPart(),
       part("Access to the firewall itself", "Keep port 443 open for this page. SSH uses 22 and Cockpit uses 9090.", null,
         h("div", { className: "choices" }, ["LAN", "MGMT"].map((z) => h("label", { className: "check" },
           h("input", { type: "checkbox", checked: draft.management.zones.includes(z), onchange: (e) => setManaged(z, e.target.checked) }), `Allow from ${z}`))),
@@ -904,7 +968,9 @@ const PAGES = {
     h("h1", {}, "NAT"),
     part("Port forwards", "Let people on the internet reach one port on one of your servers.", button("Add port forward", () => edit("port_forwards"), "main"),
       table("port_forwards", [["Name", (f) => f.name], ["Internet port", (f) => `${f.port} ${f.protocol.toUpperCase()}`],
-        ["Goes to", (f) => `${f.to_address}:${f.to_port || f.port}`], ["Zone", (f) => f.to_zone]], "No port forwards. Nothing inside can be reached from the internet.")),
+        ["Goes to", (f) => `${f.to_address}:${f.to_port || f.port}`], ["Zone", (f) => f.to_zone]], "No port forwards. Nothing inside can be reached from the internet."),
+      natParts()),
+    oneToOnePart(),
     part("Outbound translation", "Devices in a zone share the firewall's internet address. A rule must still allow the traffic.", button("Add outbound translation", () => edit("outbound_nat")),
       table("outbound_nat", [["Name", (n) => n.name], ["Traffic from", (n) => n.src_zone], ["Appears as", (n) => n.snat_to || "The firewall's address"]], "None yet. A LAN with private addresses needs this to reach the internet.")),
   ],
@@ -914,6 +980,7 @@ const PAGES = {
       table("address_groups", [["Name", (g) => g.name], ["Members", (g) => shownDevices(g.members, "None")], ["Set for it", groupSettings]], "No groups yet.")),
     part("Addresses", "Give a device or a network a name, then use the name in rules and groups.", button("Add address", () => edit("addresses")),
       table("addresses", [["Name", (a) => a.name], ["Address", (a) => a.value]], "No addresses yet.")),
+    addressListPart(),
     part("Services", null, button("Add service", () => edit("services")), table("services", [["Name", (s) => s.name], ["Protocol", (s) => s.protocol.toUpperCase()], ["Ports", (s) => words(s.ports, "None")]], "No services yet. Add one such as web, TCP 80 and 443.")),
   ],
   "DHCP and DNS": () => {
@@ -937,9 +1004,12 @@ const PAGES = {
         field("Encrypted DNS", h("select", { ariaLabel: "Encrypted DNS", onchange: (e) => { draft.secure_dns = e.target.value || null; save(); } }, Object.entries({ "": "Off", ...SECURE_DNS }).map(([value, text]) => h("option", { value, selected: value === (draft.secure_dns || "") }, text)))),
         !draft.secure_dns &&
         field("DNS servers", input("dns_servers", { value: draft.dns_servers.join(", "), onchange: (e) => { draft.dns_servers = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); save(); } }),
-          "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives")),
+          "For example 1.1.1.1, 9.9.9.9. Leave empty to use the ones your internet connection gives"),
+        dnssecField()),
+      namePart(),
     ];
   },
+  "Network services": () => extrasPage(),
   "Ad blocking": () => {
     const now = dnsFilter(), before = dnsFilter(active()), names = Object.keys(draft.network_services).concat(vpnOn() ? [VPN] : []).sort(), on = before.networks.length > 0;
     const vlan = (name) => draft.vlans.find((v) => vlanPort(v) === name);
@@ -1101,8 +1171,10 @@ const SECTIONS = {
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
   interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
+  address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
+  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server",
 };
-const LABELS = { contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
+const LABELS = { share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
 const shownItem = (item) => item && item.site ? `${item.site} (${shownDevices(item.devices)})` : IP.test(item) || MAC.test(item) ? shownDevice(item) : SAFE[item] ? SAFE[item][0] : SECURE_DNS[item] || item;
 const shownValue = (value, other) => value === null ? ([true, "off"].includes(other) ? (other === true ? "no" : "yes") : "none") : value === true ? "yes" : value === "off" ? "no" : Array.isArray(value) ? value.map(shownItem).join(", ") : value.days && value.from ? shownSchedule(value) : typeof value === "object" ? Object.values(value).join(" to ") : ACTIONS[value] || MODES[value] || { main: "They join the main network", refuse: "They are not let in" }[value] || String(value);
@@ -1120,7 +1192,7 @@ const inWords = (key, value) => key === "networks" && Array.isArray(value) ? val
 function changeList(changes, undo = null) {
   if (!changes.length) return h("p", { className: "soft" }, "Nothing is different.");
   return h("ul", { className: "changes" }, changes.map((c) => h("li", { className: c.what },
-    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${MAC.test(c.name) ? shownDevice(c.name) : c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
+    h("strong", {}, c.what === "order" ? c.section === "rules" ? "Order of the rules" : c.section === "priorities" ? "Order of what goes first" : "Order of the traffic for internet ports" : `${SECTIONS[c.section] || c.section} ${MAC.test(c.name) ? shownDevice(c.name) : c.name}`.trim()), h("span", { className: "what" }, WHAT[c.what]), undo && button("Undo", () => undo(c), "plain", { ariaLabel: `Undo: ${SECTIONS[c.section] || c.section} ${c.name}`.trim() }),
     c.what !== "removed" && c.fields.map(({ key, before, after }) => {
       const label = labelOf(c.section, key);
       return h("div", {}, label && `${label}: `, c.what !== "added" && [h("del", {}, shownValue(inWords(key, before), after)), " "], h("ins", {}, shownValue(inWords(key, after), before)));
@@ -1313,6 +1385,7 @@ function clockText() {
 const ICONS = {
   Dashboard: "M4 18a9 9 0 1 1 16 0M12 14l4-5", Activity: "M3 12h4l3-8 4 16 3-8h4", Devices: "M4 5h12v9H4zM2 17h12M17 9h5v11h-5z", Blocked: "M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6zM9.5 9.5l5 5M14.5 9.5l-5 5", Alerts: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4", Network: "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4", Rules: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", NAT: "M4 8h15l-4-4M20 16H5l4 4",
   Objects: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "DHCP and DNS": "M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01",
+  "Network services": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5h4",
   "Ad blocking": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M5.7 5.7l12.6 12.6",
   Countries: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
   VPN: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", Templates: "M13 3 5 14h6l-1 7 8-11h-6z", Log: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
@@ -1412,6 +1485,8 @@ async function refresh(background = false) {
     if (active().block_page && active().block_page.https) certificate = await call("/api/block-certificate", undefined, background).catch(() => certificate);
   }
   if (canChange() || ["Dashboard", "Devices"].includes(page)) network = await call("/api/devices", undefined, background).catch(() => network);
+  if (["Network services", "Alerts"].includes(page)) reports = await call("/api/reports", undefined, background).catch(() => reports);
+  if (page === "Objects" && draft && draft.address_lists.length) lists = await call("/api/lists", undefined, background).catch(() => lists);
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);
   if (["DHCP and DNS", "Network", "Devices", "VPN", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
@@ -1440,7 +1515,7 @@ async function refresh(background = false) {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, reports, lists, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });

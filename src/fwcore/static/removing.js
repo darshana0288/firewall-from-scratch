@@ -37,6 +37,7 @@ function takeAway(ref, to, notes, services = false) {
   if (services) {
     each("rules", ["services"], "The rule");
     each("wan_choices", ["services"], "The internet choice");
+    each("priorities", ["services"], "The priority");
     for (const g of draft.vpn_groups) if ((g.services || []).includes(ref)) {
       g.services = swap(g.services);
       if (g.services.length) { notes.push(`The VPN user group “${g.name}” stays, without it.`); continue; }
@@ -53,6 +54,7 @@ function takeAway(ref, to, notes, services = false) {
     g.devices = swap(g.devices);
     if (!to) notes.push(`The VPN user group “${g.name}” no longer reaches it.`);
   }
+  each("priorities", ["devices"], "The priority");
   each("limits", ["devices"], "The speed limit", (l) => (l.networks || []).length > 0);
   each("network_templates", ["devices"], "The network template", () => true);
   draft.friction.forEach((d) => { if (d.address === ref) { d.devices = [ref]; delete d.address; } });
@@ -124,6 +126,8 @@ function takeNetworkAway(name, network, notes, home = null) {
       notes.push(`The port forward “${f.name}” goes to ${to}.`);
     }
     without("port_forwards", "The port forward", (f) => isInside(f.to_address, network));
+    without("one_to_one", "The 1:1 NAT", (n) => isInside(n.address, network));
+    without("dns_names", "The name", (n) => isInside(n.address, network));
     without("decoys", "The decoy", (d) => isInside(d.address, network));
     without("routes", "The static route", (r) => isInside(r.gateway, network));
     without("guest_networks", "The guest network", (g) => isInside(g.address, network));
@@ -136,7 +140,7 @@ function takeNetworkAway(name, network, notes, home = null) {
       takeAway(item.name, null, notes);
     }
     const used = new Set([...draft.rules, ...draft.wan_choices].flatMap((r) => [...(r.source || []), ...(r.destination || [])])
-      .concat(draft.limits.flatMap((l) => l.devices || []), draft.network_templates.flatMap((t) => t.devices || []), draft.friction.flatMap(slowDevices), draft.address_groups.flatMap((g) => g.members), draft.vpn_groups.flatMap((g) => g.devices || []),
+      .concat(draft.limits.flatMap((l) => l.devices || []), draft.network_templates.flatMap((t) => t.devices || []), draft.priorities.flatMap((p) => p.devices || []), draft.friction.flatMap(slowDevices), draft.address_groups.flatMap((g) => g.members), draft.vpn_groups.flatMap((g) => g.devices || []),
         draft.isolated, draft.isolated_devices.map((d) => d.address), dnsFilter().skip, dnsFilter().allow_for.flatMap((e) => e.devices)));
     for (const ref of used) if (isInside(ref, network)) takeAway(ref, follow[ref] || null, notes);
   }
@@ -193,6 +197,7 @@ const REMOVALS = {
     return "The firewall forgets the key of this service. To use it again, add its file again.";
   },
   addresses(item, notes) { takeAway(item.name, null, notes); },
+  address_lists(item, notes) { takeAway(item.name, null, notes); },
   address_groups(item, notes) { takeAway(item.name, null, notes); },
   services(item, notes) { takeAway(item.name, null, notes, true); },
 };
