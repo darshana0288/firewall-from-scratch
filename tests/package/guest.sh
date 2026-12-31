@@ -32,6 +32,23 @@ found = ask("dns_filter"); print(found); assert found["size"] > 100000 or found[
         sleep 2
     done; return 1
 }
+asks() { PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c "from fwcore.helper import ask; $1"; }
+others() { # the services that use programs of other packages run inside their limits, and their stock services stay off
+    local unit
+    for unit in portal ipsec routing pppoe intrusion; do
+        systemctl is-active "fwcore-$unit" && [ "$(systemctl show -P NRestarts "fwcore-$unit")" = 0 ] || { journalctl -u "fwcore-$unit" --no-pager | tail -20; return 1; }
+    done
+    for unit in strongswan frr suricata; do ! systemctl is-active $unit || return 1; done
+}
+signs_in() { ip netns exec pc curl -sS --max-time 5 -L http://1.1.1.1/ | grep "Hello guests"; }
+inspects() { # with the real rules from the internet. Without internet it says so
+    for _ in $(seq 100); do
+        asks 'found = ask("threats"); print(found); s = found["status"]; assert s["state"] == "on" and s["rules"] > 5000 or "download" in (s["problem"] or "")' && break
+        sleep 3
+    done || return 1
+    journalctl -u fwcore-intrusion --no-pager | tail -15; systemctl show -P MemoryPeak fwcore-intrusion
+    [ "$(systemctl show -P NRestarts fwcore-intrusion)" = 0 ]
+}
 network() { ip -br addr show vpn0 | grep 10.8.0.1 && ip -br addr show "$lan" | grep 192.168.77.1/24 && ip route | grep "10.20.0.0/16 via 192.168.77.2"; }
 wait_for_page() { for _ in $(seq 60); do [ "$(page)" = 200 ] && return; sleep 1; done; return 1; }
 keep() { # apply a configuration and confirm it over a new connection
@@ -223,8 +240,27 @@ while True: threading.Thread(target=serve, args=(listen.accept()[0],), daemon=Tr
     check "the switch learns the VLAN" learns
     check "its service has a user of its own" is "$(ps -o user= -p "$(systemctl show -P MainPID fwcore-vlans)" | head -c 8)" "fwcore-v"
     check "only this service can read the key" is "$(stat -c '%U %G %a' /etc/fwcore/vlans.key)" "root fwcore-vlans 640"
+    ip -n pc addr flush dev eth0; ip -n pc addr add 192.168.78.10/24 dev eth0; ip -n pc route add default via 192.168.78.1
+    echo nameserver 192.168.78.1 > /etc/netns/pc/resolv.conf
+    ip link add pp0 type veth peer name provider; ip link set provider up
+    key=$(asks 'print(ask("save_secret", value="long-key-for-tests", who={"user": "test"})["secret"])')
+    cat > others.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "WAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
+ "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "pppoe", "user": "me", "secret": "$key"}}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
+ "guest_portal": {"networks": ["dev0"], "title": "Hello guests"}, "ipsec_sites": [{"name": "branch", "networks": ["10.30.0.0/16"], "endpoint": "203.0.113.9", "ours": ["dev0"], "secret": "$key"}],
+ "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
+ "intrusion": {"networks": ["dev0"], "block": true}}
+EOF
+    check "applies PPPoE, IPsec, dynamic routing, a page for guests and intrusion protection" keep others.json
+    sleep 20
+    check "their services run" others
+    check "guests see the page" signs_in
+    check "the routers are asked" asks 'found = ask("routing"); print(found); assert not found["problem"] and [n["name"] for n in found["neighbors"]] == ["core"]'
+    check "the other firewall is asked" asks 'found = ask("vpn"); print(found["ipsec"]); assert "branch" in str(found["ipsec"])'
+    check "Suricata works with the public rules" inspects; cat check.log | cut -c1-600 | tail -20
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
+    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
     check "the web app can read the measurements" measuring

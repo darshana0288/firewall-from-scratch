@@ -41,6 +41,7 @@ FILES = {
     "/vpn.js": ("vpn.js", "text/javascript; charset=utf-8"),
     "/look.js": ("look.js", "text/javascript; charset=utf-8"),
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
+    "/intrusion.js": ("intrusion.js", "text/javascript; charset=utf-8"),
     "/extras.js": ("extras.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/policies.js": ("policies.js", "text/javascript; charset=utf-8"),
@@ -388,6 +389,12 @@ class _Handler(BaseHTTPRequestHandler):
     def secret(self, data):
         self._json(200, self._ask("save_secret", value=data.get("value"), who=self._who()))
 
+    def routing(self, _):
+        self._json(200, self._ask("routing"))
+
+    def threats(self, _):
+        self._json(200, self._ask("threats"))
+
     def guests(self, _):
         self._json(200, self._ask("guests"))
 
@@ -588,6 +595,8 @@ _ROUTES = {
     ("GET", "/api/reports"): (_Handler.reports, "Auditor"),
     ("POST", "/api/reports/test"): (_Handler.test_reports, "Operator"),
     ("POST", "/api/secret"): (_Handler.secret, "Operator"),
+    ("GET", "/api/routing"): (_Handler.routing, "Auditor"),
+    ("GET", "/api/threats"): (_Handler.threats, "Auditor"),
     ("GET", "/api/guests"): (_Handler.guests, "Auditor"),
     ("POST", "/api/guests/end"): (_Handler.end_guest, "Operator"),
     ("POST", "/api/wake"): (_Handler.wake, "Operator"),

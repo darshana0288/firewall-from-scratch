@@ -24,6 +24,7 @@ import urllib.request
 from base64 import b64encode
 from pathlib import Path
 
+from . import intrusion
 from .backup import BACKUP_FILE
 from .model import Config
 from .store import write_file
@@ -245,7 +246,7 @@ def send(entry: dict, subject: str, text: str, secrets: Path | None = None) -> N
 class Notices:
     """Sends what is new since the last look. What could not be sent waits for a day."""
 
-    def __init__(self, entries, status: dict, state: Path, events: Path = EVENTS, sender=send, host: str | None = None):
+    def __init__(self, entries, status: dict, state: Path, events: Path = EVENTS, sender=send, host: str | None = None, threats: Path = intrusion.FOLDER):
         self._entries, self._status, self._file, self._events, self._send = entries, status, state / "last-event", events, sender
         self._host = host or socket.gethostname()
         self._waiting: dict[str, list[tuple[float, str]]] = {}
@@ -253,6 +254,11 @@ class Notices:
             self._last = float(self._file.read_text(encoding="ascii"))
         except (OSError, ValueError):
             self._last = time.time()
+        self._threats = threats
+        try:
+            self._attack = float(self._file.with_name("last-attack").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            self._attack = time.time()
 
     def test(self, now: float) -> None:
         for entry in self._entries:
@@ -274,6 +280,14 @@ class Notices:
                     self._waiting.setdefault(entry["name"], []).append((when, said[1]))
         if rows:
             write_file(self._file, repr(self._last))
+        attacks = intrusion.serious(self._threats, self._attack)
+        if attacks:
+            self._attack = attacks[-1][0]
+            write_file(self._file.with_name("last-attack"), repr(self._attack))
+        for entry in self._entries if attacks else ():
+            if "attack" in entry["events"]:
+                more = [(attacks[-1][0], f"And {len(attacks) - 10} more.")] if len(attacks) > 10 else []
+                self._waiting.setdefault(entry["name"], []).extend(attacks[:10] + more)
         for entry in self._entries:
             waiting = [item for item in self._waiting.get(entry["name"], []) if now - item[0] < 86400]
             if not waiting:

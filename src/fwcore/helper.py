@@ -38,6 +38,8 @@ _ARGUMENTS = {
     "dns_filter": (),
     "save_secret": ("value", "who"),
     "reports": ("test", "who"),
+    "routing": (),
+    "threats": (),
     "guests": (),
     "end_guest": ("network", "mac", "who"),
     "wake": ("mac", "who"),

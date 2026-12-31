@@ -16,6 +16,7 @@ install -D -m 755 packaging/fwctl "$root/usr/sbin/fwctl"
 install -m 755 packaging/lease-seen "$root/usr/share/fwcore/lease-seen"
 install -D -m 644 -t "$root/usr/lib/systemd/system" packaging/*.service
 install -D -m 644 packaging/sysusers.conf "$root/usr/lib/sysusers.d/fwcore.conf"
+install -D -m 644 packaging/networkd.conf "$root/usr/lib/systemd/networkd.conf.d/10-fwcore.conf"
 install -m 755 packaging/postinst packaging/prerm packaging/postrm "$root/DEBIAN/"
 
 cat > "$root/DEBIAN/control" <<EOF
@@ -26,7 +27,7 @@ Maintainer: Firewall From Scratch <root@localhost>
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: python3 (>= 3.12), python3-argon2, python3-segno, python3-cryptography, nftables, iproute2, openssl, dnsmasq-base, wireguard-tools, systemd, ppp, charon-systemd, strongswan-swanctl, libstrongswan-standard-plugins
+Depends: python3 (>= 3.12), python3-argon2, python3-segno, python3-cryptography, nftables, iproute2, openssl, dnsmasq-base, wireguard-tools, systemd, ppp, charon-systemd, strongswan-swanctl, libstrongswan-standard-plugins, frr, suricata
 Recommends: ieee-data, tcpdump
 Description: firewall for a dedicated machine, with a web interface
  Zones, rules, NAT, DHCP, DNS, VLANs and a WireGuard VPN, based on nftables.

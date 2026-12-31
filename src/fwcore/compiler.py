@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, INSPECT_QUEUE, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -20,6 +20,7 @@ _VERDICTS = {
     "deny": "drop",
     "reject": "reject with icmpx type admin-prohibited",
 }
+INSPECT_BYTES = 2_000_000  # of each connection, in both directions together
 
 
 def _ip(value: int) -> str:
@@ -376,7 +377,7 @@ def _guard(config: Config) -> list[str]:
     lines = []
     if config.wan_guard.private:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(_NOT_PUBLIC)} }}"], "drop", "not an internet address", "deny *private")
-    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()))
+    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()) | {str(network) for site in config.ipsec_sites for network in site.networks})
     if config.wan_guard.spoofed and own:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(own)} }}"], "drop", "address of an inside network", "deny *spoofed")
     return lines
@@ -595,6 +596,11 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         where = f'iifname {_names(config.zone_interfaces("WAN"))}'
         inbound += [f'{where} udp dport {{ 500, 4500 }} counter accept comment "ipsec"', f'{where} ip protocol esp counter accept comment "ipsec"']
 
+    if config.routing:
+        if config.routing.ospf_networks:
+            inbound.append(f'iifname {_names(list(config.routing.ospf_networks))} ip protocol ospf counter accept comment "ospf"')
+        inbound += [f'ip saddr {neighbor.address} tcp dport 179 counter accept comment "bgp {neighbor.name}"' for neighbor in config.routing.neighbors]
+
     # Also before established traffic. fwcore-helper puts a device, or a device with the address of a site, in and out of the sets.
     held = ("ip saddr @friction", "ip daddr @friction", "ether saddr @friction_macs", "ip saddr . ip daddr @friction_sites", "ip daddr . ip saddr @friction_sites")
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
@@ -721,6 +727,12 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
     isolated += limit_parts + template_parts + six_parts + portal_sets
+    inspect = []
+    if config.intrusion:
+        # The beginning of a connection says what it is; big downloads after that keep their speed. Without Suricata, "bypass" lets it pass.
+        inspect = [f'{way} {_names(list(config.intrusion.networks))} ct bytes < {INSPECT_BYTES} counter queue flags bypass to {INSPECT_QUEUE} comment "intrusion protection"' for way in ("iifname", "oifname")]
+        # Malware asks for names first, and those questions end here. They may have been sent on to the port of the DNS filter.
+        asked = [f'iifname {_names(list(config.intrusion.networks))} meta l4proto {{ tcp, udp }} ct original proto-dst 53 counter queue flags bypass to {INSPECT_QUEUE} comment "intrusion protection"']
     steer, first = _choose_wan(config, template_vpn), _priorities(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.
@@ -731,6 +743,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         *portal_chains,
         *_chain("input", "type filter hook input priority filter; policy drop;", inbound),
         *_chain("forward", "type filter hook forward priority filter; policy drop;", forward),
+        *(_chain("inspection", "type filter hook forward priority filter + 10; policy accept;", inspect) if inspect else []),
+        *(_chain("inspection_names", "type filter hook input priority filter + 10; policy accept;", asked) if inspect else []),
         *(line for port, (_, lines) in pages.items() for line in _chain(f"blocked_{port}", "", lines)),
         *(_chain("internet_choice", "type filter hook prerouting priority mangle; policy accept;", steer) if steer else []),
         *(_chain("priorities", "type filter hook forward priority mangle; policy accept;", first) if first else []),

@@ -23,6 +23,9 @@ from .backup import BACKUP_FILE
 from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
+from .intrusion import FOLDER as INTRUSION_FOLDER
+from .intrusion import INTRUSION_FILE
+from .intrusion import RUN as INTRUSION_RUN
 from .ipsec import IPSEC_FILE
 from .ipsec import RUN as IPSEC_RUN
 from .lists import LISTS_FILE
@@ -36,6 +39,8 @@ from .pppoe import PPPOE_FILE
 from .pppoe import RUN as PPPOE_RUN
 from .reporter import REPORT_FILE, SECRETS
 from .reporter import RUN as REPORT_RUN
+from .routing import ROUTING_FILE
+from .routing import RUN as ROUTING_RUN
 from .securedns import SECURE_DNS_FILE
 from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
@@ -49,7 +54,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -491,7 +496,7 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
                     subprocess.run(["ip", "-6", "addr", "flush", "dev", name[len(PREFIX):-len(SUFFIX)]], capture_output=True, timeout=5)
     finally:
         for name, unit in UNITS.items():
-            if name in changed and unit:
+            if unit and (name in changed or name == ROUTING_FILE and changed - set(UNITS) and _place(name).exists()):  # networkd takes learned ways away when it reads its settings
                 _tell("DHCP and DNS", "systemctl", "restart" if _place(name).exists() else "stop", unit)
 
 
@@ -670,6 +675,26 @@ def ipsec_status() -> dict:
         return json.loads((IPSEC_RUN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def routing_status() -> dict:
+    try:
+        return json.loads((ROUTING_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"neighbors": [], "routes": [], "problem": None}
+
+
+def threats() -> dict:
+    """How the intrusion protection is doing, and what it found."""
+    found = {"status": {"state": "off", "rules": 0, "updated": None, "problem": None}, "events": []}
+    with contextlib.suppress(OSError, ValueError):
+        found["status"] = json.loads((INTRUSION_RUN / "status.json").read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError, ValueError):
+        found["events"] = json.loads((INTRUSION_FOLDER / "events.json").read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError, ValueError, StopIteration):
+        lines = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+        found["memory"] = int(next(line for line in lines if line.startswith("MemTotal")).split()[1]) // 1024
+    return found
 
 
 def report_status() -> dict:

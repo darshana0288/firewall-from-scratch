@@ -156,7 +156,7 @@ function takeNetworkAway(name, network, notes, home = null) {
   }
   for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["vpn_sites", "The site"], ["ipsec_sites", "The site"]]) {
     for (const item of draft[kind]) if ((item[kind.endsWith("_sites") ? "ours" : "networks"] || []).includes(name)) {
-      const only = kind === "limits" && item.networks.length === 1 && !(item.devices || []).length;
+      const only = kind === "limits" && item.networks.length === 1 && !(item.devices || []).length || kind === "ipsec_sites" && item.ours.length === 1;
       notes.push(`${title} “${item.name}” ${only ? "is deleted, because it was only for this" : "stays, without it"}.`);
     }
   }

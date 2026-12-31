@@ -1,0 +1,50 @@
+[Unit]
+Description=Firewall: intrusion protection (Suricata)
+After=network.target suricata.service
+Conflicts=suricata.service
+ConditionPathExists=/etc/fwcore/intrusion.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl intrusion
+User=fwcore-intrusion
+# To receive the packets that nftables hands over.
+AmbientCapabilities=CAP_NET_ADMIN
+# fwcore-helper reads there what was found.
+StateDirectory=fwcore-intrusion
+RuntimeDirectory=fwcore-intrusion
+RuntimeDirectoryMode=0755
+StateDirectoryMode=0755
+UMask=0022
+Restart=always
+RestartSec=20
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=1200M
+# If memory gets short, this goes first, and the traffic passes without it.
+OOMScoreAdjust=900
+Nice=5
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

@@ -5,6 +5,7 @@ and files are out of reach.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -15,10 +16,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import kernel, pppoe
+from fwcore import intrusion, kernel, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
+from tests.test_intrusion import EVIL, MILD, archive
 from tests.netns.lab import HAS_IPSEC, HAS_IPV6, HAS_PPPOE, needs_vlans, needs_wireguard, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -469,6 +471,73 @@ class NetworkdTest(unittest.TestCase):
         self.assertNotIn("ipsec0", run("ip", "link").stdout)
         self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
 
+    @unittest.skipUnless(os.path.exists("/usr/lib/frr/zebra"), "this machine has no FRRouting")
+    def test_dynamic_routing(self):
+        """A router tells us about its network, with OSPF and then with BGP, and learns ours. A wrong key brings nothing."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        other = subprocess.Popen(["unshare", "--net", "--mount", "--propagation", "private", "sleep", "150"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+        run("ip", "link", "set", "far2", "netns", str(other.pid))
+        net = ["nsenter", "-t", str(other.pid), "-n"]
+        router = [*net, "-m", "-r"]
+        self.addCleanup(run, *net, "ip", "link", "set", "far2", "netns", str(os.getpid()))
+        for line in ("ip link set lo up", "ip addr add 192.168.70.1/24 dev lo", "ip addr add 192.168.50.2/24 dev far2", "ip link set far2 up"):
+            run(*net, *line.split())
+        run("install", "-d", "-o", "frr", "-g", "frr", "/run/frr", "/run/theirs")
+        run("install", "-d", "/run/fwcore-routing")
+        run(*router, "sh", "-c", "mount -t tmpfs own /run/frr && chown frr:frr /run/frr")
+        theirs = {"zebra": "", "ospfd": "interface far2\n ip ospf area 0\n ip ospf authentication message-digest\n ip ospf message-digest-key 1 md5 good-key\n ip ospf hello-interval 10\ninterface lo\n ip ospf area 0\nrouter ospf\n",
+                  "bgpd": "router bgp 65002\n no bgp ebgp-requires-policy\n neighbor 192.168.50.1 remote-as 65001\n neighbor 192.168.50.1 timers connect 1\n address-family ipv4 unicast\n  network 192.168.71.0/24\n  neighbor 192.168.50.1 activate\n"}
+        run(*net, "ip", "addr", "add", "192.168.71.1/24", "dev", "lo")
+        if os.path.exists("/usr/lib/frr/mgmtd"):
+            theirs = {"mgmtd": "", **theirs}
+        for name, text in theirs.items():
+            Path(f"/run/theirs/{name}").write_text(text)
+            run("chown", "frr:frr", f"/run/theirs/{name}")
+            process = subprocess.Popen([*router, f"/usr/lib/frr/{name}", "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", "-f", f"/run/theirs/{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.terminate)
+            time.sleep(0.5)
+        secrets = Path("/etc/fwcore/secrets")
+        secrets.mkdir(exist_ok=True)
+        good, bad = "s" + "1" * 24, "s" + "2" * 24
+        (secrets / good).write_text("good-key\n")
+        (secrets / bad).write_text("bad-key\n")
+        running = []
+
+        def stop():
+            for process in running:
+                process.terminate()
+                process.wait()
+            running.clear()
+        self.addCleanup(stop)
+
+        def use(**item):
+            self.keep(more={"routing": {"announce": ["eth1"], **item}}, eth1="10.10.10.50/24", eth2="192.168.50.1/24")
+            stop()
+            running.append(subprocess.Popen([sys.executable, "-m", "fwcore", "routing"]))
+
+        def ways(*place):
+            return re.sub(r" nhid \d+", "", run(*place, "ip", "route").stdout)
+        use(ospf={"networks": ["eth2"], "secret": bad})
+        time.sleep(6)
+        self.assertNotIn("192.168.70.0", ways())
+        use(ospf={"networks": ["eth2"], "secret": good})
+        self.until("OSPF", lambda: "192.168.70.1 via 192.168.50.2" in ways() or "192.168.70.0/24 via 192.168.50.2" in ways(), 75)
+        self.until("our network there", lambda: "10.10.10.0/24 via 192.168.50.1" in ways(*net), 20)
+        self.until("the state", lambda: any(n["up"] for n in self.engine.routing()["neighbors"]) and self.engine.routing()["routes"], 10)
+        self.assertEqual(self.engine.routing()["neighbors"][0]["address"], "192.168.50.2")
+        use(bgp={"as": 65001, "neighbors": [{"name": "core", "address": "192.168.50.2", "as": 65002}]})
+        self.until("BGP", lambda: "192.168.71.0/24 via 192.168.50.2" in ways(), 40)
+        self.assertNotIn("192.168.70", ways())
+        self.until("the state", lambda: [(n["name"], n["up"]) for n in self.engine.routing()["neighbors"]] == [("core", True)], 10)
+        self.until("our network there", lambda: "10.10.10.0/24 via 192.168.50.1" in ways(*net), 20)
+        stop()
+        self.assertNotIn("192.168.71.0", ways())
+
     def test_vpn_service(self):
         """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""
         tell = kernel._tell
@@ -527,6 +596,66 @@ class NetworkdTest(unittest.TestCase):
         self.keep(eth2="192.168.50.1/24")
         self.assertEqual([name for name in self.now() if name.startswith("vpnout-")], [])
         self.assertNotIn("fwmark", run("ip", "rule").stdout)
+
+    @unittest.skipUnless(os.path.exists("/usr/bin/suricata"), "this machine has no Suricata")
+    def test_intrusion_protection(self):
+        """Suricata sees an attack on the way through, tells it, and stops it if it may. Without it, the traffic passes."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        sides = []
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        for port in ("far0", "far2"):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "170"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            run("ip", "link", "set", port, "netns", str(other.pid))
+            sides.append(["nsenter", "-t", str(other.pid), "-n"])
+            self.addCleanup(run, *sides[-1], "ip", "link", "set", port, "netns", str(os.getpid()))
+        internet, lan = sides
+        for line in ("ip link set lo up", "ip addr add 9.9.9.9/32 dev lo", "ip addr add 203.0.113.2/24 dev far0", "ip link set far0 up"):
+            run(*internet, *line.split())
+        for line in ("ip addr add 192.168.50.9/24 dev far2", "ip link set far2 up", "ip route add default via 192.168.50.1"):
+            run(*lan, *line.split())
+        server = subprocess.Popen([*internet, sys.executable, "-m", "http.server", "80", "--directory", "/usr/lib/python3/dist-packages"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+
+        def answers(path):
+            return subprocess.run([*lan, "curl", "-s", "-m", "3", "--noproxy", "*", "-o", "/dev/null", "-w", "%{http_code}", f"http://9.9.9.9{path}"], capture_output=True, text=True).stdout
+        for folder in (intrusion.FOLDER, intrusion.RUN):
+            folder.mkdir(parents=True, exist_ok=True)
+        for name in ("events.json", "firewall.rules"):
+            (intrusion.FOLDER / name).unlink(missing_ok=True)
+        (intrusion.FOLDER / "rules.tar.gz").write_bytes(archive(emerging__malware=EVIL + "\n" + EVIL.replace("evil", "strange").replace("100", "101") + "\n" + MILD))
+        running = []
+
+        def stop():
+            for process in running:
+                process.terminate()
+                process.wait()
+            running.clear()
+        self.addCleanup(stop)
+
+        def use(**item):
+            ways = {"eth0": {"mode": "static", "address": "203.0.113.1/24", "gateway": "203.0.113.2"}, "eth2": "192.168.50.1/24"}
+            self.keep(more={"rules": [{"name": "out", "src_zone": "LAN", "dst_zone": "WAN", "action": "allow"}], "outbound_nat": [{"name": "nat", "src_zone": "LAN"}], "network_services": {"eth2": {}}, "intrusion": {"networks": ["eth2"], **item}}, **ways)
+            stop()
+        use()
+        self.until("traffic without Suricata", lambda: answers("/evil") == "404")
+        running.append(subprocess.Popen([sys.executable, "-m", "fwcore", "intrusion"]))
+        self.until("Suricata", lambda: self.engine.threats()["status"]["state"] == "on", 60)
+        self.assertEqual((answers("/"), answers("/evil")), ("200", "404"))
+        question = "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(bytes.fromhex('123401000001000000000000046d696c6404746573740000010001'), ('192.168.50.1', 53))"
+        run(*lan, sys.executable, "-c", question)
+        self.until("both alerts", lambda: {(e["sid"], e["device"], e["action"]) for e in self.engine.threats()["events"]} == {(100, "192.168.50.9", "seen"), (200, "192.168.50.9", "seen")}, 15)
+        use(block=True, ignore=[{"sid": 101, "name": "Strange"}])
+        running.append(subprocess.Popen([sys.executable, "-m", "fwcore", "intrusion"]))
+        self.until("Suricata", lambda: self.engine.threats()["status"]["state"] == "on", 60)
+        self.assertEqual((answers("/"), answers("/evil"), answers("/strange")), ("200", "000", "404"))
+        self.until("the block", lambda: self.engine.threats()["events"][0]["action"] == "blocked", 15)
+        stop()
+        self.assertEqual(answers("/evil"), "404")
 
     @unittest.skipUnless(HAS_IPV6, "this kernel has no IPv6")
     def test_ipv6_from_the_provider(self):

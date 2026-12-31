@@ -5,9 +5,9 @@ const unapplied = (key, name) => !same(name === undefined ? draft[key] : (draft[
 const wanPorts = () => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "WAN").sort();
 const DNS_PROVIDERS = { duckdns: "DuckDNS", cloudflare: "Cloudflare", noip: "No-IP", dynv6: "dynv6", dyndns: "Dyn", ovh: "OVH" };
 const NOTICE_KINDS = { email: "Email", telegram: "Telegram", pushover: "Pushover", webhook: "Web address, such as Slack, Discord or Teams" };
-const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot" };
+const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot", attack: "Intrusion protection found something serious" };
 const KNOWN_LISTS = { "https://www.spamhaus.org/drop/drop.txt": "Spamhaus DROP: networks of criminals", "https://feodotracker.abuse.ch/downloads/ipblocklist.txt": "Feodo Tracker: servers that control malware", "https://lists.blocklist.de/lists/all.txt": "blocklist.de: machines that attacked others lately", "https://check.torproject.org/torbulkexitlist": "Tor exit addresses" };
-let reports = {}, lists = {}, guests = [];
+let reports = {}, lists = {}, guests = [], learned = { neighbors: [], routes: [] };
 
 // The last word of the service about an entry.
 function reportOf(name) {
@@ -300,5 +300,80 @@ function editCode(name = null) {
     const codes = [...draft.guest_portal.codes], at = codes.findIndex((other) => other.name === name);
     if (at < 0) codes.push(code); else codes[at] = code;
     return keepPortal({ ...draft.guest_portal, codes }, close);
+  }, close));
+}
+
+/* ---------- dynamic routing ---------- */
+
+// Our networks with a fixed address, which other routers can learn.
+const tellable = () => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] !== "WAN" && (planned(draft, name) || {}).mode === "static").sort();
+const boxes = (key, names, chosen, label, hint) => h("fieldset", {}, h("legend", {}, label), h("div", { className: "choices" }, names.length ? names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", name: key, value: name, checked: chosen.includes(name) }), networkName(name))) : h("span", { className: "hint" }, "No network has a fixed address yet")), h("span", { className: "hint" }, hint));
+
+function neighborStatus(n) {
+  if (!same(draft.routing, active().routing)) return "Not applied yet";
+  const found = learned.neighbors.find((other) => other.kind === "BGP" && other.address === n.address);
+  return !found ? "Starting" : found.up ? [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${countOf(found.routes, "network")} learned`)] : h("span", { className: "deny" }, "No answer yet");
+}
+
+function routingPart() {
+  const now = draft.routing, about = "Learns the way to networks behind other routers by itself, and tells them about yours. For larger networks with several routers. In a home you do not need it. The rules still decide who may go there.";
+  if (!now) return part("Dynamic routing", about, null, h("div", {}, button("Set up OSPF", editOspf), " ", button("Add BGP neighbor", () => editNeighbor())));
+  const near = learned.neighbors.filter((n) => n.kind === "OSPF"), used = same(now, active().routing);
+  return part("Dynamic routing", about, null,
+    used && learned.problem && h("p", { className: "error" }, learned.problem),
+    simpleTable(["What", "Setting", ""], [
+      ["Our networks that others learn", now.announce.map(networkName).join(", ") || "None", button("Change", editAnnounced, "plain", { ariaLabel: "Change the networks that others learn" })],
+      ["OSPF", now.ospf ? [`On ${now.ospf.networks.map(networkName).join(", ")}, area ${now.ospf.area || 0}`, h("br", {}), h("small", {}, !used ? "not applied yet" : near.length ? near.map((n) => `${n.address}: ${n.up ? "connected" : n.state}`).join(", ") : "No other router answers yet")] : "Off",
+        [button(now.ospf ? "Change" : "Set up", editOspf, "plain", { ariaLabel: "Change OSPF" }), now.ospf && button("Turn off", () => leaveRouting({ ospf: null }), "plain danger", { ariaLabel: "Turn off OSPF" })]]]),
+    h("h3", {}, "BGP neighbors"),
+    now.bgp ? simpleTable(["Name", "Address", "AS number", "Status", ""], now.bgp.neighbors.map((n) => [n.name, n.address, n.as, neighborStatus(n), [button("Edit", () => editNeighbor(n.name), "plain", { ariaLabel: `Edit ${n.name}` }), button("Delete", () => { const neighbors = draft.routing.bgp.neighbors.filter((other) => other.name !== n.name); leaveRouting({ bgp: neighbors.length ? { ...draft.routing.bgp, neighbors } : null }); }, "plain danger", { ariaLabel: `Delete ${n.name}` })]])) : h("p", { className: "soft" }, "None."),
+    h("div", {}, button("Add BGP neighbor", () => editNeighbor())),
+    used && learned.routes.length > 0 && [h("h3", {}, "Learned networks"), simpleTable(["Network", "Through", "From"], learned.routes.map((r) => [r.network, `${r.gateway} on ${networkName(r.port)}`, r.from]))]);
+}
+
+function leaveRouting(change) {
+  const next = { ...draft.routing, ...change };
+  draft.routing = next.ospf || next.bgp ? next : null;
+  save();
+}
+
+async function keepRouting(change, close) {
+  const before = clone(draft);
+  draft.routing = { announce: tellable(), ospf: null, bgp: null, ...draft.routing, ...change };
+  try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+  close();
+  save();
+}
+
+const editAnnounced = () => dialog("Our networks that others learn", (close) => form([boxes("announce", tellable(), draft.routing.announce, "Networks", "Other routers then send their traffic for these networks here")], "Save to draft", (data) => keepRouting({ announce: data.getAll("announce") }, close), close));
+
+async function secretFrom(data, old, least, most, label) {
+  const text = data.get("secret").trim();
+  if (!text) return old || null;
+  if (text.length < least || text.length > most || /\s/.test(text)) throw new Error(`${label}: use ${least} to ${most} characters without spaces.`);
+  return (await call("/api/secret", { value: text })).secret;
+}
+
+function editOspf() {
+  const old = (draft.routing || {}).ospf || { networks: [], area: 0, secret: null };
+  dialog("OSPF", (close) => form([
+    boxes("networks", tellable(), old.networks, "Networks where the other routers are", "Only there does the firewall talk to them. Choose no network with devices that you do not trust"),
+    field("Area", input("area", { value: old.area || 0 }), "The same on all routers there, most often 0"),
+    field("Key", input("secret", { type: "password", autocomplete: "new-password", placeholder: old.secret ? "Saved. Type here only to change it" : "" }), "Up to 16 characters, the same on all routers (MD5, key number 1). Without a key, any device there could send wrong ways"),
+  ], "Save to draft", async (data) => keepRouting({ ospf: { networks: data.getAll("networks"), area: numberOr(data.get("area").trim()), secret: await secretFrom(data, old.secret, 1, 16, "Key") } }, close), close));
+}
+
+function editNeighbor(name = null) {
+  const bgp = (draft.routing || {}).bgp, old = (bgp ? bgp.neighbors : []).find((n) => n.name === name) || { name: "", address: "", as: "", secret: null };
+  dialog(name ? "Edit BGP neighbor" : "Add BGP neighbor", (close) => form([
+    field("Our AS number", input("ours", { value: bgp ? bgp.as : "" }), "For private use 64512 to 65534, for example 65001. It counts for all neighbors"),
+    field("Name", input("name", { value: old.name }), "Letters, digits, - and _"),
+    field("Address", input("address", { value: old.address }), "Of the other router, for example 192.168.50.2"),
+    field("Its AS number", input("as", { value: old.as })),
+    field("Password", input("secret", { type: "password", autocomplete: "new-password", placeholder: old.secret ? "Saved. Type here only to change it" : "" }), "The same on both sides (MD5). Leave it empty if the other side has none"),
+  ], "Save to draft", async (data) => {
+    const text = (key) => data.get(key).trim(), next = { name: text("name"), address: text("address"), as: numberOr(text("as")), secret: await secretFrom(data, old.secret, 1, 80, "Password") };
+    const now = ((draft.routing || {}).bgp || { neighbors: [] }).neighbors, neighbors = name ? now.map((n) => n.name === name ? next : n) : [...now, next];
+    await keepRouting({ bgp: { as: numberOr(text("ours")), neighbors } }, close);
   }, close));
 }

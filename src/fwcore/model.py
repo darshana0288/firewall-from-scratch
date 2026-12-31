@@ -32,6 +32,7 @@ FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups t
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
 PORTAL_PORT = 5390  # where guests sign in; nftables sends the first page they open there
+INSPECT_QUEUE = 10  # where Suricata takes the packets
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
 EXCEPTION_PORT = 5310  # and the ones after it: the filter for devices with exceptions of their own
 MOST_VPN_SERVICES = 5
@@ -338,6 +339,36 @@ class IpsecSite:
 
 
 @dataclass(frozen=True)
+class BgpNeighbor:
+    name: str
+    address: ipaddress.IPv4Address
+    number: int  # of its autonomous system
+    secret: str | None
+
+
+@dataclass(frozen=True)
+class Routing:
+    """Other routers that tell us the way to their networks, and learn the way to ours."""
+
+    announce: tuple[str, ...]  # our networks
+    ospf_networks: tuple[str, ...]  # where routers with OSPF are
+    area: int
+    secret: str | None  # for OSPF
+    number: int | None  # of our autonomous system, for BGP
+    neighbors: tuple[BgpNeighbor, ...]
+
+
+@dataclass(frozen=True)
+class Intrusion:
+    """Look into the traffic of these networks for known attacks."""
+
+    networks: tuple[str, ...]
+    block: bool  # or only tell
+    groups: tuple[str, ...]
+    ignore: tuple[tuple[int, str], ...]  # (number, name) of rules that are off
+
+
+@dataclass(frozen=True)
 class Vpn:
     """A WireGuard server for devices that are somewhere else."""
 
@@ -581,6 +612,8 @@ class Config:
     auto_backup: AutoBackup | None = None
     guest_portal: GuestPortal | None = None
     ipsec_sites: tuple[IpsecSite, ...] = ()
+    routing: Routing | None = None
+    intrusion: Intrusion | None = None
     ipv6: Ipv6 | None = None
 
     @property
@@ -939,7 +972,8 @@ def _server(value, where: str) -> str:
 
 DNS_PROVIDERS = {"duckdns": "DuckDNS", "cloudflare": "Cloudflare", "noip": "No-IP", "dynv6": "dynv6", "dyndns": "Dyn", "ovh": "OVH"}
 NOTICE_KINDS = ("email", "telegram", "pushover", "webhook")
-NOTICE_EVENTS = ("internet", "device", "machine")
+NOTICE_EVENTS = ("internet", "device", "machine", "attack")
+INTRUSION_GROUPS = ("malware", "attacks", "phishing", "addresses")
 
 
 def _dynamic_dns(items) -> tuple[DynamicDns, ...]:
@@ -1284,6 +1318,71 @@ def _ipsec_sites(items, vpn: Vpn | None, ports: dict[str, InterfaceAddress], rou
         if _bool(item["enabled"], f"{label}: enabled"):
             found.append(site)
     return tuple(found)
+
+
+def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: dict[str, str]) -> Routing | None:
+    if item is None:
+        return None
+    where = "dynamic routing"
+    item = _fields(item, where, (), {"announce": [], "ospf": None, "bgp": None})
+
+    def networks(items, what: str) -> tuple[str, ...]:
+        for name in _list(items, f"{where}: {what}"):
+            if not isinstance(name, str) or zones.get(name) not in ("LAN", "DMZ", "MGMT", "VPN") or not (name == VPN_INTERFACE and vpn or name in ports and ports[name].address):
+                raise ConfigError(f"{where}: {name!r} is not one of your networks with a fixed address")
+        return tuple(sorted(set(items)))
+    announce, ospf, bgp = networks(item["announce"], "networks to announce"), item["ospf"], item["bgp"]
+    if ospf is None and bgp is None:
+        raise ConfigError(f"{where}: choose OSPF, BGP or both")
+    around, area, secret, number, neighbors = (), 0, None, None, []
+    if ospf is not None:
+        ospf = _fields(ospf, f"{where}: OSPF", ("networks",), {"area": 0, "secret": None})
+        around, area = networks(ospf["networks"], "OSPF"), ospf["area"]
+        if not around or VPN_INTERFACE in around:
+            raise ConfigError(f"{where}: OSPF needs a network where the other router is. The VPN cannot be one")
+        if isinstance(area, bool) or not isinstance(area, int) or not 0 <= area < 2**32:
+            raise ConfigError(f"{where}: the OSPF area is a number, most often 0")
+        secret = _secret(ospf["secret"], f"{where}: OSPF key")
+    if bgp is not None:
+        bgp = _fields(bgp, f"{where}: BGP", ("as", "neighbors"), {})
+
+        def system(value, label: str) -> int:
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value < 2**32 - 1 or value == 23456:
+                raise ConfigError(f"{label}: enter the AS number, for example 65001")
+            return value
+        number = system(bgp["as"], f"{where}: our side")
+        for name, entry, label in _named(bgp["neighbors"], "BGP neighbors"):
+            entry = _fields(entry, label, ("name", "address", "as"), {"secret": None})
+            address = ipaddress.IPv4Address(_host(entry["address"], label))
+            if any(port.address and port.address.ip == address for port in ports.values()) or address in {n.address for n in neighbors}:
+                raise ConfigError(f"{label}: {address} is this firewall itself, or another neighbor")
+            neighbors.append(BgpNeighbor(name, address, system(entry["as"], label), _secret(entry["secret"], label)))
+        if not neighbors:
+            raise ConfigError(f"{where}: add at least one BGP neighbor")
+    return Routing(announce, around, area, secret, number, tuple(neighbors))
+
+
+def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
+    if item is None:
+        return None
+    where = "intrusion protection"
+    item = _fields(item, where, ("networks",), {"block": False, "groups": list(INTRUSION_GROUPS), "ignore": []})
+    networks = _list(item["networks"], where)
+    for name in networks:
+        if not isinstance(name, str) or zones.get(name, "WAN") == "WAN":
+            raise ConfigError(f"{where}: {name!r} is not one of your networks")
+    if not networks:
+        raise ConfigError(f"{where}: choose at least one network")
+    groups = [_choice(group, where, INTRUSION_GROUPS) for group in _list(item["groups"], where)]
+    if not groups:
+        raise ConfigError(f"{where}: choose at least one thing to look for")
+    ignore = {}
+    for entry in _list(item["ignore"], where):
+        entry = _fields(entry, f"{where}: ignored rule", ("sid", "name"), {})
+        if isinstance(entry["sid"], bool) or not isinstance(entry["sid"], int) or not 0 < entry["sid"] < 2**32:
+            raise ConfigError(f"{where}: an ignored rule has no number")
+        ignore[entry["sid"]] = _line(entry["name"], f"{where}: ignored rule")
+    return Intrusion(tuple(sorted(set(networks))), _bool(item["block"], f"{where}: block"), tuple(group for group in INTRUSION_GROUPS if group in groups), tuple(sorted(ignore.items())))
 
 
 def _is_address(text: str) -> bool:
@@ -1790,6 +1889,8 @@ SECTIONS = {
     "auto_backup": None,
     "guest_portal": None,
     "ipsec_sites": [],
+    "routing": None,
+    "intrusion": None,
 }
 
 
@@ -2038,6 +2139,8 @@ def parse(data) -> Config:
         syslog=_syslog(top["syslog"]),
         auto_backup=_auto_backup(top["auto_backup"], notices),
         ipsec_sites=ipsec_sites,
+        intrusion=_intrusion(top["intrusion"], interfaces),
+        routing=_routing(top["routing"], ports, vpn, interfaces),
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),
     )

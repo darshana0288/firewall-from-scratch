@@ -86,6 +86,12 @@ class FakeKernel:
     def end_guest(self, network, mac, now):
         self.guests_ended = {(network, mac): now}
 
+    def routing_status(self):
+        return {"neighbors": [], "routes": [], "problem": None}
+
+    def threats(self):
+        return {"status": {"state": "off", "rules": 0, "updated": None, "problem": None}, "events": []}
+
     def ipsec_status(self):
         return {}
 
