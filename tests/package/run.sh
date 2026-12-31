@@ -35,6 +35,6 @@ EOF
 xorriso -as mkisofs -quiet -V cidata -J -r -o "$work/seed.iso" "$work/seed"
 qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$work/disk.qcow2" 8G
 accel=tcg,thread=multi; [ -w /dev/kvm ] && accel=kvm
-exec qemu-system-x86_64 -M q35 -accel "$accel" -cpu max -smp 2 -m 2G -display none -serial "file:$work/log.txt" \
+exec qemu-system-x86_64 -M q35 -accel "$accel" -cpu max -smp 2 -m 2G -display none -serial "file:$work/console.txt" -serial "file:$work/log.txt" \
     -drive "file=$work/disk.qcow2,if=virtio" -drive "file=$work/seed.iso,if=virtio,format=raw,readonly=on" \
     -nic user,model=virtio-net-pci -nic user,model=virtio-net-pci,net=10.9.9.0/24,restrict=on

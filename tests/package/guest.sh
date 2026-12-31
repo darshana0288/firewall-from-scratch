@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside a clean Ubuntu, once after each start: installs, uses, removes and upgrades the package. See run.sh.
-exec > /dev/ttyS0 2>&1
+exec > /dev/ttyS1 2>&1  # a port of its own: the login prompt cuts off everyone else who writes to ttyS0
 export DEBIAN_FRONTEND=noninteractive HOME=/root
 cd /root || exit 1
 stage=$(cat stage 2>/dev/null || echo 1)
