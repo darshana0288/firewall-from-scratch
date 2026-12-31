@@ -737,9 +737,9 @@ function vpnSteps() {
   const addresses = live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
   const behind = addresses.length > 0 && addresses.every(privateNet), hidden = privateNet(draft.vpn.endpoint), connected = vpn.devices.filter((d) => d.seen);
   return stepList("Next steps", [
-    (behind || hidden) && [connected.some((d) => d.from && !privateNet(d.from)) ? "done" : "check", "Make the firewall reachable from the internet",
-      [behind && `The internet port has the private address ${addresses[0]}, so another router is in front. On that router, forward UDP port ${draft.vpn.port} to ${addresses[0]}.`,
-        hidden && `Devices elsewhere cannot find ${draft.vpn.endpoint}, because it is a private address too. Enter the public address of that router or a dynamic DNS name, before you add devices.`].filter(Boolean).join(" "),
+    (behind || hidden) && [connected.some((d) => d.from && !privateNet(d.from)) ? "done" : "check", "Let devices outside your home find the firewall",
+      [behind && `Another router is between this firewall and the internet. On that router, forward UDP port ${draft.vpn.port} to ${addresses[0]}.`,
+        hidden && `The VPN now uses ${draft.vpn.endpoint}, which works only inside your home. Change it to the public address of your internet connection or a dynamic DNS name, before you add devices.`, "Only testing at home? Skip this step."].filter(Boolean).join(" "),
       hidden && button("Change the address", editVpn, "", { ariaLabel: "Next step: change the address" })],
     [draft.vpn_devices.length ? "done" : "todo", "Add the phones and laptops you use away from home", "Choose devices that you have already, a whole group, or enter a new one. For each, the firewall makes settings to scan or import in the free WireGuard app.", !draft.vpn_devices.length && button("Choose devices", addVpnDevice, "", { ariaLabel: "Next step: add a device" })],
     [own.length ? "done" : "todo", "Add a rule, so that it reaches your networks", own.length ? `Allowed by ${own.map((r) => `${r.name} (to ${r.dst_zone})`).join(", ")}.` : "Without a rule from VPN, a device connects but reaches nothing. NAT is not needed for this.",
