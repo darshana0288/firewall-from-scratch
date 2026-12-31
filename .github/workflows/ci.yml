@@ -43,5 +43,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104 src
       - run: shellcheck build-deb.sh vm-test.sh packaging/postinst packaging/prerm packaging/postrm tests/package/*.sh
-      - run: node --check src/fwcore/static/app.js
+      - run: for f in src/fwcore/static/*.js; do node --check "$f"; done
       - run: pipx run pip-audit -r requirements.txt

@@ -161,7 +161,7 @@ let openedPanel = null;
 function devicePanel(d, figures, data, now) {
   const fresh = openedPanel !== d.address, kind = deviceKind(d), name = nameOf(d.address), info = infoOf(d.address, plainMac(d.mac) || undefined);
   openedPanel = d.address;
-  const facts = [["IP address", d.address], ["Hardware address", d.mac || "Not known"], ["Maker", d.maker || (/^.[26ae]/.test(plainMac(d.mac)) ? "Hidden by the device" : "Not known")], ["Network", networkName(d.interface) || "Not known"],
+  const facts = [["IP address", d.address], ["Hardware address", d.mac || "Not known"], ["Maker", d.maker || (/^.[26ae]/.test(plainMac(d.mac)) ? "Hidden by the device" : "Not known")], ["Network", networkName(d.interface) || "Not known"], ...(d.user ? [["VPN user", d.user]] : []),
     ...(figures ? [["Now", now ? `${speed(now[0])} down, ${speed(now[1])} up` : "No traffic"], ["Last 24 hours", data ? `${amount(data[0])} down, ${amount(data[1])} up` : "Nothing"]] : [])];
   return h("aside", { className: `panel${fresh ? " fresh" : ""}`, ariaLabel: name, "data-for": d.address },
     h("div", { className: "panel-head", "data-for": d.address }, picture(kind, "device-art large"), h("div", {}, h("h2", {}, name), h("p", { className: "soft" }, kindName(kind)), h("p", {}, deviceState(d))),

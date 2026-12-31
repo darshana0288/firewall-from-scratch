@@ -207,18 +207,27 @@ To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo s
 
 1. On **VPN**, choose **Set up the VPN**. The internet address is the one that phones and laptops use to find your firewall. If it changes often, use a name from a dynamic DNS service.
    If the firewall is behind another router, forward UDP port 51820 on that router.
-2. **Add device**, and choose the phones and laptops that you use away from home: devices that the firewall knows, a whole group, or a new one by its name. **New group** makes a group right there; the page **Objects** lists all groups.
-   Every device gets its own settings, also each member of a group, one after the other. Scan the code with the WireGuard app on a phone, or import the file on a laptop. It is shown only once and works like a key.
-   Members of a group stay in it with their VPN address too, so that what is set for the group also counts over the VPN. Clear the box if you do not want that. Someone who joins the group later must be added to the VPN as well.
-3. Add a rule from VPN to LAN. Without one, a device connects but reaches nothing.
-4. Only if a device sends everything through the VPN: it also needs a rule from VPN to WAN and an outbound translation (NAT) for the VPN. One button adds both.
-5. **Review and apply**, then connect.
+2. **Add user group**, for example `family`, and tick what its users may reach: networks, single devices such as one server, and the internet through this firewall. You can limit it to some services. No rule or NAT is needed for this.
+3. **Add user**: the name of the person, their user groups, and a label for the first key, such as `phone`. The page then shows a code to scan with the WireGuard app, and a file for a computer. Give it only to that person.
+   It is shown once and works like a password.
+4. **Review and apply**, then connect.
 
 The page shows these as **Next steps**, says which are done, and has a button for each one that is missing.
 
-Next to the title, and as a dot in the menu, the page shows the state: green **Live** or **Ready**, yellow while something is not applied or only reachable nearby, and red when a device or a rule is missing. While devices are connected, it shows how many, with a small link to each.
+**Users and keys.** A key belongs to one user and works on one device at a time, because WireGuard has no user names or passwords. A person with a phone and a laptop gets two keys: choose **Add key** next to the user.
+Every key carries the name of its user, so you see who is connected and when each key was last used.
 
-If a phone or laptop is lost, delete the device on this page and apply.
+- Somebody leaves for a while: **Turn off** next to the user. All their keys stop when you apply.
+- A phone or laptop is lost: delete its key. The other keys of the user stay.
+- Somebody leaves for good: delete the user. Their keys go too.
+
+**User groups.** A user in several groups reaches what any of them allows. A user without a group connects but reaches nothing. Rules on the page **Rules** count first, so a block rule there wins over a group,
+and a rule that lets the whole zone VPN in counts for every user, whatever their group says. The page points at such a rule. Users and user groups can also be named in rules, network templates, speed limits and address groups.
+Taking a user out of a group counts for new connections; tick **End open connections** when you apply to cut open ones too.
+
+Keys from before version 1.3.0~rc11 have no user and keep working through your rules. Choose **Edit** next to a key to give it to a user.
+
+Next to the title, and as a dot in the menu, the page shows the state: green **Live** or **Ready**, yellow while something is not applied or only reachable nearby, and red when nobody can get in yet. While users are connected, it shows how many, with a small link to each key.
 
 ### Send traffic through a VPN service
 

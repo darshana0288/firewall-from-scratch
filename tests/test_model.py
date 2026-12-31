@@ -1,5 +1,6 @@
 import base64
 import copy
+import ipaddress
 import json
 import unittest
 from pathlib import Path
@@ -236,6 +237,39 @@ class ModelTest(unittest.TestCase):
         self.assertIn("10.2.0.0/24, 10.3.0.0/24, 10.8.0.0/24", file(rules=[rule(src_zone="VPN", dst_zone="MGMT")]))
         self.assertIn("10.8.0.0/24, 10.20.0.0/16\n", file(routes=[{"name": "r", "destination": "10.20.0.0/16", "gateway": "10.1.0.2"}]))
         self.assertNotIn("10.3.0.0", file(rules=[rule(src_zone="VPN", dst_zone="MGMT", enabled=False)]))
+
+    def test_vpn_users(self):
+        keys = [base64.b64encode(bytes([n] * 32)).decode() for n in (1, 2, 3)]
+
+        def with_(users=({"name": "ana", "groups": ["family"]}, {"name": "ben"}), groups=({"name": "family", "networks": ["lan0"], "internet": True},), **more):
+            devices = [{"name": f"{user or 'old'}-{n}", "address": f"10.8.0.{n + 2}", "public_key": keys[n], **({"user": user} if user else {})} for n, user in enumerate(("ana", "ana", None))]
+            return lab(**{"vpn": {"address": "10.8.0.1/24", "endpoint": "203.0.113.7"}, "vpn_devices": devices, "vpn_users": list(users), "vpn_groups": list(groups), **more})
+
+        config = parse(with_())
+        first = int(ipaddress.IPv4Address("10.8.0.2"))
+        (access,) = config.vpn_access
+        self.assertEqual((access.users, access.source, access.networks, access.internet), (("ana",), ((first, first + 1),), ("lan0",), True))
+        self.assertEqual([d.user for d in config.vpn.devices], ["ana", "ana", None])
+        # A user who is off has no working key. The others stay.
+        off = parse(with_(users=[{"name": "ana", "groups": ["family"], "enabled": False}]))
+        self.assertEqual([d.name for d in off.vpn.devices], ["old-2"])
+        # Rules name users and user groups. One without a key is nobody, never everybody.
+        named = parse(with_(rules=[rule(name=n, src_zone="VPN", dst_zone="LAN", source=[n]) for n in ("ana", "family", "ben")]))
+        self.assertEqual([r.source for r in named.rules], [((first, first + 1),), ((first, first + 1),), ((0, 0),)])
+        self.assertEqual(parse(with_(groups=[{"name": "family"}, {"name": "empty", "networks": ["lan0"]}])).vpn_access[1].source, ((0, 0),))
+        self.rejects(with_(users=[]), "the VPN user 'ana' does not exist")
+        self.rejects(with_(users=[{"name": "ana", "groups": ["x"]}]), "the VPN user group 'x' does not exist")
+        self.rejects(with_(users=[{"name": "ana"}, {"name": "family"}]), "already uses this name")
+        self.rejects(with_(addresses=[{"name": "ana", "value": "10.1.0.5"}]), "already used by an address")
+        self.rejects(with_(address_groups=[{"name": "family", "members": ["10.1.0.5"]}]), "used twice")
+        for change, message in (({"networks": ["wan0"]}, "not one of your networks"), ({"networks": ["vpn0"]}, "not one of your networks"), ({"devices": ["02:00:00:00:00:01"]}, "hardware .MAC. address does not work"),
+                                ({"services": ["x"]}, "does not exist"), ({"internet": "yes"}, "internet"), ({"more": 1}, "more")):
+            self.rejects(with_(groups=[{"name": "family", **change}]), message)
+
+        ports = [{"name": n, "addresses": [a]} for n, a in (("lan0", "10.99.0.1/24"), ("mgmt0", "10.3.0.1/24"))]
+        text = [device_file(c, c.vpn.devices[n], "KEY", "SERVER", ports, False) for c in [parse(with_(groups=[{"name": "family", "networks": ["mgmt0"], "devices": ["10.2.0.9", "10.99.0.5"]}]))] for n in (0, 2)]
+        self.assertIn("AllowedIPs = 10.2.0.9/32, 10.3.0.0/24, 10.8.0.0/24, 10.99.0.0/24\n", text[0])
+        self.assertIn("AllowedIPs = 10.8.0.0/24, 10.99.0.0/24\n", text[1])
 
     def test_any_is_reserved(self):
         self.rejects(lab(rules=[rule(name="any")]), "reserved")

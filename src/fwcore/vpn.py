@@ -36,12 +36,16 @@ def device_file(config: Config, device: VpnDevice, private_key: str, server_key:
         networks = ["0.0.0.0/0", "::/0"]
     else:
         # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
+        groups = [access for access in config.vpn_access if device.user in access.users]
+        chosen = {name for access in groups for name in access.networks}
         zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
-        inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and config.interfaces[name] in zones}
+        inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and (config.interfaces[name] in zones or name in chosen)}
         inside |= {route.destination for route in config.routes if config.interfaces[route.interface] in zones}
         for port in interfaces:
-            if config.interfaces.get(port["name"]) in zones and port["name"] not in config.interface_addresses:
+            if (config.interfaces.get(port["name"]) in zones or port["name"] in chosen) and port["name"] not in config.interface_addresses:
                 inside |= {ipaddress.IPv4Interface(address).network for address in port["addresses"]}
+        single = {network for access in groups for first, last in access.destination for network in ipaddress.summarize_address_range(ipaddress.IPv4Address(first), ipaddress.IPv4Address(last))}
+        inside |= {network for network in single if not any(network.subnet_of(other) for other in inside)}
         networks = [str(network) for network in sorted(inside)]
     return "\n".join([
         "[Interface]",

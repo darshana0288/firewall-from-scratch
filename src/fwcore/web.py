@@ -37,6 +37,7 @@ _STATIC = Path(__file__).parent / "static"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/vpn.js": ("vpn.js", "text/javascript; charset=utf-8"),
     "/look.js": ("look.js", "text/javascript; charset=utf-8"),
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
@@ -387,11 +388,14 @@ class _Handler(BaseHTTPRequestHandler):
         draft = data.get("config")
         if not isinstance(draft, dict) or not isinstance(draft.get("vpn_devices"), list):
             raise ApplyError("Set up the VPN first")
-        device = {"name": data.get("name"), "address": data.get("address"), "public_key": public}
+        device = {"name": data.get("name"), "address": data.get("address"), "public_key": public, **({"user": data["user"]} if data.get("user") else {})}
         config = parse({**draft, "vpn_devices": [*draft["vpn_devices"], device]})
         if config.vpn is None:
             raise ApplyError("Turn the VPN on first")
-        text = device_file(config, config.vpn.devices[-1], key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"], data.get("everything") is True)
+        made = next((other for other in config.vpn.devices if other.name == device["name"]), None)
+        if made is None:
+            raise ApplyError("This user is turned off. Turn the user on first")
+        text = device_file(config, made, key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"], data.get("everything") is True)
         qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None
         self._json(200, {"device": device, "file": text, "qr": qr})
 

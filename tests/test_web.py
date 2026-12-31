@@ -148,6 +148,9 @@ class WebTest(unittest.TestCase):
         # A device that has a key keeps its private part to itself.
         own = self.post("/api/vpn/device", {**ask, "public_key": made["device"]["public_key"]})[1]
         self.assertEqual((own["qr"], own["device"]), (None, made["device"]))
+        users = {**self.config, "vpn_users": [{"name": "ana"}, {"name": "ben", "enabled": False}]}
+        self.assertEqual(self.post("/api/vpn/device", {**ask, "config": users, "user": "ana"})[1]["device"]["user"], "ana")
+        self.assertIn("Turn the user on first", self.post("/api/vpn/device", {**ask, "config": users, "user": "ben"})[1]["error"])
         for change, message in (({"address": "10.9.0.2"}, "not an address"), ({"name": "a b"}, "not a valid name"), ({"public_key": "x"}, "not a WireGuard public key"),
                                 ({"config": lab()}, "Set up the VPN first"), ({"config": None}, "Set up the VPN first"), ({"public_key": 5}, "not a WireGuard public key")):
             status, answer = self.post("/api/vpn/device", {**ask, **change})
@@ -425,7 +428,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/session", Cookie="__Host-fwcore=x; =;")[0], 200)
 
     def test_pages_and_headers(self):
-        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/dashboard.js", "use strict"), ("/devices.js", "use strict"), ("/look.js", "use strict"), ("/app.css", ":root")):
+        for path, text in (("/", "<!doctype html>"), ("/app.js", "use strict"), ("/dashboard.js", "use strict"), ("/devices.js", "use strict"), ("/look.js", "use strict"), ("/vpn.js", "use strict"), ("/app.css", ":root")):
             status, body = self.request("GET", path)
             self.assertEqual((status, text in body), (200, True))
             self.assertIn("default-src 'none'", self.reply.headers["Content-Security-Policy"])

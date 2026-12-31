@@ -1,3 +1,4 @@
+import base64
 import copy
 import shutil
 import subprocess
@@ -69,6 +70,22 @@ class CompilerTest(unittest.TestCase):
     def test_whole_internet_means_no_address_match(self):
         data = lab(addresses=[{"name": "all", "value": "0.0.0.0/0"}], rules=[rule(source=["all"])])
         self.assertIn('oifname { "wan0" } counter accept comment "rule r"', text(data))
+
+    def test_vpn_groups_reach_only_what_was_chosen(self):
+        key = lambda n: base64.b64encode(bytes([n] * 32)).decode()
+        more = {"vpn": {"address": "10.8.0.1/24", "endpoint": "vpn.example.com"}, "vpn_users": [{"name": "ana", "groups": ["staff", "web"]}, {"name": "ben", "groups": ["web"]}],
+                "vpn_devices": [{"name": n, "address": a, "public_key": key(k), "user": n} for k, (n, a) in enumerate((("ana", "10.8.0.2"), ("ben", "10.8.0.9")), 1)],
+                "services": [{"name": "rdp", "protocol": "tcp", "ports": [3389]}],
+                "vpn_groups": [{"name": "staff", "networks": ["lan0"], "devices": ["10.2.0.9"], "services": ["rdp"]}, {"name": "web", "internet": True}]}
+        out = text(lab(rules=[rule(name="stop", action="deny", src_zone="VPN", dst_zone="LAN")], outbound_nat=[], **more))
+        forward = chain(out, "forward")
+        self.assertIn('iifname "vpn0" ip saddr { 10.8.0.2 } oifname { "lan0" } tcp dport { 3389 } counter accept comment "vpn group staff"', forward)
+        self.assertIn('ip daddr { 10.2.0.9 } tcp dport { 3389 } counter accept comment "vpn group staff"', forward)
+        self.assertIn('iifname "vpn0" ip saddr { 10.8.0.2, 10.8.0.9 } oifname { "wan0" } counter accept comment "vpn group web"', forward)
+        self.assertLess(forward.index("rule stop"), forward.index("vpn group"))  # a rule can still block
+        self.assertIn('iifname "vpn0" ip saddr { 10.8.0.2, 10.8.0.9 } oifname { "wan0" } masquerade comment "vpn group web"', chain(out, "postrouting"))
+        self.assertNotIn("staff", chain(out, "postrouting"))
+        self.assertNotIn("vpn", text(lab(rules=[], outbound_nat=[], **{**more, "vpn": {**more["vpn"], "enabled": False}})))
 
     def test_vpn_is_open_on_the_internet_side_only(self):
         vpn = {"address": "10.8.0.1/24", "endpoint": "vpn.example.com", "port": 5000}

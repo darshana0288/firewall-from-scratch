@@ -33,10 +33,10 @@ The rules on the machine, the logins, and access from one zone to another.
 - A VLAN separates devices only if the switch assigns the numbers. On a port that accepts tagged traffic from devices, a device can choose its VLAN.
 - The VLAN of a device that was chosen on the page follows its hardware address, which a device can fake. When the firewall itself moves the devices, those on one cable still reach each other directly.
 - RADIUS is an old protocol with weak encryption (MD5). Keep the switches and the firewall on a network that others cannot listen to, such as MGMT. The service knows hardware addresses only, no passwords of people.
-- Who holds the settings file of a VPN device is that device. Delete the device on the page if a phone or laptop is lost. A device can also be added with a key it made itself, and then its private key never leaves it.
+- Whoever holds the settings file of a VPN key gets in as its user: there is no password or phone code on top. If a phone or laptop is lost, delete its key; if in doubt, turn the user off. A key can also be made by the device itself, and then its private key never leaves it.
 - The certificate for the page for blocked sites is off by default. Its key could sign for any site, and a device that trusts it would believe that. A constraint to blocked names is not possible, because the names change. So only the service `fwcore-page` can read the key, no backup holds it, and it should be installed only on your own devices.
 - The records of what was blocked show what people tried to open. They are off by default, only admins see them, and they are deleted after the chosen time.
-- A backup does not hold the private key of the VPN. After a restore on a new machine, every VPN device needs new settings.
+- A backup does not hold the private key of the VPN. After a restore on a new machine, every VPN user needs a new key.
 - WireGuard does not answer strangers, so its open port shows nothing to a port scan.
 - DHCP trusts what a device says about itself. A device can copy the hardware address of another one and so get its reserved address.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.

@@ -23,6 +23,8 @@ const macOf = (address) => (allDevices().find((d) => d.address === address) || {
 
 function covers(ref, address, mac = macOf(address)) {
   const group = draft.address_groups.find((g) => g.name === ref), named = draft.addresses.find((a) => a.name === ref);
+  if (draft.vpn_users.some((u) => u.name === ref)) return keysOf(ref).some((key) => key.address === address);
+  if (draft.vpn_groups.some((g) => g.name === ref)) return usersIn(ref).some((u) => covers(u.name, address, mac));
   if (group) return group.members.some((member) => member !== ref && covers(member, address, mac));
   if (named) return covers(named.value, address, mac);
   if (MAC.test(ref)) return Boolean(mac) && plainMac(ref) === mac;
@@ -35,6 +37,8 @@ const isOneDevice = (ref) => IP.test(ref) || MAC.test(ref);
 
 function shownDevice(ref) {
   if (draft.address_groups.some((g) => g.name === ref)) return `group ${ref}`;
+  if (draft.vpn_users.some((u) => u.name === ref)) return `VPN user ${ref}`;
+  if (draft.vpn_groups.some((g) => g.name === ref)) return `VPN user group ${ref}`;
   const device = MAC.test(ref) ? allDevices().find((d) => d.mac === plainMac(ref)) : null, name = IP.test(ref) ? nameOf(ref) : device ? nameOf(device.address) : ref;
   return name === ref ? ref : `${name} (${ref})`;
 }
@@ -47,6 +51,7 @@ function choices(by, { groups = true, names = true } = {}) {
   const note = (d) => [nameOf(d.address) !== d.address && d.address, by === "mac" ? d.mac : "", !nameOf(d.address).startsWith(d.maker || " ") && d.maker, d.online ? "Online" : ""].filter(Boolean).join(", ");
   return [
     ...(groups ? draft.address_groups.map((g) => ({ key: g.name, title: g.name, note: `${g.members.length} ${g.members.length === 1 ? "member" : "members"}`, kind: "Groups" })) : []),
+    ...(groups && by !== "mac" ? [...draft.vpn_users.map((u) => ({ key: u.name, title: u.name, note: countOf(keysOf(u.name).length, "key"), kind: "VPN users" })), ...draft.vpn_groups.map((g) => ({ key: g.name, title: g.name, note: countOf(usersIn(g.name).length, "user"), kind: "VPN user groups" }))] : []),
     ...(names ? draft.addresses.map((a) => ({ key: a.name, title: a.name, note: a.value, kind: "Saved addresses" })) : []),
     ...allDevices().filter((d) => by !== "mac" || d.mac).map((d) => ({ key: by === "mac" ? d.mac : d.address, title: nameOf(d.address), note: note(d), kind: "Devices on your network", device: d })),
   ];
@@ -109,9 +114,9 @@ function deviceBox(key, value, by = "ip", more = {}) {
 }
 
 // Many devices, with check boxes. use(list) hears about changes; in a form, FormData has them under the key.
-function devicePicker(key, chosen, { macs = true, groups = true, names = true, use = null, label = "Devices", offer = null, placeholder = "Search or type an address" } = {}) {
+function devicePicker(key, chosen, { macs = true, groups = true, names = true, use = null, label = "Devices" } = {}) {
   let list = [...chosen], by = "ip";
-  const chips = h("div", { className: "chips" }), box = input(key, { placeholder, ariaLabel: `${label}: search` });
+  const chips = h("div", { className: "chips" }), box = input(key, { placeholder: "Search or type an address", ariaLabel: `${label}: search` });
   const changed = () => { draw(); if (use) use(list); };
   const toggle = (ref) => { list = list.includes(ref) ? list.filter((other) => other !== ref) : [...list, ref]; changed(); };
   const draw = () => chips.replaceChildren(...list.map((ref) => h("span", { className: "chip" }, shownDevice(ref), h("input", { type: "hidden", name: key, value: ref }),
@@ -121,7 +126,7 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
     return IP.test(text) || RANGE.test(text) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
   };
   const add = (entry) => { box.value = ""; toggle(entry.key); };  // text that stays would count as one more device
-  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...(offer ? offer() : choices(by, { groups, names }))], add, (entry) => list.includes(entry.key));
+  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names })], add, (entry) => list.includes(entry.key));
   box.addEventListener("keydown", (e) => {
     const found = typed();
     if (e.key === "Enter" && !e.defaultPrevented) { e.preventDefault(); if (found.length && !list.includes(found[0].key)) add(found[0]); }
@@ -130,10 +135,8 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
   // Outside a form, a typed address counts when the field is left.
   if (use) box.addEventListener("change", () => { const found = typed(); if (found.length && !list.includes(found[0].key)) add(found[0]); });
   draw();
-  const picker = h("div", { className: "picker" }, chips, menu,
+  return h("div", { className: "picker" }, chips, menu,
     macs && h("label", { className: "check", "data-own": "" }, h("input", { type: "checkbox", onchange: (e) => { by = e.target.checked ? "mac" : "ip"; box.focus(); } }), "Add devices by hardware (MAC) address"));
-  picker.choose = (ref) => { if (!list.includes(ref)) toggle(ref); };
-  return picker;
 }
 const pickedDevices = (data, key) => [...new Set(data.getAll(key).flatMap((text) => text.split(",")).map((text) => text.trim()).filter(Boolean))];
 

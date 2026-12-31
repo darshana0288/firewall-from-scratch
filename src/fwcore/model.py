@@ -158,9 +158,25 @@ class Route:
 
 @dataclass(frozen=True)
 class VpnDevice:
+    """One key: the settings on one phone or computer. It can belong to a user."""
+
     name: str
     address: ipaddress.IPv4Address
     public_key: str
+    user: str | None = None
+
+
+@dataclass(frozen=True)
+class VpnAccess:
+    """What the users of one VPN user group reach. It counts after the rules, so a rule can still block something."""
+
+    name: str
+    users: tuple[str, ...]
+    source: tuple[Range, ...]
+    networks: tuple[str, ...]  # interfaces
+    destination: tuple[Range, ...]  # single devices, wherever they are inside
+    services: tuple[Service, ...]  # empty means any; it does not count for the internet
+    internet: bool
 
 
 @dataclass(frozen=True)
@@ -382,6 +398,7 @@ class Config:
     refuse_others: bool  # whether a switch hears "no" about a device without a VLAN
     routes: tuple[Route, ...]
     vpn: Vpn | None  # None also when it is switched off
+    vpn_access: tuple[VpnAccess, ...]
     network_services: dict[str, NetworkService]
     reservations: tuple[Reservation, ...]
     secure_dns: str | None  # the provider, instead of dns_servers
@@ -690,7 +707,58 @@ def _public_key(value, where: str) -> str:
     raise ConfigError(f"{where}: this is not a WireGuard public key (44 characters that end with '=')")
 
 
-def _vpn(item, devices, ports: dict[str, InterfaceAddress]) -> Vpn | None:
+NOBODY: Range = (0, 0)  # 0.0.0.0, which no device has. Without it, a user without keys would mean "any device".
+
+
+def _vpn_people(users, groups, devices) -> tuple[dict[str, tuple[Range, ...]], dict[str, bool], dict[str, list[str]]]:
+    """(addresses of every VPN user and VPN user group, which users are on, the users in each group)."""
+    names = [name for name, _, _ in _named(groups, "VPN user groups")]
+    members: dict[str, list[str]] = {name: [] for name in names}
+    keys: dict[str, list[Range]] = {}
+    on = {}
+    for name, item, label in _named(users, "VPN users"):
+        item = _fields(item, label, ("name",), {"groups": [], "enabled": True})
+        if name in members:
+            raise ConfigError(f"{label}: a VPN user group already uses this name")
+        for group in _list(item["groups"], f"{label}: groups"):
+            if not isinstance(group, str) or group not in members:
+                raise ConfigError(f"{label}: the VPN user group {group!r} does not exist")
+            if name not in members[group]:
+                members[group].append(name)
+        on[name], keys[name] = _bool(item["enabled"], f"{label}: enabled"), []
+    for _, item, label in _named(devices, "VPN devices"):
+        user = item.get("user")
+        if user is None:
+            continue
+        if not isinstance(user, str) or user not in keys:
+            raise ConfigError(f"{label}: the VPN user {user!r} does not exist")
+        address = int(_host(item.get("address"), label))
+        keys[user].append((address, address))
+    known = {name: merge(found) or (NOBODY,) for name, found in keys.items()}
+    for name, inside in members.items():
+        known[name] = merge(entry for user in inside for entry in keys[user]) or (NOBODY,)
+    return known, on, members
+
+
+def _vpn_access(groups, members: dict[str, list[str]], known: dict, services: dict, interfaces: dict[str, str]) -> tuple[VpnAccess, ...]:
+    found = []
+    for name, item, label in _named(groups, "VPN user groups"):
+        item = _fields(item, label, ("name",), {"networks": [], "devices": [], "services": [], "internet": False})
+        networks = []
+        for network in _list(item["networks"], f"{label}: networks"):
+            if not isinstance(network, str) or interfaces.get(network) not in ("LAN", "DMZ", "MGMT"):
+                raise ConfigError(f"{label}: {network!r} is not one of your networks")
+            if network not in networks:
+                networks.append(network)
+        destination, macs = _devices(item["devices"], known, f"{label}: devices")
+        if macs:
+            raise ConfigError(f"{label}: a hardware (MAC) address does not work here; choose the device by its IP address, and give it a fixed one")
+        found.append(VpnAccess(name, tuple(members[name]), known[name], tuple(networks), destination,
+                               _resolve(item["services"], services, f"{label}: services"), _bool(item["internet"], f"{label}: internet")))
+    return tuple(found)
+
+
+def _vpn(item, devices, on: dict[str, bool], ports: dict[str, InterfaceAddress]) -> Vpn | None:
     if item is None:
         if _list(devices, "VPN devices"):
             raise ConfigError("VPN devices: set up the VPN first")
@@ -704,14 +772,15 @@ def _vpn(item, devices, ports: dict[str, InterfaceAddress]) -> Vpn | None:
             raise ConfigError(f"VPN address: {address.network} overlaps the network of {iface}; the VPN needs its own network")
     found: list[VpnDevice] = []
     for name, entry, label in _named(devices, "VPN devices"):
-        entry = _fields(entry, label, ("name", "address", "public_key"), {})
-        device = VpnDevice(name, _usable(entry["address"], address, label), _public_key(entry["public_key"], label))
+        entry = _fields(entry, label, ("name", "address", "public_key"), {"user": None})
+        device = VpnDevice(name, _usable(entry["address"], address, label), _public_key(entry["public_key"], label), entry["user"])
         if device.address == address.ip:
             raise ConfigError(f"{label}: {address.ip} is the address of the firewall itself")
         for other in found:
             if device.address == other.address or device.public_key == other.public_key:
                 raise ConfigError(f"{label}: {other.name!r} already has the same address or key")
         found.append(device)
+    found = [device for device in found if device.user is None or on[device.user]]  # the keys of a user who is off do not work
     return Vpn(address, port, item["endpoint"], tuple(found)) if _bool(item["enabled"], "VPN enabled") else None
 
 
@@ -1130,6 +1199,8 @@ SECTIONS = {
     "vlan_switches": [],
     "vlan_others": "main",
     "vpn": None,
+    "vpn_groups": [],
+    "vpn_users": [],
     "vpn_devices": [],
     "network_services": {},
     "reservations": [],
@@ -1179,9 +1250,17 @@ def parse(data) -> Config:
         item = _fields(item, label, ("name", "value"), {})
         addresses[name] = (_device(item["value"], label),)
     single = {name for name, (value,) in addresses.items() if isinstance(value, str) or value[0] == value[1]}
+    # A rule or a template can name a VPN user or a VPN user group like any other address.
+    people, users_on, members = _vpn_people(top["vpn_users"], top["vpn_groups"], top["vpn_devices"])
+    for name in people:
+        if name in addresses:
+            raise ConfigError(f"VPN: the name {name!r} is already used by an address")
+    addresses.update(people)
     groups = {}
     for name, item, label in _named(top["address_groups"], "address_groups"):
         item = _fields(item, label, ("name", "members"), {})
+        if name in people:
+            raise ConfigError(f"The name {name!r} is used twice: by a VPN user or VPN user group, and by a group of devices. Choose another name")
         if name in addresses:
             raise ConfigError(f"{label}: an address already uses this name")
         groups[name] = _members(item["members"], addresses, f"{label}: members")
@@ -1285,7 +1364,8 @@ def parse(data) -> Config:
             raise ConfigError(f"backup connection: set the address of {name} on this page, automatic or with a gateway")
     network_services = _network_services(top["network_services"], interfaces, ports)
     reservations = _reservations(top["reservations"], network_services)
-    vpn = _vpn(top["vpn"], top["vpn_devices"], ports)
+    vpn = _vpn(top["vpn"], top["vpn_devices"], users_on, ports)
+    vpn_access = _vpn_access(top["vpn_groups"], members, addresses, services, interfaces)
     if vpn:
         if ("udp", vpn.port) in taken:
             raise ConfigError(f"VPN port: udp port {vpn.port} is already forwarded by {taken['udp', vpn.port]!r}")
@@ -1326,6 +1406,7 @@ def parse(data) -> Config:
         refuse_others=_choice(top["vlan_others"], "devices without a VLAN", ("main", "refuse")) == "refuse",
         routes=_routes(top["routes"], ports),
         vpn=vpn,
+        vpn_access=vpn_access,
         network_services=network_services,
         reservations=reservations,
         secure_dns=None if top["secure_dns"] is None else _choice(top["secure_dns"], "encrypted DNS", SECURE_DNS),

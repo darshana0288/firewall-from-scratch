@@ -225,6 +225,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    Not tried: a real switch or access point, many devices with much traffic, and an attack by someone from outside the project.
 13. 1.3.0~rc9 shows the next steps for a new VPN and for a VPN service, with a button for each step that is missing. The whole flow was tested in a browser with a stand-in for the kernel, and 30 web and service tests passed. The VPN page and its menu entry also show green, yellow or red, and link to the connected devices; every state was tested in the same way. New too: light, dark or system look, and colors for the terminal. All 19 pages were looked at in the dark look. Only the web page changed, with one more file to serve.
 14. 1.3.0~rc10 offers known devices and whole groups when devices are added to the VPN, and makes a group from the same window. Tested in a browser against the real web service, with a list of sample devices: a group with a member that was never seen, two devices with the same name, a group that was added before, and wrong input. Only the web page changed.
+15. 1.3.0~rc11 manages the VPN by people: users with labelled keys, and user groups that say what they reach. 224 unit and web tests passed, a new network test sends real traffic of three users and a key without a user through the rules, and the whole flow was tested in a browser: adding, renaming, turning off and deleting users and groups, and giving an old key to a user.
 
 ## Known limits
 

@@ -3,6 +3,7 @@
 Needs root. IPv6 tests are skipped without kernel support, unless
 FW_REQUIRE_IPV6=1 is set, which turns the skip into a failure.
 """
+import base64
 import os
 import subprocess
 import sys
@@ -65,6 +66,28 @@ class TrafficTest(NetLab):
         self.assertEqual((isolated(), neighbour()), ("blocked", "open"))
         self.assertBlocked("lan", "10.1.0.1", 443, source=SECOND_PC)
         self.assertOpen("lan", "10.1.0.1", 443, source=LAN)
+
+    def test_vpn_users_reach_what_their_group_allows(self):
+        """The LAN side stands in for the VPN: the rules know a user only by the interface and the address of the key."""
+        def people(*ana, **group):
+            data = lab(rules=[], outbound_nat=[], port_forwards=[], vpn={"address": "10.1.0.1/24", "endpoint": "vpn.example.com"},
+                       vpn_users=[{"name": "ana", "groups": list(ana)}, {"name": "ben"}], vpn_groups=[{"name": "staff", **group}],
+                       vpn_devices=[{"name": n, "address": a, "user": n, "public_key": base64.b64encode(bytes([k] * 32)).decode()} for k, (n, a) in enumerate((("ana", LAN), ("ben", SECOND_PC)), 1)])
+            data["interfaces"] = {name: zone for name, zone in data["interfaces"].items() if zone != "LAN"}
+            data["management"] = {"zones": ["MGMT"], "tcp_ports": [443]}
+            side = next(name for name, zone in LAB["interfaces"].items() if zone == "LAN")
+            run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(data)).replace('"vpn0"', f'"{side}"'))
+
+        dmz = next(name for name, zone in LAB["interfaces"].items() if zone == "DMZ")
+        people("staff", networks=[dmz])
+        self.check_all([(self.assertOpen, "lan", DMZ, 80), (self.assertBlocked, "lan", MGMT, 9999), (self.assertBlocked, "lan", WAN, 443), (self.assertBlocked, "lan", "10.1.0.1", 443)])
+        self.assertBlocked("lan", DMZ, 80, source=SECOND_PC)  # ben is in no group
+        people("staff", devices=[MGMT], internet=True)
+        self.check_all([(self.assertOpen, "lan", MGMT, 9999), (self.assertBlocked, "lan", DMZ, 80)])
+        self.assertOpen("lan", WAN, 443, seen=FW_WAN)
+        self.assertBlocked("lan", WAN, 443, source=SECOND_PC)
+        people(networks=[dmz], internet=True)  # a group without users lets nobody in
+        self.check_all([(self.assertBlocked, "lan", DMZ, 80), (self.assertBlocked, "lan", WAN, 443)])
 
     def test_a_device_by_its_hardware_address(self):
         mac = run(*inside("lan", "cat", "/sys/class/net/eth0/address")).stdout.strip()

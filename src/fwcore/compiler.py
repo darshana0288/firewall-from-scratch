@@ -93,6 +93,22 @@ def _forward_accept(config: Config, forward: PortForward) -> list[str]:
     return _emit(match, "accept", f"forward {forward.name}", log)
 
 
+def _vpn_access(config: Config, access) -> list[str]:
+    """What the users of a VPN user group reach. WireGuard ties each key to its address, so the address says who it is."""
+    if not config.zone_interfaces("VPN"):
+        return []
+    who, lines = f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }}', []
+    inside = [name for zone in ("LAN", "DMZ", "MGMT") for name in config.zone_interfaces(zone)]
+    for service in access.services or (None,):
+        if access.networks:
+            lines += _emit([f"{who} oifname {_names(list(access.networks))}", *_match_service(service)], "accept", f"vpn group {access.name}", None)
+        if access.destination and inside:
+            lines += _emit([f"{who} oifname {_names(inside)}", *_match_ip("daddr", access.destination), *_match_service(service)], "accept", f"vpn group {access.name}", None)
+    if access.internet and config.zone_interfaces("WAN"):
+        lines += _emit([f'{who} oifname {_names(config.zone_interfaces("WAN"))}'], "accept", f"vpn group {access.name}", None)
+    return lines
+
+
 def _guest(config: Config, guest: Guest) -> tuple[list[str], list[str]]:
     """Rules for a guest network: to the firewall itself, and through it."""
     inside = config.zone_interfaces(guest.zone)
@@ -432,6 +448,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
     # After the admin's rules, so a deny rule can restrict a port forward.
     for item in config.port_forwards:
         forward += _forward_accept(config, item)
+    for access in config.vpn_access:
+        forward += _vpn_access(config, access)
     forward += default_drop
 
     dnat, snat = [], []
@@ -471,6 +489,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = ()) 
                     f"meta nfproto ipv4 iifname {_names(inside)} oifname {_names(wan)} "
                     f'{target} comment "nat {item.name}"'
                 )
+        for access in config.vpn_access:
+            if access.internet and config.vpn:
+                snat.append(f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }} oifname {_names(wan)} masquerade comment "vpn group {access.name}"')
         for guest in config.guests:
             inside = config.zone_interfaces(guest.zone)
             if inside:

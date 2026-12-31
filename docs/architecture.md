@@ -108,6 +108,10 @@ The private key of the firewall is in `/etc/fwcore/vpn.key`, readable by root an
 the VPN is applied or a device is added. Versions and backups hold only public keys. The web app makes the key of a new
 device, shows it once inside the settings file and QR code, and keeps no copy.
 
+A key (`vpn_devices`) can belong to a user (`vpn_users`), and users are in user groups (`vpn_groups`). WireGuard accepts only the address of the key from each key, so the source address proves the user.
+The names of users and user groups therefore resolve to the addresses of their keys, wherever a rule can name an address. A user or group without a key resolves to 0.0.0.0, which no device can have, and never to "any".
+What a user group allows becomes accept rules after the rules of the admin and before the final drop. The keys of a user who is turned off are not given to WireGuard at all.
+
 ## DHCP and DNS
 
 For each inside port with a fixed address, the firewall can answer name lookups and give devices an address. It writes
