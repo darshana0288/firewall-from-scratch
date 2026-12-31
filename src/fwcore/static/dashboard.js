@@ -33,6 +33,9 @@ const MEASURES = {
   latency: { name: "Response time", show: milliseconds, least: 10, lines: [["Response time", "down", (r) => r[3]]] },
   loss: { name: "Packet loss", show: percent, least: 5, most: 100, lines: [["Packet loss", "down", (r) => r[4] ? r[5] / r[4] * 100 : null]] },
   connections: { name: "Connections", show: (n) => Math.round(n).toLocaleString(), least: 10, lines: [["Connections", "down", (r) => r[6]]] },
+  processor: { name: "Processor", show: percent, least: 10, most: 100, lines: [["Processor", "down", (r) => r[7] ?? null]] },
+  memory: { name: "Memory", show: percent, least: 10, most: 100, lines: [["Memory", "down", (r) => r[8] ?? null]] },
+  heat: { name: "Temperature", show: (n) => `${Math.round(n)} °C`, least: 40, lines: [["Temperature", "down", (r) => r[9] ?? null]] },
 };
 const isOutage = (row) => row[4] > 0 && row[5] === row[4];
 
@@ -131,14 +134,14 @@ function internetPart() {
   const { rows, step } = dash.series, what = MEASURES[measure], gone = rows.filter(isOutage).length, measured = rows.filter((r) => r[4] > 0).length;
   const box = chart({ series: dash.series, what, range: dashRange, bar: true }), [down, up] = [1, 2].map((n) => rows.reduce((sum, r) => sum + r[n], 0));
   return part("Internet", null, choice("Period", Object.entries(TIMES).map(([key, [text]]) => [key, text]), dashRange, (key) => { dashRange = key; refresh().catch(() => {}); }),
-    h("div", { className: "head" }, choice("Show", Object.entries(MEASURES).map(([key, { name }]) => [key, name]), measure, (key) => { measure = key; render(); }),
+    h("div", { className: "head" }, choice("Show", Object.entries(MEASURES).filter(([key]) => key !== "heat" || rows.some((r) => typeof r[9] === "number")).map(([key, { name }]) => [key, name]), measure, (key) => { measure = key; render(); }),
       what.lines.length > 1 && h("div", { className: "legend" }, what.lines.map(([name, color]) => h("span", {}, h("i", { className: `key ${color}` }), name)))),
     rows.length ? box : h("p", { className: "soft empty" }, "The firewall started measuring just now. The first point appears after a minute."),
     rows.length > 0 && h("dl", { className: "totals" }, [["Data in this period", amount(down + up)], ["Download", amount(down)], ["Upload", amount(up)], ["Internet worked", measured ? `${(Math.floor((1 - gone / measured) * 1000) / 10).toFixed(gone ? 1 : 0)}%` : "Not measured"]]
       .map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value)))),
     rows.length > 0 && h("p", { className: "soft" }, gone ? `The internet was gone for about ${lasting(gone * step)}, shown in red in the bar.` : "No outage in this period. Gray in the bar means that nothing was measured."),
-    rows.length > 0 && h("details", { className: "reading" }, h("summary", {}, "Show as a table"), h("div", { className: "scroll tall" }, simpleTable(["Time", "Download", "Upload", "Response time", "Packet loss", "Connections"],
-      [...rows].reverse().map((r) => [whenOf(r[0], dashRange), amount(r[1]), amount(r[2]), r[3] === null ? "" : milliseconds(r[3]), r[4] ? percent(r[5] / r[4] * 100) : "", r[6]])))));
+    rows.length > 0 && h("details", { className: "reading" }, h("summary", {}, "Show as a table"), h("div", { className: "scroll tall" }, simpleTable(["Time", "Download", "Upload", "Response time", "Packet loss", "Connections", "Processor", "Memory"],
+      [...rows].reverse().map((r) => [whenOf(r[0], dashRange), amount(r[1]), amount(r[2]), r[3] === null ? "" : milliseconds(r[3]), r[4] ? percent(r[5] / r[4] * 100) : "", r[6], typeof r[7] === "number" ? percent(r[7]) : "", typeof r[8] === "number" ? percent(r[8]) : ""])))));
 }
 
 /* ---------- the dashboard ---------- */
@@ -308,6 +311,7 @@ function alerts() {
     if (kind === "internet_back") return { time, what: "Internet back", detail: `It was gone for ${lasting(Number(detail)).toLowerCase()}.` };
     if (kind === "way_gone") return { time, what: "Connection failed", detail: `${detail} has no internet.` };
     if (kind === "way_back") return { time, what: "Connection back", detail: `${detail} has internet again.` };
+    if (kind === "hot") return { time, bad: true, what: "Machine too hot", detail: `${detail}. Check its fan and its place.` };
     const [mac, address, port] = JSON.parse(detail);
     return { time, what: "New device", address, detail: `${nameOf(address)} (${[nameOf(address) !== address && address, mac].filter(Boolean).join(", ")}) on ${networkName(port)}` };
   });

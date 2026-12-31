@@ -10,6 +10,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import select
 import socket
 import sqlite3
@@ -146,7 +147,7 @@ def _attributes(data: bytes) -> dict[int, bytes]:
     return found
 
 
-Flow = collections.namedtuple("Flow", "key source destination port up down")
+Flow = collections.namedtuple("Flow", "key source destination port up down protocol", defaults=(0,))
 
 
 def read_flow(data: bytes) -> Flow | None:
@@ -158,9 +159,10 @@ def read_flow(data: bytes) -> Flow | None:
     ip = _attributes(start.get(1, b""))
     if 1 not in ip or 2 not in ip:
         return None
-    port = int.from_bytes(_attributes(start.get(2, b"")).get(3, b""), "big")
+    kind_of = _attributes(start.get(2, b""))
+    port, protocol = (int.from_bytes(kind_of.get(kind, b""), "big") for kind in (3, 1))
     up, down = (int.from_bytes(_attributes(top[kind]).get(2, b""), "big") for kind in (9, 10))
-    return Flow((top.get(12, b""), top[1]), socket.inet_ntoa(ip[1]), socket.inet_ntoa(ip[2]), port, up, down)
+    return Flow((top.get(12, b""), top[1]), socket.inet_ntoa(ip[1]), socket.inet_ntoa(ip[2]), port, up, down, protocol)
 
 
 def _messages(data: bytes):
@@ -296,6 +298,8 @@ class Activity:
 _SCHEMA = """
 create table if not exists minutes (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
 create table if not exists tens (t integer primary key, down integer, up integer, latency real, sent integer, lost integer, connections integer);
+create table if not exists minutes_health (t integer primary key, cpu real, memory real, heat real);
+create table if not exists tens_health (t integer primary key, cpu real, memory real, heat real);
 create table if not exists events (t integer, kind text, detail text);
 create table if not exists known (mac text primary key, t integer);
 create table if not exists days (day text primary key, down integer, up integer);
@@ -323,6 +327,14 @@ class Database:
             db.execute("insert into days values (?, ?, ?) on conflict (day) do update set down = down + excluded.down, up = up + excluded.up", (day, down, up))
             for table, seconds in KEEP.items():
                 db.execute(f"delete from {table} where t < ?", (t - seconds,))  # noqa: S608  (names from KEEP)
+
+    def health(self, t: int, cpu: float | None, memory: float | None, heat: float | None) -> None:
+        with self._db as db:
+            db.execute("insert or replace into minutes_health values (?, ?, ?, ?)", (t, cpu, memory, heat))
+            ten = t // 600 * 600
+            db.execute("insert or replace into tens_health select ?, avg(cpu), avg(memory), max(heat) from minutes_health where t >= ? and t < ?", (ten, ten, ten + 600))
+            for table, seconds in KEEP.items():
+                db.execute(f"delete from {table}_health where t < ?", (t - seconds,))  # noqa: S608  (names from KEEP)
 
     def event(self, now: float, kind: str, detail: str = "") -> None:
         with self._db as db:
@@ -389,6 +401,8 @@ class Reader:
         now = int(self._clock())
         rows = self._ask(f"select t / ? * ?, sum(down), sum(up), avg(latency), sum(sent), sum(lost), max(connections) from {table} where t >= ? group by 1 order by 1",  # noqa: S608
                          step, step, (now - seconds) // step * step)
+        health = {t: rest for t, *rest in self._ask(f"select t / ? * ?, avg(cpu), avg(memory), max(heat) from {table}_health where t >= ? group by 1", step, step, (now - seconds) // step * step)}  # noqa: S608
+        rows = [[*row, *health.get(row[0], (None, None, None))] for row in rows]
         month = self._ask("select sum(down), sum(up) from days where day like ?", time.strftime("%Y-%m-", time.localtime(now)) + "%")
         return {"step": step, "from": (now - seconds) // step * step, "to": now, "rows": rows, "month": month[0] if month and month[0][0] is not None else [0, 0]}
 
@@ -429,6 +443,54 @@ def near(internet: set[str]) -> list[tuple[str, str, str]]:
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         log.warning("could not list the devices: %s", error)
         return []
+
+
+# --- the machine itself ---
+
+HOT, COOL = 90, 80  # degrees Celsius
+
+
+class Health:
+    """How busy the machine is: processor and memory in percent, and the highest temperature."""
+
+    def __init__(self, proc: Path = Path("/proc"), sensors: Path = Path("/sys/class")):
+        self._proc, self._sensors, self._last, self._hot = proc, sensors, None, False
+
+    def _processor(self) -> float | None:
+        try:
+            numbers = [int(word) for word in (self._proc / "stat").read_text(encoding="ascii").split("\n", 1)[0].split()[1:9]]
+        except (OSError, ValueError):
+            return None
+        idle, total = numbers[3] + numbers[4], sum(numbers)
+        last, self._last = self._last, (idle, total)
+        return None if last is None or total <= last[1] else round(100 * (1 - (idle - last[0]) / (total - last[1])), 1)
+
+    def _memory(self) -> float | None:
+        try:
+            found = dict(re.findall(r"^(MemTotal|MemAvailable): +([0-9]+)", (self._proc / "meminfo").read_text(encoding="ascii"), re.M))
+            return round(100 * (1 - int(found["MemAvailable"]) / int(found["MemTotal"])), 1)
+        except (OSError, KeyError, ZeroDivisionError):
+            return None
+
+    def _heat(self) -> float | None:
+        found = []
+        for path in [*self._sensors.glob("thermal/thermal_zone*/temp"), *self._sensors.glob("hwmon/hwmon*/temp*_input")]:
+            with contextlib.suppress(OSError, ValueError):
+                found.append(int(path.read_text(encoding="ascii")) / 1000)
+        found = [heat for heat in found if 0 < heat < 150]  # some sensors are not connected
+        return max(found, default=None)
+
+    def take(self) -> tuple[float | None, float | None, float | None]:
+        return self._processor(), self._memory(), self._heat()
+
+    def too_hot(self, heat: float | None) -> str | None:
+        """What to tell, once each time it gets too hot."""
+        if heat is not None and heat >= HOT and not self._hot:
+            self._hot = True
+            return f"{heat:.0f} degrees Celsius"
+        if heat is not None and heat < COOL:
+            self._hot = False
+        return None
 
 
 # --- the service ---
@@ -554,7 +616,8 @@ def serve(settings: str, places: str | None = None, failover: str | None = None,
     threading.Thread(target=ended_flows, args=(activity.ended,), daemon=True).start()
     speeds, days, stamp = collections.deque(maxlen=SAMPLES), 7, None
     last, last_time, next_count, gone = None, 0.0, 0.0, None
-    minute, down, up = int(time.time()) // 60 * 60, 0, 0
+    minute, down, up, machine = int(time.time()) // 60 * 60, 0, 0, Health()
+    machine.take()
     while True:
         now, clock = time.time(), time.monotonic()
         # Read again when the admin changed it.
@@ -589,6 +652,10 @@ def serve(settings: str, places: str | None = None, failover: str | None = None,
             if now >= minute + 60 or now < minute:
                 latency, sent, lost = pinger.take()
                 database.minute(minute, down, up, latency, sent, lost, connections)
+                busy = machine.take()
+                database.health(minute, *busy)
+                if hot := machine.too_hot(busy[2]):
+                    database.event(now, "hot", hot)
                 if sent and (lost == sent) != (gone is not None):
                     database.event(now, "internet_back", str(round(now - gone))) if gone else database.event(now, "internet_gone")
                     gone = None if gone else now

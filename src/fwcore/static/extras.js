@@ -37,7 +37,7 @@ const lineParts = () => wanPorts().length > 0 && [
   part("Speed of the internet line", "Calls, games and pages stay quick while somebody downloads or uploads something big, and all devices get a fair share. For this, the firewall must know how fast the line is. Turn it off if you want to measure the full speed of the line.", null,
     simpleTable(["Port", "Download", "Upload", ""], wanPorts().map((port) => {
       const line = draft.line_speeds[port];
-      return [port, line ? `${line.down} Mbit/s` : "Off", [line ? `${line.up} Mbit/s` : "", unapplied("line_speeds", port)], [button(line ? "Change" : "Turn on", () => editLine(port), "plain", { ariaLabel: `Speed of the line on ${port}` }),
+      return [port, line ? `${line.down} Mbit/s` : "Off", [line ? `${line.up} Mbit/s ` : "", unapplied("line_speeds", port)], [button(line ? "Change" : "Turn on", () => editLine(port), "plain", { ariaLabel: `Speed of the line on ${port}` }),
         line && button("Turn off", () => { const { [port]: _, ...rest } = draft.line_speeds; draft.line_speeds = rest; save(); }, "plain danger", { ariaLabel: `Do not limit the line on ${port}` })]];
     }), "")),
   (Object.keys(draft.line_speeds).length > 0 || draft.priorities.length > 0) && part("What goes first", "For uploads, when the line is full. Video calls and games go first, backups go last. The first match from the top counts.",

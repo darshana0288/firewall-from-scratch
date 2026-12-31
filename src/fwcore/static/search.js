@@ -5,7 +5,7 @@
 // For each page the title of its parts, and other words people use for them. A test compares the titles with the pages.
 const FINDABLE = {
   Dashboard: ["home overview start status", {
-    "Internet": "speed test bandwidth upload download latency ping provider isp", "Warnings": "problems", "Kinds of devices": "phones laptops", "Latest alerts": "",
+    "Internet": "speed test bandwidth upload download latency ping provider isp cpu processor memory ram temperature graph", "Warnings": "problems", "Kinds of devices": "phones laptops", "Latest alerts": "",
     "Devices using the most data": "top usage bandwidth", "Top apps": "usage", "Top sites": "usage websites", "Ads and trackers blocked today": "", "Blocked by the rules": "denied dropped" }],
   Activity: ["websites sites apps usage history traffic tracking monitor", { "Apps": "usage", "Sites": "websites visited", "Traffic": "chart data", "Networks": "turn on record days keep" }],
   Devices: ["clients computers phones online offline name picture", {}],

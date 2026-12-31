@@ -16,7 +16,7 @@ from .compiler import TABLE
 
 ADMIN_SECONDS = 5 * 60  # after the password and phone code
 MOST_TEXT = 60_000
-SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service", "vlans": "fwcore-vlans.service"}
+SERVICES = {"dns": "fwcore-dns.service", "filter": "fwcore-filter.service", "encrypted-dns": "fwcore-secure-dns.service", "monitor": "fwcore-monitor.service", "block-page": "fwcore-page.service", "vlans": "fwcore-vlans.service", "time": "fwcore-local.service", "notices": "fwcore-report.service"}
 _HOST = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?)*")
 
 
@@ -128,7 +128,62 @@ def lookup(name: str) -> str:
     return "\n".join([name, *(f"  {address}" for address in found)])
 
 
+def reach(host: str, number: str = "443") -> str:
+    if not number.isdigit() or not 1 <= int(number) <= 65535:
+        raise TerminalError("Choose a port from 1 to 65535. For example: reach google.com 443")
+    address, start = _address(host), time.monotonic()
+    try:
+        socket.create_connection((address, int(number)), 5).close()
+    except ConnectionRefusedError:
+        return f"{host} ({address}) answers, but nothing listens on TCP port {number}."
+    except OSError:
+        return f"No answer from {host} ({address}) on TCP port {number}. A firewall may block it, or the machine is off."
+    return f"TCP port {number} of {host} ({address}) is open. It answered in {(time.monotonic() - start) * 1000:.0f} ms."
+
+
 # --- looking at this machine ---
+
+CAPTURE_SECONDS, CAPTURE_PACKETS = 10, 60
+_PROTOCOLS = {1: "icmp", 6: "tcp", 17: "udp", 47: "gre", 50: "esp"}
+
+
+def connections(host: str = "") -> str:
+    """The open connections, those with the most data first."""
+    if host and not re.fullmatch(r"[0-9.]{7,15}", host):
+        raise TerminalError("Type the address of a device. For example: connections 192.168.50.10")
+    flows = [flow for flow in monitor.open_flows() if not host or host in (flow.source, flow.destination)]
+    flows.sort(key=lambda flow: -flow.down - flow.up)
+    lines = [f"{_PROTOCOLS.get(flow.protocol, flow.protocol):<5}{flow.source:<17}{flow.destination}:{flow.port}".ljust(46) + f"{flow.down:>14,} down {flow.up:>13,} up" for flow in flows[:100]]
+    return "\n".join([f"{len(flows)} open connections, in bytes" + (", the 100 largest" if len(flows) > 100 else ""), *lines])
+
+
+def capture(port: str, *words: str) -> str:
+    """The packets on a port, as tcpdump shows them. Only for a few seconds, and only their headers."""
+    if port not in {name for _, name in socket.if_nameindex()}:
+        raise TerminalError(f"There is no port {port}. Type interfaces to see them.")
+    wanted = []
+    for word in words[:4]:
+        if re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", word):
+            wanted.append(f"host {word}")
+        elif re.fullmatch(r"[0-9]{1,5}", word) and 0 < int(word) < 65536:
+            wanted.append(f"port {word}")
+        elif word in ("tcp", "udp", "icmp", "arp"):
+            wanted.append(word)
+        else:
+            raise TerminalError(f"{word!r} is not an address, a port number, or tcp, udp, icmp or arp. For example: capture {port} 192.168.50.10 443")
+    try:
+        # -Z root: the service has no right to become another user. It has few rights anyway.
+        process = subprocess.Popen(["tcpdump", "-Z", "root", "-nn", "-l", "-q", "-s", "128", "-c", str(CAPTURE_PACKETS), "-i", port, " and ".join(wanted)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    except FileNotFoundError:
+        raise TerminalError("tcpdump is not installed on this machine. Run there: sudo apt install tcpdump") from None
+    try:
+        shown, said = process.communicate(timeout=CAPTURE_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        shown, said = process.communicate(timeout=5)
+    if process.returncode and not shown and "packets captured" not in said:
+        raise TerminalError(said.strip()[-300:] or "That did not work.")
+    return shown or f"No such packet passed {port} in {CAPTURE_SECONDS} seconds."
 
 
 def log_lines(count: str = "30") -> str:
@@ -185,6 +240,8 @@ COMMANDS = {
     "ping": Command("ping google.com", "Does this name or address answer, and how fast", ping),
     "trace": Command("trace google.com", "The routers on the way there", trace, here=True),
     "lookup": Command("lookup google.com", "The addresses behind a name", lookup, here=True),
+    "reach": Command("reach google.com 443", "Is this TCP port open", reach, here=True),
+    "connections": Command("connections 192.168.50.10", "The open connections, of all devices or of one", connections),
     "interfaces": Command("interfaces", "The network ports and their addresses", lambda: _tool("ip", "-br", "-4", "addr")),
     "routes": Command("routes", "Where traffic goes", lambda: _tool("ip", "-4", "route")),
     "neighbors": Command("neighbors", "The devices that this machine talked to", lambda: _tool("ip", "-4", "neigh")),
@@ -194,6 +251,7 @@ COMMANDS = {
     "memory": Command("memory", "Memory in use", lambda: _tool("free", "-h")),
     "disk": Command("disk", "Space on the disk", lambda: _tool("df", "-h", "/")),
     "rules": Command("rules", "The active nftables rules of the firewall", lambda: _tool("nft", "list", "table", "inet", TABLE), admin=True, warning="This shows all rules, also the names and addresses in them. It changes nothing."),
+    "capture": Command("capture eth2 443", f"The packets on a port for {CAPTURE_SECONDS} seconds. You can add an address, a port number, tcp, udp, icmp or arp", capture, admin=True, warning="This shows who talks to whom on this port. It changes nothing."),
     "restart": Command("restart dns", f"Restart one part: {', '.join(SERVICES)}", restart, admin=True, warning="This part stops for a few seconds. With dns, encrypted-dns or filter, sites do not open during that time."),
     "renew": Command("renew eth0", "Ask for a new address on a port with an automatic one", renew, admin=True, warning="The address of this port can change. If you reach this page through it, the page can lose contact."),
     "end-connections": Command("end-connections", "End every open connection", _end_connections, admin=True, warning="Calls, downloads and games of all devices are interrupted for a moment."),

@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from base64 import b64encode
 from pathlib import Path
+from unittest import mock
 
-from fwcore import diff, lists, local, reporter, services
+from fwcore import diff, lists, local, monitor, reporter, services, terminal
 from fwcore.compiler import compile_config
 from fwcore.model import ConfigError, parse
 from tests.test_model import lab
@@ -194,6 +195,40 @@ class EdgeTest(unittest.TestCase):
         notices.test(500)
         notices.once(500)
         self.assertEqual(len(sent), 5)
+
+    def test_how_busy_the_machine_is(self):
+        for name in ("thermal/thermal_zone0", "hwmon/hwmon1"):
+            (self.folder / name).mkdir(parents=True)
+        (self.folder / "stat").write_text("cpu  100 0 100 800 0 0 0 0 0 0\n")
+        (self.folder / "meminfo").write_text("MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable:   250 kB\n")
+        (self.folder / "thermal/thermal_zone0/temp").write_text("48000\n")
+        (self.folder / "hwmon/hwmon1/temp2_input").write_text("-274000\n")
+        machine = monitor.Health(self.folder, self.folder)
+        self.assertEqual(machine.take(), (None, 75.0, 48.0))
+        (self.folder / "stat").write_text("cpu  175 0 100 825 0 0 0 0 0 0\n")
+        self.assertEqual(machine.take()[0], 75.0)
+        self.assertEqual([machine.too_hot(heat) for heat in (None, 89, 91, 95, 85, 91, 70, 92)], [None, None, "91 degrees Celsius", None, None, None, None, "92 degrees Celsius"])
+        database = monitor.Database(self.folder)
+        for n in range(20):
+            database.minute(1_800_000_000 + n * 60, 1, 1, 5.0, 1, 0, 1)
+            database.health(1_800_000_000 + n * 60, n, 50.0, None)
+        rows = monitor.Reader(self.folder, self.folder, lambda: 1_800_001_200).series("hour")["rows"]
+        self.assertEqual((len(rows), rows[3][7:]), (20, [3.0, 50.0, None]))
+        self.assertEqual(monitor.Health(self.folder / "x", self.folder / "x").take(), (None, None, None))
+
+    def test_commands_for_finding_faults(self):
+        flows = [monitor.Flow(1, "10.1.0.5", "1.1.1.1", 443, 5, 9000, 6), monitor.Flow(2, "10.1.0.6", "9.9.9.9", 53, 5, 1, 17)]
+        with mock.patch.object(monitor, "open_flows", return_value=flows):
+            self.assertRegex(terminal.run("connections"), r"(?s)^2 open.*tcp  10.1.0.5 +1.1.1.1:443 +9,000 down +5 up\nudp")
+            self.assertNotIn("9.9.9.9", terminal.run("connections 10.1.0.5"))
+        for text in ("capture nowhere", "capture lo -w", "capture lo 99999", "capture lo host", "connections all", "reach google.com 0", "reach -x 1"):
+            with self.assertRaises(terminal.TerminalError):
+                terminal.run(text)
+        self.assertIn("nothing listens", terminal.run("reach 127.0.0.1 1"))
+        with mock.patch("subprocess.Popen") as run:
+            run.return_value.communicate.return_value, run.return_value.returncode = ("IP a > b", ""), 0
+            self.assertEqual(terminal.run("capture lo 10.1.0.5 443 tcp"), "IP a > b")
+            self.assertEqual(run.call_args[0][0][-2:], ["lo", "host 10.1.0.5 and port 443 and tcp"])
 
     def test_lines_for_syslog(self):
         line = reporter.line_of({"__REALTIME_TIMESTAMP": "1700000000123456", "PRIORITY": "4", "MESSAGE": "a\nb", "SYSLOG_IDENTIFIER": "kernel", "_TRANSPORT": "kernel"}, "fw")

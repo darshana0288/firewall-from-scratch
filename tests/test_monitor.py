@@ -42,7 +42,7 @@ class MachineTest(unittest.TestCase):
         ip = part(0x8001, part(1, bytes([10, 1, 0, 10])) + part(2, bytes([151, 101, 1, 1])))
         whole = part(0x8001, ip + part(0x8002, part(1, b"\6") + part(3, struct.pack("!H", 443)))) + part(0x8009, number(500)) + part(0x800A, number(90_000)) + part(12, b"\0\0\0\7")
         flow = read_flow(whole)
-        self.assertEqual(flow[1:], (PC, SERVER, 443, 500, 90_000))
+        self.assertEqual(flow[1:], (PC, SERVER, 443, 500, 90_000, 6))
         for bad in (b"", b"\0", whole[:20], bytes(40), part(1, b"")):
             self.assertIsNone(read_flow(bad))
 
@@ -116,7 +116,7 @@ class DatabaseTest(unittest.TestCase):
         for n in range(20):
             data.minute(NOW - 1200 + n * 60, 100, 10, 20.0 if n < 10 else None, 6, 0 if n < 10 else 6, n)
         hour = self.reader.series("hour")
-        self.assertEqual((len(hour["rows"]), hour["rows"][0], hour["month"]), (20, (NOW - 1200, 100, 10, 20.0, 6, 0, 0), (2000, 200)))
+        self.assertEqual((len(hour["rows"]), hour["rows"][0], hour["month"]), (20, [NOW - 1200, 100, 10, 20.0, 6, 0, 0, None, None, None], (2000, 200)))
         self.assertEqual(sum(row[1] for row in self.reader.series("week")["rows"]), 2000)
         self.assertEqual(self.reader.series("month")["rows"][-1][6], 19)
         with self.assertRaises(Exception):  # noqa: B017
