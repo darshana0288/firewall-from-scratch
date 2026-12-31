@@ -281,7 +281,7 @@ print(json.dumps(keep) + ", " + json.dumps("other_firewalls") + ": [" + json.dum
  "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}, $phone],
  "port_logins": {"pp0": {"method": "peap", "user": "me", "secret": "$login"}},
  "openvpn_sites": [{"name": "office", "networks": ["10.31.0.0/16"], "ours": ["dev0"], "profile": "$office"}],
- "watched_by": $watch,
+ "watched_by": $watch, "settings_given": ["filter", "names"], "settings_from": {"firewall": "itself", "parts": ["filter", "names"]}, "dns_names": [{"name": "nas", "address": "192.168.78.10"}],
  "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080, "more": ["192.168.78.11"]}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
 EOF
@@ -324,6 +324,12 @@ for _ in range(30):
     if found and found["itself"]["ok"]: break
     time.sleep(2)
 assert found["itself"]["found"]["version"] and found["itself"]["found"]["warnings"] >= 0'
+    check "its settings are read, and nothing wrong is taken over" asks 'import time
+for _ in range(30):
+    found = ask("others")["itself"].get("settings"); print(found)
+    if found: break
+    time.sleep(2)
+assert found["problem"] == "ad blocking is off there" and found["time"] is None'
     check "the other firewall is asked" asks 'found = ask("vpn"); print(found["ipsec"]); assert "branch" in str(found["ipsec"])'
     check "Suricata works with the public rules" inspects; cat check.log | cut -c1-600 | tail -20
     cat > pair.json <<EOF

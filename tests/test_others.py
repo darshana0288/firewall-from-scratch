@@ -58,6 +58,16 @@ class OthersTest(unittest.TestCase):
         with mock.patch("http.client.HTTPSConnection.request") as request, self.assertRaisesRegex(others.OtherError, "another certificate"):
             others.ask({**entry, "certificate": PRINT}, found["token"])
         request.assert_not_called()  # the token never goes to somebody else
+        # Its settings, only after somebody chose what to give.
+        with self.assertRaisesRegex(others.OtherError, "gives no settings"):
+            others.ask_settings(entry, found["token"])
+        config = {**config, "settings_given": ["filter", "names"], "dns_names": [{"name": "nas", "address": "10.10.10.60"}]}
+        self.assertTrue(engine.apply(json.dumps(config), 60, who={"user": "a", "source": "b"}, keep_harmless=True)["keeps"])
+        time.sleep(1.6)
+        engine.tick()
+        self.assertEqual(others.ask_settings(entry, found["token"]), {"filter": None, "names": config["dns_names"]})
+        with self.assertRaisesRegex(others.OtherError, "does not count"):
+            others.ask_settings(entry, "x" * 43)
         server.shutdown()
         server.server_close()
         with self.assertRaisesRegex(others.OtherError, "nothing answers"):
@@ -95,6 +105,65 @@ class OthersTest(unittest.TestCase):
                 parse(lab(other_firewalls=[{**good, **change}]))
         with self.assertRaisesRegex(ConfigError, "make a new one"):
             parse(lab(watched_by="x"))
+        with self.assertRaisesRegex(ConfigError, "add this firewall first"):
+            parse(lab(settings_from={"firewall": "office", "parts": ["dns"]}))
+        with self.assertRaisesRegex(ConfigError, "choose what"):
+            parse(lab(other_firewalls=[good], settings_from={"firewall": "office", "parts": []}))
+        chosen = json.loads(reporter.render(parse(lab(other_firewalls=[good], settings_from={"firewall": "office", "parts": ["dns"]})))[reporter.REPORT_FILE])
+        self.assertEqual(chosen["settings_from"], "office")
+
+    def test_settings_of_another_firewall(self):
+        kernel, clock = FakeKernel(), [1000.0]
+        engine = Engine(Store(self.folder / "state"), kernel, clock=lambda: clock[0], audit=Audit(self.folder / "audit.log"))
+        office = {"name": "office", "address": "192.168.70.1", "certificate": PRINT, "secret": SECRET}
+        service = {"lan0": {}}
+        config = lab(interface_addresses={"lan0": {"mode": "static", "address": "192.168.50.1/24"}}, network_services=service, dns_servers=["1.1.1.1"], other_firewalls=[office],
+                     dns_filter={"networks": ["lan0"], "block": ["old.simpleit.nyc"], "allow_for": []}, settings_from={"firewall": "office", "parts": ["filter", "names", "page"]})
+        kernel.ports["lan0"] = ["192.168.50.1/24"]
+        who = {"user": "a", "source": "b"}
+        token = engine.apply(json.dumps(config), 60, who=who)["token"]
+        kernel.other_firewalls = lambda: {"office": {"ok": True}}
+
+        def later():
+            clock[0] += 10
+            engine.tick()
+            engine.follow_settings()
+            clock[0] += 10
+            engine.tick()
+            engine.follow_settings()
+            state = engine._store.state()
+            self.assertIsNone(state.pending)
+            return state.confirmed, json.loads(engine._store.read(state.confirmed)), engine.others()["office"].get("settings", {}).get("problem")
+        engine.follow_settings()  # nothing while a change waits
+        clock[0] += 5
+        engine.tick()
+        clock[0] += 1
+        engine.confirm(token, clock[0], who)
+        self.assertEqual(later()[0], 1)  # nothing came yet
+        theirs = {"lists": ["ads"], "allow": [], "block": ["games.simpleit.nyc"], "apps": [], "safe": [], "networks": ["eth9"], "skip": ["kids"]}
+        given = {"filter": theirs, "names": [{"name": "nas", "address": "10.10.10.60"}], "page": "Ask Ana", "rules": [], "dns": "quad9"}
+        kernel.given = {"firewall": "office", "problem": None, "given": given}
+        version, now, problem = later()
+        self.assertEqual((version, now["dns_filter"]["block"], now["dns_filter"]["networks"], now["dns_names"]), (2, ["games.simpleit.nyc"], ["lan0"], given["names"]))
+        self.assertEqual({key: now.get(key) for key in config if key not in ("dns_filter",)}, {key: config[key] for key in config if key != "dns_filter"})  # nothing else, whatever it sends
+        self.assertNotIn("skip", now["dns_filter"])
+        self.assertNotIn("secure_dns", now)  # nobody chose it here
+        self.assertIn("off here", problem)
+        self.assertEqual(later()[0], 2)  # and that is all
+        # Nonsense changes nothing, and is not tried again and again.
+        for bad in ({"names": [5, {"x": 1}]}, {"names": [{"name": "a b", "address": "x"}]}, {"names": "x"}, {"filter": {"block": [{}]}}, {"filter": {"lists": 5}}, {"names": {"a": 1}}):
+            with self.subTest(bad):
+                kernel.given = {**kernel.given, "given": {**given, **bad}}
+                version, _, problem = later()
+                self.assertEqual(version, 2)
+                self.assertTrue(problem)
+        kernel.given = {"firewall": "office", "problem": "it gives no settings", "given": None}
+        self.assertEqual(later()[::2], (2, "it gives no settings"))
+        kernel.given = {"firewall": "cabin", "problem": None, "given": {"names": []}}  # from the settings before
+        self.assertEqual(later()[0], 2)
+        kernel.given = {"firewall": "office", "problem": None, "given": {**given, "names": []}}
+        self.assertEqual((later()[0], later()[1]["dns_names"]), (3, []))
+        self.assertIn("firewall office", str([entry["user"] for entry in engine.audit_read(20)]))
 
 
 if __name__ == "__main__":

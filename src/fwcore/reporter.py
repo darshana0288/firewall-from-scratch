@@ -31,7 +31,7 @@ from .model import Config
 from .store import write_file
 
 REPORT_FILE = "report.json"
-OTHERS_FILE = "others.json"
+OTHERS_FILE, GIVEN_FILE = "others.json", "settings.json"
 SECRETS = Path("/etc/fwcore/secrets")
 STANDBY = Path("/run/fwcore-pair/standby")  # see pair.py
 RUN = Path("/run/fwcore-report")
@@ -51,6 +51,8 @@ def render(config: Config) -> dict[str, str]:
         chosen["backup"] = vars(config.auto_backup)
     if config.other_firewalls:
         chosen["others"] = [vars(entry) for entry in config.other_firewalls]
+    if config.settings_from:
+        chosen["settings_from"] = config.settings_from.firewall
     return {REPORT_FILE: json.dumps(chosen, indent=2) + "\n"}
 
 
@@ -378,14 +380,18 @@ class Backups:
 # --- other firewalls ---
 
 
-def _watch(entries: list[dict], said: collections.deque, run: Path, state: Path) -> None:
+def _watch(entries: list[dict], said: collections.deque, run: Path, state: Path, settings_from: str | None = None) -> None:
     """Does not return."""
     found = others.Others(entries, state, _secret)
+    if settings_from is None:
+        (run / GIVEN_FILE).unlink(missing_ok=True)
     while True:
         if not STANDBY.exists():  # of two firewalls, the one that works does it
             now = time.time()
             said.extend((now, text) for text in found.once(now))
             write_file(run / OTHERS_FILE, json.dumps(found.status), 0o640)
+            if settings_from is not None:
+                write_file(run / GIVEN_FILE, json.dumps(found.settings(settings_from)), 0o640)
         time.sleep(others.SECONDS)
 
 
@@ -458,7 +464,7 @@ def serve(settings: str, run: Path = RUN, state: Path = STATE) -> None:
     said: collections.deque = collections.deque(maxlen=200)
     (run / OTHERS_FILE).unlink(missing_ok=True)
     if chosen.get("others"):
-        threading.Thread(target=_watch, args=(chosen["others"], said, run, state), daemon=True).start()
+        threading.Thread(target=_watch, args=(chosen["others"], said, run, state, chosen.get("settings_from")), daemon=True).start()
     looked, before = 0.0, None
     wake = threading.Event()  # the button "Send a test"
     signal.signal(signal.SIGUSR1, lambda *_: wake.set())

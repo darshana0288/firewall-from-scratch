@@ -157,7 +157,7 @@ const addressListPart = () => part("Address lists", "Lists of addresses from the
 /* ---------- DNS ---------- */
 
 const namePart = () => part("Your own names", "Give a server or printer in your network a name that all your devices understand, for example nas or cloud.home.lan. It also works in place of a name on the internet.", button("Add name", () => edit("dns_names")),
-  table("dns_names", [["Name", (n) => n.name], ["Address", (n) => shownDevice(n.address)], ["Names under it", (n) => n.everything ? "Also go there" : ""]], "None yet. Devices with a fixed address have a name already."));
+  takenNote("names"), table("dns_names", [["Name", (n) => n.name], ["Address", (n) => shownDevice(n.address)], ["Names under it", (n) => n.everything ? "Also go there" : ""]], "None yet. Devices with a fixed address have a name already."));
 const dnssecField = () => h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.dnssec, onchange: (e) => { draft.dnssec = e.target.checked; save(); } }),
   h("span", {}, "Check signed answers (DNSSEC)", h("br", {}), h("small", { className: "soft" }, "Refuses forged answers for the sites that sign theirs. It needs one of the encrypted servers above, or a server that supports it")), unapplied("dnssec"));
 

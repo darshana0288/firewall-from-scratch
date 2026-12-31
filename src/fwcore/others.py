@@ -18,12 +18,13 @@ import ssl
 import time
 from pathlib import Path
 
+from . import shared
 from .store import write_file
 
 PATH = "/api/watched"
 SECONDS = 30  # between two looks
 GONE_AFTER = 4  # looks without an answer. An update of the other firewall takes less
-LONGEST, PATIENCE = 20_000, 8
+LONGEST, LONGEST_SETTINGS, PATIENCE = 20_000, 1_000_000, 8
 log = logging.getLogger("fwcore")
 
 
@@ -61,6 +62,20 @@ def clean(data) -> dict:
 
 
 def ask(entry: dict, token: str, patience: float = PATIENCE) -> dict:
+    return clean(_get(entry, token, PATH, LONGEST, patience))
+
+
+def ask_settings(entry: dict, token: str, patience: float = PATIENCE) -> dict:
+    """What it gives to others. Nobody checked it yet."""
+    found = _get(entry, token, shared.PATH, LONGEST_SETTINGS, patience)
+    if not isinstance(found, dict):
+        raise OtherError("its answer cannot be read")
+    if not found:
+        raise OtherError("it gives no settings. Choose there what others may take over")
+    return found
+
+
+def _get(entry: dict, token: str, path: str, longest: int, patience: float):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the fingerprint says more, and it is checked before the token goes out
     connection = http.client.HTTPSConnection(entry["address"], entry["port"], timeout=patience, context=context)
@@ -69,17 +84,17 @@ def ask(entry: dict, token: str, patience: float = PATIENCE) -> dict:
         connection.connect()
         if not hmac.compare_digest(hashlib.sha256(connection.sock.getpeercert(True) or b"").hexdigest(), entry["certificate"]):
             raise OtherError("another certificate than the one in the code. If that firewall was set up anew, make a new code there")
-        connection.request("GET", PATH, headers={"Authorization": f"Bearer {token}", "User-Agent": "firewall"})
+        connection.request("GET", path, headers={"Authorization": f"Bearer {token}", "User-Agent": "firewall"})
         reply, body = connection.getresponse(), b""
-        while part := reply.read1(4096):
+        while part := reply.read1(65536):
             body += part
-            if len(body) > LONGEST or time.monotonic() > end:
+            if len(body) > longest or time.monotonic() > end:
                 raise OtherError("its answer is too long")
         if reply.status in (401, 403):
             raise OtherError("the code does not count there any more. Make a new one there")
         if reply.status != 200:
             raise OtherError(f"it answered with the error {reply.status}. Does it have the same version?")
-        return clean(json.loads(body))
+        return json.loads(body)
     except (ValueError, http.client.HTTPException) as error:
         raise error if isinstance(error, OtherError) else OtherError("its answer cannot be read") from None
     except socket.gaierror:
@@ -106,6 +121,14 @@ class Others:
             return self._ask(entry, self._secret(entry["secret"])), None
         except ValueError as error:
             return {}, str(error)
+
+    def settings(self, name: str, asking=ask_settings) -> dict:
+        """The settings that this one gives, for the helper, which checks and uses them."""
+        entry = next(entry for entry in self._entries if entry["name"] == name)
+        try:
+            return {"firewall": name, "problem": None, "given": asking(entry, self._secret(entry["secret"]))}
+        except ValueError as error:
+            return {"firewall": name, "problem": str(error), "given": None}
 
     def once(self, now: float) -> list[str]:
         """Look at all of them once. Returns what to tell."""

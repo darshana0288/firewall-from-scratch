@@ -187,6 +187,13 @@ One firewall can show how your firewalls at other places are, and tell you when 
 
 The one that asks must be allowed to reach the page of the other one. The best way is a VPN between the two. Do not open the page to the internet for this. The code only lets the other firewall read a few numbers. To end it, choose **Stop** on the firewall that is watched.
 
+**The same settings on several firewalls.** Set them once, on one firewall:
+
+1. On that firewall, open **Other firewalls**, tick under **Settings for other firewalls** what it gives, and apply. Whoever has its code can then read these settings too.
+2. On each of the others, add that firewall as above. Then choose it under **Settings from another firewall**, tick what to take over, and apply.
+
+A change on the first one arrives within a minute. It replaces what the others had there, and **History** shows it. What can be shared: what ad blocking blocks, encrypted DNS, your own names, and whom to contact on the page for blocked sites. Networks, devices, rules and addresses always stay as they are. Ad blocking and the page for blocked sites must be turned on in each place first.
+
 ### Intrusion prevention
 
 It compares the traffic with a public list of known attacks and malware. It needs about 500 MB of memory, so give the machine 1.5 GB or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.

@@ -429,6 +429,7 @@ function blockedPage() {
       draft.blocked && field("Delete records after", h("select", { ariaLabel: "Delete blocked records after", onchange: (e) => { draft.blocked = { days: Number(e.target.value) }; save(); } }, [[1, "1 day"], [7, "7 days"], [30, "30 days"]].map(([days, text]) => h("option", { value: days, selected: draft.blocked.days === days }, text)))),
       h("p", { className: "soft" }, "For an https site, the firewall sees the name, not the full address of the page. Without a known name, you see the IP address. Tries within 10 seconds count once, and during a flood some are left out.")),
     part("Page for blocked sites", "Shows a page with your message in the browser, instead of “can’t reach this page”.", null,
+      takenNote("page"),
       h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.block_page), onchange: (e) => { draft.block_page = e.target.checked ? { contact: "", https: false } : null; save(); } }), "Show a page for blocked sites", !same(draft.block_page, active().block_page) && h("small", { className: "soft" }, "not applied yet")),
       draft.block_page && [
         field("Whom to contact", input("contact", { value: contact, maxLength: 200, placeholder: "the person who runs this network", onchange: async (e) => {

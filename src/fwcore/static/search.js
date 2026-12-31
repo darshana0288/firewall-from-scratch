@@ -34,7 +34,7 @@ const FINDABLE = {
   Templates: ["profiles policy", {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],
-  "Other firewalls": ["fleet central several many sites remote branch office nexus", { "Firewalls that this one watches": "monitor status fleet dashboard", "Let another firewall watch this one": "code token access" }],
+  "Other firewalls": ["fleet central several many sites remote branch office nexus", { "Firewalls that this one watches": "monitor status fleet dashboard", "Let another firewall watch this one": "code token access", "Settings for other firewalls": "share sync central template push", "Settings from another firewall": "share sync central follow copy pull" }],
   Terminal: ["command console shell ping colors", {}],
   Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
   History: ["audit changes undo", { "Versions": "undo go back restore changes", "Older versions of the firewall": "update upgrade downgrade program rollback boot environment snapshot", "Who did what": "audit logins events" }],
@@ -44,7 +44,7 @@ const MADE = {  // the page of everything that has a name of its own
   rules: "Rules", inside_rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", port_groups: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
   vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", openvpn_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
-  priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls",
+  priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls", settings_given: "Other firewalls", settings_from: "Other firewalls",
 };
 const MAKE = [  // what can be started from here
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["Rules", "Add a rule inside a network", "new layer 2 ethernet mac", () => edit("inside_rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, lists, others, page, pagecert, speedtest, terminal
+from . import __version__, countries, lists, others, page, pagecert, shared, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Ignored, Locked
 from .backup import BackupError, unseal
 from .compiler import compile_config
@@ -448,6 +448,13 @@ class _Handler(BaseHTTPRequestHandler):
                          "devices": sum(1 for device in self._ask("devices") if device["online"]), "down": speed[0], "up": speed[1], "latency": min(answers, default=None),
                          "processor": busy[0], "memory": busy[1], "heat": busy[2], **({"internet": bool(answers)} if live else {})})
 
+    def shared(self, _):
+        """For another firewall too: the settings that the admin chose for it."""
+        found = self._ask("settings_given")
+        if not others.allowed(self.headers.get("Authorization"), found["code"]):
+            raise _Refused(401, "This code does not count")
+        self._json(200, found["settings"])
+
     def routing(self, _):
         self._json(200, self._ask("routing"))
 
@@ -693,6 +700,7 @@ _ROUTES = {
     ("GET", "/api/others"): (_Handler.others, "Auditor"),
     ("POST", "/api/watched/code"): (_Handler.watch_code, "Admin"),
     ("GET", others.PATH): (_Handler.watched, None),
+    ("GET", shared.PATH): (_Handler.shared, None),
     ("GET", "/api/routing"): (_Handler.routing, "Auditor"),
     ("GET", "/api/pair"): (_Handler.pair, "Auditor"),
     ("GET", "/api/threats"): (_Handler.threats, "Auditor"),

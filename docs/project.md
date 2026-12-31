@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc11. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc12. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -81,6 +81,7 @@ All times are 2026.
 | 31 Dec | Older versions of the firewall itself can come back, with their settings | 1.4.0~rc9 |
 | 31 Dec | Rules inside one network, by hardware address | 1.4.0~rc10 |
 | 31 Dec | Your own certificate for the page of the firewall | 1.4.0~rc11 |
+| 31 Dec | Several firewalls take over chosen settings from one of them | 1.4.0~rc12 |
 
 ## Decisions, and why
 
@@ -128,7 +129,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** signed packages, a map of the network, changing the settings of other firewalls from one page, a cache for websites (Squid). The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** signed packages, a map of the network, sharing rules between firewalls, a cache for websites (Squid). The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

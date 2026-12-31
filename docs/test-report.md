@@ -288,6 +288,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **In a browser:** bring one, look at it, and go back.
    - Found on the way: with rules inside a network, the dashboard took the firewall's own table for another firewall. This is fixed.
 
+30. 1.4.0~rc12, the same day: several firewalls take over chosen settings from one of them.
+   - **In the tests:** the settings of a real web page are read with the code, and not with a wrong one. Only the chosen parts arrive, whatever else the other firewall sends. Nonsense changes nothing and is said on the page.
+   - **In a browser:** a change that arrives keeps what you are just changing yourself.
+   - Found on the way: the page kept the old settings in the draft when somebody else changed them, so the next apply would have undone that. This is fixed, also for two people at work and for a pair of firewalls.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

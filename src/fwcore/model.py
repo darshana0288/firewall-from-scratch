@@ -213,6 +213,17 @@ class OtherFirewall:
     secret: str
 
 
+SHARED_PARTS = ("filter", "dns", "names", "page")  # what shared.py can take from one firewall to another
+
+
+@dataclass(frozen=True)
+class SettingsFrom:
+    """Some settings come from another firewall."""
+
+    firewall: str  # the name of one of the other firewalls
+    parts: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class SignInServer:
     """A RADIUS or LDAP server that checks the passwords of some users of the web page."""
@@ -794,6 +805,8 @@ class Config:
     sign_in_server: SignInServer | None = None
     other_firewalls: tuple[OtherFirewall, ...] = ()
     watched_by: str | None = None  # the hash of the code that lets another firewall ask how this one is
+    settings_given: tuple[str, ...] = ()  # what whoever has this code may also read
+    settings_from: SettingsFrom | None = None
     intrusion: Intrusion | None = None
     pair: Pair | None = None
     ipv6: Ipv6 | None = None
@@ -1299,6 +1312,23 @@ def _watched_by(value) -> str | None:
     if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)):
         raise ConfigError("the code for another firewall: make a new one")
     return value
+
+
+def _shared_parts(items, where: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_choice(name, where, SHARED_PARTS) for name in _list(items, where)))
+
+
+def _settings_from(item, others: tuple[OtherFirewall, ...]) -> SettingsFrom | None:
+    if item is None:
+        return None
+    where = "settings from another firewall"
+    item = _fields(item, where, ("firewall", "parts"), {})
+    if item["firewall"] not in [other.name for other in others]:
+        raise ConfigError(f"{where}: add this firewall first, on the page Other firewalls")
+    parts = _shared_parts(item["parts"], where)
+    if not parts:
+        raise ConfigError(f"{where}: choose what to take over")
+    return SettingsFrom(item["firewall"], parts)
 
 
 def _sign_in_server(item) -> SignInServer | None:
@@ -2463,6 +2493,8 @@ SECTIONS = {
     "sign_in_server": None,
     "other_firewalls": [],
     "watched_by": None,
+    "settings_given": [],
+    "settings_from": None,
 }
 
 
@@ -2742,6 +2774,8 @@ def parse(data) -> Config:
         sign_in_server=_sign_in_server(top["sign_in_server"]),
         other_firewalls=_other_firewalls(top["other_firewalls"]),
         watched_by=_watched_by(top["watched_by"]),
+        settings_given=_shared_parts(top["settings_given"], "settings for other firewalls"),
+        settings_from=_settings_from(top["settings_from"], _other_firewalls(top["other_firewalls"])),
         routing=_routing(top["routing"], ports, vpn, interfaces),
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),

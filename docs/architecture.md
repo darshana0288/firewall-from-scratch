@@ -263,6 +263,7 @@ A group of ports is a bridge or a bond that networkd makes (`05-fwcore-sw-NAME.n
 IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).
 
 Other firewalls are asked by `fwcore-report` (`others.py`) every 30 seconds, at `/api/watched` of their web page, which takes a token instead of a login. The answers are in `/run/fwcore-report/others.json`. After four looks without an answer it is a notice.
+Some settings can come from one of them (`shared.py`): its web page gives the chosen parts at `/api/shared`, for the same token. `fwcore-report` writes them unchecked to `/run/fwcore-report/settings.json`. The helper takes only the chosen parts, only fields that fit everywhere, checks the result like any settings, and applies it only if it is a change that cannot lock anyone out.
 
 Devices without IPv4 reach IPv4 servers through `fwcore-nat64` (`nat64.py`). It runs one TAYGA for each network, each with an interface of its own (`nat64-0`, made by networkd), a prefix in `fd6e:a35b:91c4::/48` and a part of 198.18.0.0/15 for the devices.
 `compile_config` works on the settings as `nat64.behind` returns them: the interface has the zone of its network, and what covers the whole network also covers those addresses. So everything that comes out of the translator meets the rules for IPv4 like the network itself.

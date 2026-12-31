@@ -21,6 +21,7 @@ A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 
 class FakeKernel:
     def __init__(self):
         self.script, self.forwarding, self.ended, self.refuse = None, None, 0, ()
+        self.given = {}
         self.list_date, self.works, self.through, self.vlan_there = None, None, None, True
         self.sites, self.near, self.answers = {}, [], True
         self.files, self.used, self.bad, self.ports = {}, [], (), {"lan0": [], "wan0": ["172.19.0.5/20"]}
@@ -92,6 +93,9 @@ class FakeKernel:
 
     def other_firewalls(self):
         return {}
+
+    def given_settings(self):
+        return self.given
 
     def routing_status(self):
         return {"neighbors": [], "routes": [], "problem": None}

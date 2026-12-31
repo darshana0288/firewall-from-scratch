@@ -14,10 +14,10 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import __version__, addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import __version__, addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, services, shared, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
-from .model import PPPOE_INTERFACE, Config, loads, merge
+from .model import PPPOE_INTERFACE, Config, ConfigError, loads, merge
 from .schedule import is_on
 from .store import State, Store
 
@@ -47,7 +47,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion", "flow_export", "sign_in_server", "other_firewalls", "watched_by"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion", "flow_export", "sign_in_server", "other_firewalls", "watched_by", "settings_given", "settings_from"}
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,8 @@ class Engine:
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
         self._pair_failed: tuple[dict, float] | None = None  # settings of the first firewall that were tried here
+        self._taken: dict = {}  # how taking over the settings of another firewall goes
+        self._tried: tuple[dict, float] | None = None  # settings of another firewall that did not work here
         self._pending: _Pending | None = None
 
     # --- service life cycle ---
@@ -659,12 +661,61 @@ class Engine:
 
     def others(self) -> dict:
         """How the other firewalls are."""
-        return self._kernel.other_firewalls()
+        found = self._kernel.other_firewalls()
+        with self._mutex:
+            if self._taken.get("firewall") in found:
+                found[self._taken["firewall"]]["settings"] = self._taken
+        return found
 
     def watched_by(self) -> dict:
         """The hash of the code with which another firewall may ask how this one is."""
         with self._mutex:
             return {"code": self._timed[1].watched_by if self._in_use() else None}
+
+    def settings_given(self) -> dict:
+        """The same, with the settings that the other firewall may take over."""
+        with self._mutex, self._store.lock():
+            state = self._store.state()
+            settings = json.loads(self._store.read(state.confirmed)) if state.confirmed is not None else {}
+        return {"code": settings.get("watched_by"), "settings": shared.give(settings, settings.get("settings_given", []))}
+
+    def follow_settings(self) -> float | None:
+        """Take over what another firewall gives."""
+        with self._mutex:
+            with self._store.lock():
+                chosen = self._timed[1].settings_from if self._in_use() else None
+                state = self._store.state()
+                if not chosen or (self._timed[1].pair and self._timed[1].pair.second):  # the second one of a pair gets them from the first
+                    self._taken = {}
+                    return None
+                if state.pending is not None or state.confirmed is None:
+                    return 5
+                settings = json.loads(self._store.read(state.confirmed))
+            found = self._kernel.given_settings()
+            if found.get("firewall") != chosen.firewall:
+                return 5
+            if found["problem"] or not isinstance(found["given"], dict):
+                self._taken = {**self._taken, "firewall": chosen.firewall, "problem": found["problem"] or "its answer cannot be read"}
+                return 5
+            wanted, problems = shared.take(settings, found["given"], chosen.parts)
+            if wanted != settings:
+                if self._tried and self._tried[0] == wanted and self._clock() - self._tried[1] < 600:
+                    return 5
+                self._tried = (wanted, self._clock())
+                try:
+                    loads(json.dumps(wanted))  # before anything else looks at it
+                    if not _harmless(settings, wanted):
+                        raise ApplyError("these settings need somebody who confirms them")
+                    self.apply(json.dumps(wanted), who={"user": f"firewall {chosen.firewall}", "source": "shared settings"}, keep_harmless=True)
+                except (ConfigError, ApplyError, real_kernel.KernelError) as error:
+                    log.warning("settings of the firewall %s: %s", chosen.firewall, error)
+                    problems = [str(error)[:200]]
+                else:
+                    self._taken = {"time": int(self._wall())}
+            elif self._tried and self._tried[0] == wanted:
+                self._tried = None
+            self._taken = {"firewall": chosen.firewall, "time": self._taken.get("time"), "problem": "; ".join(problems) or None}
+            return 5
 
     def check_password(self, user: str, password: str) -> dict:
         """Ask the server for logins. Without the lock, for this can take seconds."""

@@ -65,4 +65,34 @@ const othersPage = () => [
   part("Let another firewall watch this one", "Make a code here, and give it to the other firewall. Its address must also be allowed to reach this page, for example through a VPN between the two.", null,
     h("p", {}, draft.watched_by ? "A code counts here. " : "Nobody watches this firewall. ", unapplied("watched_by")),
     h("div", { className: "actions" }, session.role === "Admin" && button("Make a code", makeCode), draft.watched_by && canChange() && button("Stop", () => { draft.watched_by = null; save(); }, "plain danger", { ariaLabel: "Stop letting others watch this firewall" }))),
+  part("Settings for other firewalls", "The firewalls that watch this one can take these over, so that you set them only once. Whoever has the code can then read them too.", null,
+    partBoxes("Give", () => draft.settings_given, (parts) => { draft.settings_given = parts; save(); }), unapplied("settings_given"),
+    draft.settings_given.length > 0 && !draft.watched_by && h("p", { className: "notice" }, "Nobody can read them yet. Make a code above and give it to the other firewall.")),
+  part("Settings from another firewall", "This firewall asks every 30 seconds and takes changes over by itself. They replace the ones here. Networks, devices, rules and addresses always stay as they are.", null,
+    !draft.other_firewalls.length ? h("p", { className: "soft" }, "First add that firewall above.") : [
+      field("From", h("select", { ariaLabel: "Take settings from", onchange: (e) => { draft.settings_from = e.target.value ? { firewall: e.target.value, parts: (draft.settings_from || { parts: ["filter"] }).parts } : null; save(); } },
+        h("option", { value: "" }, "None"), draft.other_firewalls.map((o) => h("option", { value: o.name, selected: Boolean(draft.settings_from) && draft.settings_from.firewall === o.name }, o.name)))),
+      draft.settings_from && partBoxes("Take", () => (draft.settings_from || { parts: [] }).parts, (parts) => { draft.settings_from = parts.length ? { ...draft.settings_from, parts } : null; save(); }),
+      unapplied("settings_from"), takenState()]),
 ];
+
+const SHARED_PARTS = {
+  filter: ["Ad blocking", "Lists, blocked apps and sites, allowed sites and safe search. Not the networks, and not the exceptions for single devices"], dns: ["Encrypted DNS", "Which company looks up the names"],
+  names: ["Your own names", "Such as nas or cloud.home.lan. They replace all names of the firewall that takes them"], page: ["Page for blocked sites", "Whom to contact"],
+};
+
+// chosen reads the draft at that moment, for a box stays on the page while another one changes.
+const partBoxes = (verb, chosen, change) => h("div", { className: "options" }, Object.entries(SHARED_PARTS).map(([name, [title, note]]) => h("label", { className: "check" },
+  h("input", { type: "checkbox", ariaLabel: `${verb}: ${title}`, checked: chosen().includes(name), onchange: (e) => change(Object.keys(SHARED_PARTS).filter((part) => part === name ? e.target.checked : chosen().includes(part))) }),
+  h("span", {}, title, h("br", {}), h("small", { className: "soft" }, note)))));
+
+function takenState() {
+  const from = active().settings_from, now = from && (others[from.firewall] || {}).settings;
+  if (!from || !same(from, draft.settings_from)) return null;
+  if (!now) return h("p", { className: "soft" }, "Asking…");
+  return [now.problem && h("p", { className: "error" }, `Not everything can be taken over: ${now.problem}.`),
+    h("p", { className: "soft" }, now.time ? `Last change taken over ${new Date(now.time * 1000).toLocaleString()}. See History.` : now.problem ? "" : "Everything is the same as there.")];
+}
+
+// Where such a setting is, for a change here would not last.
+const takenNote = (name) => active().settings_from && active().settings_from.parts.includes(name) && h("p", { className: "notice" }, name === "filter" ? "What is blocked comes" : "This comes", ` from the firewall ${active().settings_from.firewall}. Change it there, for a change here is undone within a minute. `, button("Other firewalls", () => go("Other firewalls"), "plain"));
