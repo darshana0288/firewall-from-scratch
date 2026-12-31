@@ -834,6 +834,7 @@ function addVpnDevice() {
 function showVpnFiles(made, at = 0) {
   const { device, file, qr } = made[at], last = at === made.length - 1;
   dialog(`Settings for ${device.name}${made.length > 1 ? ` (${at + 1} of ${made.length})` : ""}`, (close) => h("div", { className: "stack" },
+    made.length > 1 && h("p", {}, "These settings are only for ", h("strong", {}, device.name), ". Every device needs its own, so set up this one before you go on."),
     h("p", {}, qr ? "In the WireGuard app on a phone, add a tunnel and scan this. On a computer, download the file and import it into the WireGuard app."
       : "Copy this into the WireGuard app on the device. The app already has the private key."),
     qr && h("img", { src: qr, alt: `QR code for the WireGuard app on ${device.name}`, className: "qr" }),
