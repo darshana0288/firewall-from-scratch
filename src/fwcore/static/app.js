@@ -93,7 +93,7 @@ const canChange = () => session.role !== "Auditor";
 const OTP = { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 };
 
 function gate(title, ...content) {
-  app.replaceChildren(h("div", { className: "door" }, h("p", { className: "product" }, "Firewall"), h("div", { className: "gate" }, h("h1", {}, title), ...content.filter(Boolean))));
+  app.replaceChildren(h("div", { className: "door" }, lookButton(), h("p", { className: "product" }, "Firewall"), h("div", { className: "gate" }, h("h1", {}, title), ...content.filter(Boolean))));
 }
 
 function showLogin() {
@@ -1462,7 +1462,7 @@ function render() {
   const main = h("main", { className: page === "Devices" && oneDevice ? "with-panel" : "" }, bar(), ...PAGES[page]().filter(Boolean));
   const frame = h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
-      button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain")),
+      button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"), lookButton()),
     h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))),
     canChange() ? main : readOnly(main));
   app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));

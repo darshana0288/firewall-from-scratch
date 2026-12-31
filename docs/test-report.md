@@ -223,7 +223,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    A review of the code led to these changes: a limit of failed logins and of connections for one address, protection against DNS rebinding, `sudo fwctl` no longer loads Python files from the folder it is run in,
    unexpected errors of the web app are logged and answered, an update brings its new settings for DHCP and DNS into use at once, and tighter limits for every service. 222 unit and web tests, a browser test, 78 network tests on the lab VM, and the package on clean Ubuntu 24.04 and 26.04, all passed.
    Not tried: a real switch or access point, many devices with much traffic, and an attack by someone from outside the project.
-13. 1.3.0~rc9 shows the next steps for a new VPN and for a VPN service, with a button for each step that is missing. The whole flow was tested in a browser with a stand-in for the kernel, and 30 web and service tests passed. Only the web page changed.
+13. 1.3.0~rc9 shows the next steps for a new VPN and for a VPN service, with a button for each step that is missing. The whole flow was tested in a browser with a stand-in for the kernel, and 30 web and service tests passed. The VPN page and its menu entry also show green, yellow or red, and link to the connected devices; every state was tested in the same way. New too: light, dark or system look, and colors for the terminal. All 19 pages were looked at in the dark look. Only the web page changed, with one more file to serve.
 
 ## Known limits
 

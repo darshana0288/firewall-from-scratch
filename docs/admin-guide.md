@@ -214,6 +214,8 @@ To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo s
 
 The page shows these as **Next steps**, says which are done, and has a button for each one that is missing.
 
+Next to the title, and as a dot in the menu, the page shows the state: green **Live** or **Ready**, yellow while something is not applied or only reachable nearby, and red when a device or a rule is missing. While devices are connected, it shows how many, with a small link to each.
+
 If a phone or laptop is lost, delete the device on this page and apply.
 
 ### Send traffic through a VPN service
@@ -238,11 +240,17 @@ On **Users**, an admin adds people and gives each a role:
 **Add user** shows a link that works once, for 24 hours. Send it privately. The person chooses their own password and connects their own phone.
 You cannot change your own role or delete yourself, so one admin always remains.
 
+## Light or dark
+
+The round button at the top right switches the pages between **Light** and **Dark**. **System** follows the setting of your computer or phone. Each browser remembers its own choice, so it does not change the pages for other users.
+
 ## Terminal
 
 **Terminal** has a small set of commands to look at the network and the firewall, such as `ping google.com`, `trace google.com`, `lookup google.com`, `interfaces` and `log 50`. `help` lists them all.
 It is not a full command line. The few commands that can interrupt something, such as `restart dns` or `reboot`, need the role Admin, your password and phone code again (they
 then stay open for 5 minutes), and a yes each time. The history shows who used them.
+
+Under **Colors**, choose a ready set, such as Green and white or Windows CMD, or your own colors for the background, the text and the commands. Your browser remembers them.
 
 ## History, log and backup
 
