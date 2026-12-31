@@ -122,5 +122,6 @@ Be careful with these until somebody did:
 | `tests/` | Unit tests, network tests (`netns/`), package tests (`package/`) |
 | `examples/` | Settings to look at or to try |
 | `docs/` | This page and the guides |
+| `download/` | The finished archive for a new machine |
 | `build-deb.sh`, `build-release.sh` | Make the package, and the archive for a new machine |
 | `vm-test.sh` | Runs all tests on a lab machine |

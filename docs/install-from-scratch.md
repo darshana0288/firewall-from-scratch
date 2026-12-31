@@ -77,7 +77,7 @@ Do this before the installation. After your first change, the web page no longer
 
 ## 4. Install the firewall
 
-1. Get the file `fwcore-VERSION.tar.gz` from the page **Releases** of this project onto your computer.
+1. Download the file `fwcore-VERSION.tar.gz` from the folder [download](https://github.com/darshana0288/firewall-from-scratch/tree/main/download) of this project: choose the file, then the button **Download raw file**.
 2. Copy it to the firewall. In a command window on your computer, in the folder with the file, with the user name you chose in step 2 in place of `admin`:
 
        scp fwcore-*.tar.gz admin@192.168.50.1:

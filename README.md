@@ -25,7 +25,7 @@ More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgradin
 
 ## Install it
 
-On a dedicated machine with Ubuntu Server 24.04 or 26.04, with the archive from the page **Releases**:
+On a dedicated machine with Ubuntu Server 24.04 or 26.04, with the archive from the folder [download](download):
 
     tar xf fwcore-*.tar.gz && cd fwcore-*/
     sudo sh install.sh      # checks the machine, then installs or updates; does not change the active rules
