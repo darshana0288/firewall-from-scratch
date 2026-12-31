@@ -90,6 +90,9 @@ class FakeKernel:
     def website_status(self):
         return {}
 
+    def other_firewalls(self):
+        return {}
+
     def routing_status(self):
         return {"neighbors": [], "routes": [], "problem": None}
 

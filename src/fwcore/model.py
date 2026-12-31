@@ -203,6 +203,17 @@ class FlowExport:
 
 
 @dataclass(frozen=True)
+class OtherFirewall:
+    """A firewall at another place that this one watches."""
+
+    name: str
+    address: str
+    port: int
+    certificate: str  # its fingerprint
+    secret: str
+
+
+@dataclass(frozen=True)
 class SignInServer:
     """A RADIUS or LDAP server that checks the passwords of some users of the web page."""
 
@@ -768,6 +779,8 @@ class Config:
     websites: tuple[Website, ...] = ()
     flow_export: FlowExport | None = None
     sign_in_server: SignInServer | None = None
+    other_firewalls: tuple[OtherFirewall, ...] = ()
+    watched_by: str | None = None  # the hash of the code that lets another firewall ask how this one is
     intrusion: Intrusion | None = None
     pair: Pair | None = None
     ipv6: Ipv6 | None = None
@@ -1160,13 +1173,13 @@ def _line(value, where: str, most: int = 200) -> str:
 def _server(value, where: str) -> str:
     value = value.strip().lower() if isinstance(value, str) else ""
     if not _HOST_NAME.fullmatch(value):
-        raise ConfigError(f"{where}: enter the name or the address of the server, such as smtp.gmail.com")
+        raise ConfigError(f"{where}: enter the name or the address, such as smtp.gmail.com or 192.168.70.1")
     return value
 
 
 DNS_PROVIDERS = {"duckdns": "DuckDNS", "cloudflare": "Cloudflare", "noip": "No-IP", "dynv6": "dynv6", "dyndns": "Dyn", "ovh": "OVH"}
 NOTICE_KINDS = ("email", "telegram", "pushover", "webhook")
-NOTICE_EVENTS = ("internet", "device", "machine", "attack")
+NOTICE_EVENTS = ("internet", "device", "machine", "attack", "firewall")
 INTRUSION_GROUPS = ("malware", "attacks", "phishing", "addresses")
 
 
@@ -1255,6 +1268,24 @@ def _flow_export(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]
         if name not in VPN_INTERFACES and (name not in ports or not ports[name].address):
             raise ConfigError(f"{where}: give {name} a fixed address on the page Network first")
     return FlowExport(ipaddress.IPv4Address(_host(item["server"], f"{where}: server")), _port(item["port"], where), _choice(item["kind"], f"{where}: kind", ("netflow", "ipfix")), tuple(sorted(set(networks))))
+
+
+def _other_firewalls(items) -> tuple[OtherFirewall, ...]:
+    found = []
+    for name, item, label in _named(items, "other firewall"):
+        item = _fields(item, label, ("name", "address", "certificate", "secret"), {"port": 443})
+        if not isinstance(item["certificate"], str) or not re.fullmatch(r"[0-9a-f]{64}", item["certificate"]) or not _secret(item["secret"], label):
+            raise ConfigError(f"{label}: enter the code that the other firewall shows")
+        found.append(OtherFirewall(name, _server(item["address"], label), _port(item["port"], label), item["certificate"], item["secret"]))
+    if len(found) > 50:
+        raise ConfigError("at most 50 other firewalls")
+    return tuple(found)
+
+
+def _watched_by(value) -> str | None:
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)):
+        raise ConfigError("the code for another firewall: make a new one")
+    return value
 
 
 def _sign_in_server(item) -> SignInServer | None:
@@ -2396,6 +2427,8 @@ SECTIONS = {
     "websites": [],
     "flow_export": None,
     "sign_in_server": None,
+    "other_firewalls": [],
+    "watched_by": None,
 }
 
 
@@ -2672,6 +2705,8 @@ def parse(data) -> Config:
         websites=_websites(top["websites"], {**taken, **({(openvpn.protocol, openvpn.port): "OpenVPN"} if openvpn else {})}),
         flow_export=_flow_export(top["flow_export"], interfaces, ports),
         sign_in_server=_sign_in_server(top["sign_in_server"]),
+        other_firewalls=_other_firewalls(top["other_firewalls"]),
+        watched_by=_watched_by(top["watched_by"]),
         routing=_routing(top["routing"], ports, vpn, interfaces),
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),

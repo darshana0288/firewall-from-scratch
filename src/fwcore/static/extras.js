@@ -5,7 +5,7 @@ const unapplied = (key, name) => !same(name === undefined ? draft[key] : (draft[
 const wanPorts = () => Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "WAN").sort();
 const DNS_PROVIDERS = { duckdns: "DuckDNS", cloudflare: "Cloudflare", noip: "No-IP", dynv6: "dynv6", dyndns: "Dyn", ovh: "OVH" };
 const NOTICE_KINDS = { email: "Email", telegram: "Telegram", pushover: "Pushover", webhook: "Web address, such as Slack, Discord or Teams" };
-const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot", attack: "Intrusion protection found something serious" };
+const NOTICE_EVENTS = { internet: "The internet is gone or back", device: "A new device is in the network", machine: "The firewall machine is too hot", attack: "Intrusion protection found something serious", firewall: "Another firewall does not answer, or answers again" };
 const KNOWN_LISTS = { "https://www.spamhaus.org/drop/drop.txt": "Spamhaus DROP: networks of criminals", "https://feodotracker.abuse.ch/downloads/ipblocklist.txt": "Feodo Tracker: servers that control malware", "https://lists.blocklist.de/lists/all.txt": "blocklist.de: machines that attacked others lately", "https://check.torproject.org/torbulkexitlist": "Tor exit addresses" };
 let reports = {}, lists = {}, guests = [], learned = { neighbors: [], routes: [] };
 

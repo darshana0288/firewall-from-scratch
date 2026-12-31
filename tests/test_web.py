@@ -172,6 +172,15 @@ class WebTest(unittest.TestCase):
             self.assertEqual(status, 409)
             self.assertIn(message, answer["error"])
 
+    def test_a_code_for_another_firewall(self):
+        self.assertEqual(self.post("/api/watched/code")[0], 401)
+        self.assertEqual(self.request("GET", "/api/watched")[0], 401)
+        self.sign_in()
+        status, made = self.post("/api/watched/code")
+        self.assertEqual((status, len(made["keep"])), (200, 64))
+        self.assertNotIn(made["code"], str(self.events()))
+        self.assertEqual(self.request("GET", "/api/others"), (200, {}))
+
     def test_login_and_logout(self):
         self.sign_in()
         self.assertEqual(self.post("/api/logout")[0], 200)
@@ -285,7 +294,7 @@ class WebTest(unittest.TestCase):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 23)
+        self.assertEqual(len(reads), 24)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
         self.assertEqual((len(changes), len(managing)), (18, 7))

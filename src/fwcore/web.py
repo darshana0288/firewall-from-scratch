@@ -18,7 +18,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, lists, page, speedtest, terminal
+from . import __version__, countries, lists, others, page, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Ignored, Locked
 from .backup import BackupError, unseal
 from .compiler import compile_config
@@ -44,6 +44,7 @@ FILES = {
     "/look.js": ("look.js", "text/javascript; charset=utf-8"),
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
     "/ports.js": ("ports.js", "text/javascript; charset=utf-8"),
+    "/others.js": ("others.js", "text/javascript; charset=utf-8"),
     "/pair.js": ("pair.js", "text/javascript; charset=utf-8"),
     "/intrusion.js": ("intrusion.js", "text/javascript; charset=utf-8"),
     "/extras.js": ("extras.js", "text/javascript; charset=utf-8"),
@@ -396,6 +397,26 @@ class _Handler(BaseHTTPRequestHandler):
     def websites(self, _):
         self._json(200, self._ask("websites"))
 
+    def others(self, _):
+        self._json(200, self._ask("others"))
+
+    def watch_code(self, _):
+        code, keep = others.make_code((self.server.folder / "cert.pem").read_text(encoding="ascii"), self.server.server_address[1])
+        self._record("watch code made", detail="for another firewall that watches this one")
+        self._json(200, {"code": code, "keep": keep})
+
+    def watched(self, _):
+        """For another firewall, which signs in with its code. Only a few numbers, no names and no addresses of devices."""
+        if not others.allowed(self.headers.get("Authorization"), self._ask("watched_by")["code"]):
+            raise _Refused(401, "This code does not count")
+        reader, state = self.server.reader, self._ask("overview")
+        live, rows = reader.live() or {}, reader.series("hour")["rows"]
+        speed, answers = (live.get("speeds") or [[0, 0]])[-1], [ms for ms in (live.get("sites") or {}).values() if ms is not None]
+        busy = rows[-1][-3:] if rows else [None] * 3
+        self._json(200, {"name": socket.gethostname(), "version": __version__, "uptime": int(time.clock_gettime(time.CLOCK_BOOTTIME)), "pending": state["pending"] is not None, "warnings": len(state["warnings"]),
+                         "devices": sum(1 for device in self._ask("devices") if device["online"]), "down": speed[0], "up": speed[1], "latency": min(answers, default=None),
+                         "processor": busy[0], "memory": busy[1], "heat": busy[2], **({"internet": bool(answers)} if live else {})})
+
     def routing(self, _):
         self._json(200, self._ask("routing"))
 
@@ -638,6 +659,9 @@ _ROUTES = {
     ("POST", "/api/reports/test"): (_Handler.test_reports, "Operator"),
     ("POST", "/api/secret"): (_Handler.secret, "Operator"),
     ("GET", "/api/websites"): (_Handler.websites, "Auditor"),
+    ("GET", "/api/others"): (_Handler.others, "Auditor"),
+    ("POST", "/api/watched/code"): (_Handler.watch_code, "Admin"),
+    ("GET", others.PATH): (_Handler.watched, None),
     ("GET", "/api/routing"): (_Handler.routing, "Auditor"),
     ("GET", "/api/pair"): (_Handler.pair, "Auditor"),
     ("GET", "/api/threats"): (_Handler.threats, "Auditor"),

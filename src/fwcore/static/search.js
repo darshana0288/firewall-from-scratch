@@ -34,6 +34,7 @@ const FINDABLE = {
   Templates: ["profiles policy", {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],
+  "Other firewalls": ["fleet central several many sites remote branch office nexus", { "Firewalls that this one watches": "monitor status fleet dashboard", "Let another firewall watch this one": "code token access" }],
   Terminal: ["command console shell ping colors", {}],
   Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
   History: ["audit changes undo", { "Versions": "undo go back restore changes", "Who did what": "audit logins events" }],
@@ -43,7 +44,7 @@ const MADE = {  // the page of everything that has a name of its own
   rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", port_groups: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
   vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", openvpn_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
-  priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts",
+  priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls",
 };
 const MAKE = [  // what can be started from here
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
@@ -54,7 +55,7 @@ const MAKE = [  // what can be started from here
   ["Templates", "Add Friction Mode", "new interrupt", () => edit("friction")], ["Templates", "Add guest network", "new wifi", () => edit("guest_networks")], ["Alerts", "Add decoy", "new honeypot", () => edit("decoys")],
   ["NAT", "Add 1:1 NAT", "new public address", () => edit("one_to_one"), () => wanPorts().length > 0], ["Objects", "Add address list", "new url", () => edit("address_lists")], ["DHCP and DNS", "Add your own name", "new host dns", () => edit("dns_names")],
   ["Network services", "Add dynamic DNS name", "new ddns", () => edit("dynamic_dns")], ["Alerts", "Add notification", "new email telegram", () => edit("notices")],
-  ["VPN", "Add VPN user", "new person key", () => addVpnUser(), () => vpnOn()], ["VPN", "Add VPN user group", "new", () => edit("vpn_groups"), () => Boolean(draft.vpn)],
+  ["Other firewalls", "Add a firewall", "new fleet branch", () => editOther()], ["VPN", "Add VPN user", "new person key", () => addVpnUser(), () => vpnOn()], ["VPN", "Add VPN user group", "new", () => edit("vpn_groups"), () => Boolean(draft.vpn)],
   ["VPN", "Add a site", "new site to site office branch", () => edit("vpn_sites"), () => vpnOn()], ["VPN", "Add a site with IPsec", "new ikev2 ipsec site office", () => addIpsec()], ["VPN", "Add a VPN service", "new proton mullvad", () => addVpnService()], ["Users", "Add login user", "new account admin", () => editUser(), () => session.role === "Admin"],
 ];
 const MOST_FOUND = 6;  // of one page

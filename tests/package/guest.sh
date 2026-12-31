@@ -258,6 +258,12 @@ print(json.dumps({"name": "iphone", "address": "10.20.0.2", "networks": ["192.16
     office=$(asks 'from fwcore import openvpn
 key, cert, _ = openvpn.certificate("branch", True)
 print(ask("save_ovpn", file=f"client\ndev tun\nremote 203.0.113.8 1194 udp\n<ca>\n{cert}</ca>\n<cert>\n{cert}</cert>\n<key>\n{key}</key>\n", user="", password="", who={"user": "test"})["profile"])')
+    watch=$(asks 'from pathlib import Path
+from fwcore import others
+import base64, json
+code, keep = others.make_code(Path("/var/lib/fwcore-web/cert.pem").read_text(), 443)
+code = json.loads(base64.urlsafe_b64decode(code[4:] + "=="))
+print(json.dumps(keep) + ", " + json.dumps("other_firewalls") + ": [" + json.dumps({"name": "itself", "address": "127.0.0.1", "certificate": code["certificate"], "secret": ask("save_secret", value=code["token"], who={"user": "test"})["secret"]}) + "]")')
     login=$(asks 'print(ask("save_port_login", method="peap", password="x", certificates="", who={"user": "test"})["secret"])')
     cat > others.json <<EOF
 {"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "WAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
@@ -268,7 +274,8 @@ print(ask("save_ovpn", file=f"client\ndev tun\nremote 203.0.113.8 1194 udp\n<ca>
  "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}, $phone],
  "port_logins": {"pp0": {"method": "peap", "user": "me", "secret": "$login"}},
  "openvpn_sites": [{"name": "office", "networks": ["10.31.0.0/16"], "ours": ["dev0"], "profile": "$office"}],
- "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
+ "watched_by": $watch,
+ "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080, "more": ["192.168.78.11"]}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
 EOF
     check "applies PPPoE, IPsec, dynamic routing, websites, records of connections, a page for guests and intrusion protection" keep others.json
@@ -304,6 +311,12 @@ open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; p
 try: ask("check_password", user="bob", password="x")
 except ApplyError as error: print(error); assert "does not answer" in str(error) or "cannot be reached" in str(error)
 else: raise SystemExit(1)'
+    check "a watched firewall answers" asks 'import time
+for _ in range(30):
+    found = ask("others"); print(found)
+    if found and found["itself"]["ok"]: break
+    time.sleep(2)
+assert found["itself"]["found"]["version"] and found["itself"]["found"]["warnings"] >= 0'
     check "the other firewall is asked" asks 'found = ask("vpn"); print(found["ipsec"]); assert "branch" in str(found["ipsec"])'
     check "Suricata works with the public rules" inspects; cat check.log | cut -c1-600 | tail -20
     cat > pair.json <<EOF
@@ -334,6 +347,7 @@ EOF
  "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "static", "address": "10.9.0.1/30"}},
  "ipv6": {"port": "pp0", "networks": ["dev0"], "nat64": ["dev0"], "address": "2001:db8:1::2/64", "gateway": "2001:db8:1::1", "prefix": "2001:db8:88::/56"}}
 EOF
+    ip link add dev0 type veth peer name dev1; ip link set dev1 up  # the other end went away with its namespace
     check "lets devices without IPv4 in" keep six.json
     check "the way to IPv4 servers is there, and its program has no rights" sh -c 'for _ in $(seq 20); do pgrep -u fwcore-nat64 tayga > /dev/null && break; sleep 1; done; ip -6 route | grep "dev nat64-0" && grep CapEff "/proc/$(pgrep -u fwcore-nat64 tayga)/status" | grep 0000000000000000 && [ "$(systemctl show -P NRestarts fwcore-nat64)" = 0 ] || { journalctl -u fwcore-nat64 --no-pager | tail; exit 1; }'
     check "applies and keeps a configuration" keep config.json

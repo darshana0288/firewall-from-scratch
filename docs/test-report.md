@@ -269,6 +269,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **With a real networkd, dnsmasq and TAYGA:** a device that has only IPv6 looks up a server that has only IPv4, over UDP and TCP, and through another DNS server too. It opens its page and loads 200 KB. Rules that deny the server, the device or everything stop it. Once the device has IPv4 too, it gets no translated names.
    - **Found while building it:** in a network with both IPv6 and a sign-in page for guests, guests who had not signed in could use the internet over IPv6. Such a network now stays on IPv4. This was so since 1.4.0~rc2.
 
+26. 1.4.0~rc8, the same day: several servers behind one website, and other firewalls on one page. 375 unit and web tests passed.
+   - **Servers with a real Caddy:** 20 visitors were shared between two servers, and each stayed at the same one. When one server stopped, all visitors got the page from the other one. As a spare, the second server got nobody until the first one failed.
+   - **Other firewalls:** one asked the real web page of another. A wrong code is refused, and the code does not go to a machine with another certificate. One message comes when a firewall is gone, and one when it is back, also after a restart in between.
+   - The installation test of rc7 failed at its last new step, because the test had already removed the port that it needed. The test makes the port again now.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

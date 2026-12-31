@@ -47,7 +47,7 @@ def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 def _harmless(before: dict, after: dict) -> bool:
     """Whether a change cannot take away anyone's way to the firewall."""
     changed = {change["section"] for change in diff.compare(before, after)}
-    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion", "flow_export", "sign_in_server"}
+    return bool(changed) and changed <= {"dns_filter", "activity", "blocked", "block_page", "secure_dns", "friction", "limits", "network_templates", "device_info", "dynamic_dns", "notices", "syslog", "dns_names", "dnssec", "time_server", "mdns", "line_speeds", "priorities", "auto_backup", "guest_portal", "intrusion", "flow_export", "sign_in_server", "other_firewalls", "watched_by"}
 
 
 @dataclass(frozen=True)
@@ -642,6 +642,15 @@ class Engine:
         """The certificate of each website."""
         return self._kernel.website_status()
 
+    def others(self) -> dict:
+        """How the other firewalls are."""
+        return self._kernel.other_firewalls()
+
+    def watched_by(self) -> dict:
+        """The hash of the code with which another firewall may ask how this one is."""
+        with self._mutex:
+            return {"code": self._timed[1].watched_by if self._in_use() else None}
+
     def check_password(self, user: str, password: str) -> dict:
         """Ask the server for logins. Without the lock, for this can take seconds."""
         with self._mutex:
@@ -730,7 +739,7 @@ class Engine:
     def audit_add(self, event: str, who: dict, detail: str = "") -> None:
         """Let the web app record logins. It cannot fake or remove rule changes."""
         if event not in ("login", "login failed", "locked", "logout", "admin set up", "backup", "backup opened",
-                         "terminal unlocked", "login created", "login link made", "role changed", "user deleted"):
+                         "terminal unlocked", "login created", "login link made", "role changed", "user deleted", "watch code made"):
             raise ApplyError("unknown event")
         self._note(event, who, detail)
 

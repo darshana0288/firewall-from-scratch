@@ -157,6 +157,16 @@ If several servers have the same website, enter the addresses of the others unde
 
 Everybody on the internet can open such a website, so keep the program on that server up to date. The server sees the address of the visitor in the header `X-Forwarded-For`.
 
+### Several firewalls on one page (page Other firewalls)
+
+One firewall can show how your firewalls at other places are, and tell you when one does not answer.
+
+1. On the firewall at the other place, open **Other firewalls**, choose **Make a code**, copy the code, and apply.
+2. On the firewall where you want to see it, open the same page, choose **Add a firewall**, enter its address and paste the code. Apply.
+3. For a message, open **Alerts**, edit your notification, and tick "Another firewall does not answer, or answers again".
+
+The one that asks must be allowed to reach the page of the other one. The best way is a VPN between the two. Do not open the page to the internet for this. The code only lets the other firewall read a few numbers. To end it, choose **Stop** on the firewall that is watched.
+
 ### Intrusion prevention
 
 It compares the traffic with a public list of known attacks and malware. It needs about 500 MB of memory, so give the machine 1.5 GB or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.

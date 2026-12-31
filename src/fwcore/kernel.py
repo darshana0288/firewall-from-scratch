@@ -41,7 +41,7 @@ from .portlogin import LOGIN_FILE
 from .portlogin import RUN as LOGIN_RUN
 from .pppoe import PPPOE_FILE
 from .pppoe import RUN as PPPOE_RUN
-from .reporter import REPORT_FILE, SECRETS
+from .reporter import OTHERS_FILE, REPORT_FILE, SECRETS
 from .reporter import RUN as REPORT_RUN
 from .routing import ROUTING_FILE
 from .routing import RUN as ROUTING_RUN
@@ -892,6 +892,13 @@ def report_status() -> dict:
         return {}
     try:
         return json.loads((REPORT_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def other_firewalls() -> dict:
+    try:
+        return json.loads((REPORT_RUN / OTHERS_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 

@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc7. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc8. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -77,6 +77,7 @@ All times are 2026.
 | 31 Dec | One rule for several zones, the VPN that is built into iPhone, iPad and Mac (IKEv2) | 1.4.0~rc5 |
 | 31 Dec | OpenVPN to other sites, several ports as one switch or one line, sign-in at a port (802.1X), RIP | 1.4.0~rc6 |
 | 31 Dec | Devices without IPv4 reach IPv4 servers (NAT64, DNS64) | 1.4.0~rc7 |
+| 31 Dec | Several servers behind one website, other firewalls on one page | 1.4.0~rc8 |
 
 ## Decisions, and why
 

@@ -2,6 +2,7 @@
 
 It runs without root. Passwords are in files that only this service reads, not in the settings and their versions.
 """
+import collections
 import contextlib
 import email.message
 import email.utils
@@ -24,12 +25,13 @@ import urllib.request
 from base64 import b64encode
 from pathlib import Path
 
-from . import intrusion
+from . import intrusion, others
 from .backup import BACKUP_FILE
 from .model import Config
 from .store import write_file
 
 REPORT_FILE = "report.json"
+OTHERS_FILE = "others.json"
 SECRETS = Path("/etc/fwcore/secrets")
 STANDBY = Path("/run/fwcore-pair/standby")  # see pair.py
 RUN = Path("/run/fwcore-report")
@@ -42,11 +44,13 @@ log = logging.getLogger("fwcore")
 
 def render(config: Config) -> dict[str, str]:
     """Return {file name: content}, or nothing when nobody is told anything."""
-    if not config.dynamic_dns and not config.notices and not config.syslog and not config.auto_backup:
+    if not config.dynamic_dns and not config.notices and not config.syslog and not config.auto_backup and not config.other_firewalls:
         return {}
     chosen = {"dns": [vars(entry) for entry in config.dynamic_dns], "notices": [{**vars(entry), "events": list(entry.events)} for entry in config.notices], "syslog": vars(config.syslog) if config.syslog else None}
     if config.auto_backup:
         chosen["backup"] = vars(config.auto_backup)
+    if config.other_firewalls:
+        chosen["others"] = [vars(entry) for entry in config.other_firewalls]
     return {REPORT_FILE: json.dumps(chosen, indent=2) + "\n"}
 
 
@@ -268,6 +272,11 @@ class Notices:
             self._status.pop(entry["name"], None)
             self._waiting.setdefault(entry["name"], []).append((now, "This is a test. Notices from your firewall arrive here."))
 
+    def tell(self, event: str, text: str, now: float) -> None:
+        for entry in self._entries:
+            if event in entry["events"]:
+                self._waiting.setdefault(entry["name"], []).append((now, text))
+
     def once(self, now: float) -> None:
         try:
             db = sqlite3.connect(f"file:{self._events}?mode=ro", uri=True, timeout=5)
@@ -366,6 +375,20 @@ class Backups:
         write_file(self._file, json.dumps(self._done))
 
 
+# --- other firewalls ---
+
+
+def _watch(entries: list[dict], said: collections.deque, run: Path, state: Path) -> None:
+    """Does not return."""
+    found = others.Others(entries, state, _secret)
+    while True:
+        if not STANDBY.exists():  # of two firewalls, the one that works does it
+            now = time.time()
+            said.extend((now, text) for text in found.once(now))
+            write_file(run / OTHERS_FILE, json.dumps(found.status), 0o640)
+        time.sleep(others.SECONDS)
+
+
 # --- the log ---
 
 
@@ -432,6 +455,10 @@ def serve(settings: str, run: Path = RUN, state: Path = STATE) -> None:
     backups = Backups(chosen["backup"], chosen["notices"], status, state) if chosen.get("backup") else None
     if chosen["syslog"]:
         threading.Thread(target=forward_log, args=(chosen["syslog"], status), daemon=True).start()
+    said: collections.deque = collections.deque(maxlen=200)
+    (run / OTHERS_FILE).unlink(missing_ok=True)
+    if chosen.get("others"):
+        threading.Thread(target=_watch, args=(chosen["others"], said, run, state), daemon=True).start()
     looked, before = 0.0, None
     wake = threading.Event()  # the button "Send a test"
     signal.signal(signal.SIGUSR1, lambda *_: wake.set())
@@ -447,6 +474,9 @@ def serve(settings: str, run: Path = RUN, state: Path = STATE) -> None:
         if chosen["dns"] and (now - looked >= ADDRESS_SECONDS or now < looked):
             names.once(now)
             looked = now
+        while said:
+            when, text = said.popleft()
+            notices.tell("firewall", text, when)
         notices.once(now)
         if backups:
             backups.once(now)
