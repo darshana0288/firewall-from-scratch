@@ -10,6 +10,7 @@ file of its port must name it. The VPN is an extra interface too.
 """
 import base64
 
+from . import ipv6
 from .compiler import SERVICE_MARK as SERVICE_FIRST_MARK
 from .compiler import service_marks
 from .model import VPN_INTERFACE, Config
@@ -30,22 +31,25 @@ def render(config: Config) -> dict[str, str]:
         lines = [_NOTE, "[Match]", f"Name={name}", ""]
         if not wan:
             lines += ["[Link]", "RequiredForOnline=no", ""]
-        lines += ["[Network]", "LinkLocalAddressing=no", "IPv6AcceptRA=no"]
+        six = config.ipv6 if config.ipv6 and name in (config.ipv6.port, *ipv6.networks(config)) else None
+        asks = bool(six and name == six.port and not six.address)
+        lines += ["[Network]", f"LinkLocalAddressing={'ipv6' if six else 'no'}", f"IPv6AcceptRA={'yes' if asks else 'no'}"]
         lines += [f"VLAN={vlan.interface}" for vlan in config.vlans if vlan.port == name]
         if item.address is None:
             # Only the internet side may set the default route and the DNS servers.
-            lines += ["DHCP=ipv4", "", "[DHCPv4]", f"RouteMetric={metric}", "UseMTU=yes"]
+            lines += [*_ipv6(six, name), f"DHCP={'yes' if asks else 'ipv4'}", *_ipv6_parts(six, name), "", "[DHCPv4]", f"RouteMetric={metric}", "UseMTU=yes"]
             lines += [] if wan else ["UseGateway=no", "UseRoutes=no", "UseDNS=no"]
             for entry in config.one_to_one:
                 lines += ["", "[Address]", f"Address={entry.public}/32"] if entry.port == name else []
         else:
             # Without a cable the port keeps its address, so nothing that uses it fails.
-            lines += ["DHCP=no", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
+            lines += [*_ipv6(six, name), f"DHCP={'ipv6' if asks else 'no'}", "ConfigureWithoutCarrier=yes", f"Address={item.address}"]
             lines += [f"Address={decoy.address}/32" for decoy in config.decoys if decoy.interface == name]
             lines += [f"Address={entry.public}/32" for entry in config.one_to_one if entry.port == name]
             lines += [f"Gateway={item.gateway}"] if item.gateway and not config.failover else []
             lines += [f"DNS={server}" for server in item.dns]
             lines += ["", "[Route]", f"Gateway={item.gateway}", f"Metric={metric}"] if item.gateway and config.failover else []
+            lines += _ipv6_parts(six, name)
             for route in config.routes:
                 if route.interface == name:
                     lines += ["", "[Route]", f"Destination={route.destination}", f"Gateway={route.gateway}"]
@@ -77,6 +81,26 @@ def render(config: Config) -> dict[str, str]:
             "[RoutingPolicyRule]", f"Priority={SERVICE_FIRST + 2 * (mark - SERVICE_FIRST_MARK)}", f"FirewallMark={mark}/0xff", "Table=main", "SuppressPrefixLength=0", "",
             "[RoutingPolicyRule]", f"Priority={SERVICE_FIRST + 2 * (mark - SERVICE_FIRST_MARK) + 1}", f"FirewallMark={mark}/0xff", f"Table={SERVICE_TABLE + mark}"]) + "\n"
     return files
+
+
+def _ipv6(six, name: str) -> list[str]:
+    """Lines for the part [Network] of a port with IPv6."""
+    if six is None:
+        return []
+    if name == six.port:
+        return [f"Address={six.address}", f"Gateway={six.gateway}"] if six.address else []
+    return ["IPv6SendRA=yes", f"Address={six.network(name)[1]}/64" if six.prefix else "DHCPPrefixDelegation=yes"]
+
+
+def _ipv6_parts(six, name: str) -> list[str]:
+    """The parts after it. Devices ask our IPv4 address for names, so nobody is told another DNS server."""
+    if six is None or name == six.port and six.address:
+        return []
+    if name == six.port:
+        # Some providers do not say in their announcement that they have a network for us, so always ask.
+        return ["", "[IPv6AcceptRA]", "UseDNS=no", "UseDomains=no", "DHCPv6Client=always", "", "[DHCPv6]", "PrefixDelegationHint=::/56", "WithoutRA=solicit", "UseDNS=no", "UseNTP=no", "UseHostname=no"]
+    lines = ["", "[IPv6SendRA]", "EmitDNS=no", "EmitDomains=no"]
+    return lines + (["", "[IPv6Prefix]", f"Prefix={six.network(name)}"] if six.prefix else ["", "[DHCPPrefixDelegation]", f"UplinkInterface={six.port}", "Announce=yes"])
 
 
 def key_file(public_key: str) -> str:

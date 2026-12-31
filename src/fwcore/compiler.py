@@ -1,7 +1,9 @@
 """Compile a Config into one nftables script that replaces our table atomically."""
 import ipaddress
 import itertools
+from dataclasses import dataclass, field
 
+from . import ipv6
 from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
@@ -10,6 +12,9 @@ _LOG_LIMIT = "limit rate 10/second burst 20 packets"
 # Public DNS servers that also answer over HTTPS. A device could use them to go around the DNS filter.
 _PUBLIC_DNS = ("1.0.0.1-1.0.0.3", "1.1.1.1-1.1.1.3", "8.8.4.4", "8.8.8.8", "9.9.9.9-9.9.9.12", "94.140.14.14-94.140.14.15",
                "94.140.15.15-94.140.15.16", "149.112.112.9-149.112.112.12", "149.112.112.112", "208.67.220.220", "208.67.222.222")
+_PUBLIC_DNS6 = ("2001:4860:4860::64", "2001:4860:4860::6464", "2001:4860:4860::8844", "2001:4860:4860::8888", "2606:4700:4700::64", "2606:4700:4700::6400",
+                "2606:4700:4700::1001-2606:4700:4700::1003", "2606:4700:4700::1111-2606:4700:4700::1113", "2620:119:35::35", "2620:119:53::53",
+                "2620:fe::9-2620:fe::12", "2620:fe::fe", "2620:fe::fe:9-2620:fe::fe:12", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff", "2a10:50c0::bad1:ff", "2a10:50c0::bad2:ff")
 _VERDICTS = {
     "allow": "accept",
     "deny": "drop",
@@ -386,6 +391,78 @@ def _reflection(config: Config) -> tuple[list[str], list[str], list[str]]:
     return dnat, forward, snat
 
 
+@dataclass(frozen=True)
+class Six:
+    """What the rules for IPv6 need and the configuration does not hold."""
+
+    devices: frozenset[tuple[str, str]] = frozenset()  # (port, hardware address) of those that may use it
+    countries: tuple[Range, ...] = ()
+    lists: dict[str, tuple[Range, ...]] = field(default_factory=dict)
+
+
+def _ip6(value: int) -> str:
+    return str(ipaddress.IPv6Address(value))
+
+
+def _set(name: str, kind: str, elements: str) -> list[str]:
+    return [f"\tset {name} {{", f"\t\ttype {kind}", *(["\t\tflags interval"] if kind == "ipv6_addr" else []), *([f"\t\telements = {{ {elements} }}"] if elements else []), "\t}"]
+
+
+def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str]]:
+    """(sets and chains, lines for the chain input, lines for the chain forward). Only from our networks to the internet."""
+    networks = ipv6.networks(config)
+    if not networks:
+        return [], [], []
+    wan, inside = f'oifname "{config.ipv6.port}"', f"iifname {_names(networks)}"
+    refuse = _VERDICTS["reject"]  # an answer, so that the device takes IPv4 at once
+    lines = ["ct state invalid counter drop",
+             f'{inside} iifname . ether saddr != @ipv6_devices counter {refuse} comment "not known yet, or with settings of its own: IPv4 only"',
+             "ct state established,related accept",
+             f'{inside} fib saddr . iif oif missing counter drop comment "address of somebody else"']
+    sets = _set("ipv6_devices", "ifname . ether_addr", ", ".join(f'"{name}" . {mac}' for name, mac in sorted(six.devices) if name in networks))
+    if config.countries and config.countries.codes and config.countries.outgoing:
+        sets += _set("countries6", "ipv6_addr", _elements(six.countries, _ip6))
+        lines.append(f'{wan} ip6 daddr @countries6 counter {refuse} comment "country"')
+    filtered = [name for name in networks if config.dns_filter and name in config.dns_filter.networks]
+    asked = networks if _interrupted(config) else [name for name in networks if name in filtered or name in config.watched]
+    if asked:
+        lines.append(f'iifname {_names(asked)} meta l4proto {{ tcp, udp }} th dport {{ 53, 853 }} counter {refuse} comment "dns goes through the firewall"')
+    if filtered:
+        lines.append(f'iifname {_names(filtered)} ip6 daddr {{ {", ".join(_PUBLIC_DNS6)} }} meta l4proto {{ tcp, udp }} th dport 443 counter {refuse} comment "encrypted dns"')
+    for guest in config.guests:
+        whole = [name for name in networks if config.interfaces[name] == guest.zone and ipv6.covers(config, name, (guest.addresses,))]
+        if whole:
+            lines += [f'iifname {_names(whole)} {wan} counter accept comment "guest {guest.name}"', f"iifname {_names(whole)} counter {refuse}"]
+    used = set()
+    for rule in config.rules:
+        if not rule.enabled or rule.dst_zone != "WAN" or now is not None and rule.schedule and not is_on(rule.schedule, now):
+            continue
+        # What names single devices counts for IPv4. A device that must not do something has no IPv6 at all (see ipv6.py).
+        anyone = not rule.source and not rule.source_macs and not rule.source_lists or rule.source_lists and rule.action != "allow"
+        who = [name for name in networks if config.interfaces[name] == rule.src_zone and (anyone or ipv6.covers(config, name, rule.source))]
+        to = [[]] if not rule.destination and not rule.destination_lists or rule.destination == ((0, MAX_IP),) else []
+        for number, entry in enumerate(config.address_lists):
+            if who and entry.name in rule.destination_lists:
+                used.add(number)
+                to.append([f"ip6 daddr @list6_{number}"])
+        for service, destination in itertools.product(rule.services or (None,), to if who else ()):
+            ports = ["icmpv6 type echo-request"] if service and service.protocol == "icmp" else _match_service(service)
+            match = " ".join([f"iifname {_names(who)} {wan}", *destination, *ports])
+            if rule.log:
+                lines.append(f'{match} {_LOG_LIMIT} log prefix "{TABLE} {rule.action} {rule.name}: "')
+            lines.append(f'{match} counter {_VERDICTS[rule.action]} comment "rule {rule.name}"')
+    lines.append(f'{inside} counter {refuse} comment "default deny"')
+    for number in sorted(used):
+        sets += _set(f"list6_{number}", "ipv6_addr", _elements(six.lists.get(config.address_lists[number].name, ()), _ip6))
+    # Without these messages, IPv6 does not work at all. The kernel only takes them from the same cable.
+    inbound = [f"{inside} icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-report, mld2-listener-report }} accept",
+               f'iifname "{config.ipv6.port}" icmpv6 type {{ nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query }} accept',
+               f'iifname "{config.ipv6.port}" ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "dhcp for ipv6"',
+               "ct state established,related accept"]
+    parts = [*sets, *_chain("ipv6_input", "", inbound), *_chain("ipv6_forward", "", lines)]
+    return parts, ["meta nfproto ipv6 jump ipv6_input"], ["meta nfproto ipv6 jump ipv6_forward"]
+
+
 def _priorities(config: Config) -> list[str]:
     """Marks in the packets that the queue of the internet port reads (DSCP: EF first, CS1 last)."""
     wan, lines = [port for port, _, _ in config.line_speeds], []
@@ -399,7 +476,7 @@ def _priorities(config: Config) -> list[str]:
     return lines
 
 
-def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), lists: dict[str, tuple[Range, ...]] | None = None) -> str:
+def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), lists: dict[str, tuple[Range, ...]] | None = None, six: Six | None = None) -> str:
     """Return a script for ``nft -f``. Only our own table is ever touched.
 
     Rules whose schedule is off at the local time now are left out. Without a time, all are in it.
@@ -432,7 +509,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
 
     # Isolation is checked before established traffic, so it cuts open
     # connections at once.
-    inbound = ['iifname "lo" accept', block_ipv6, *from_isolated]
+    six_parts, six_in, six_through = _ipv6(config, now, six or Six())
+    inbound = ['iifname "lo" accept', *six_in, block_ipv6, *from_isolated]
     if config.decoys:
         to_decoy = f"ip daddr {{ {', '.join(str(decoy.address) for decoy in config.decoys)} }}"
         # It answers a ping, so that it looks like a device, and nothing else.
@@ -484,7 +562,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
-    forward = [block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful, *_guard(config)]
+    forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
         forward.append(f'iifname {_names(inside)} ip daddr {PAGE_ADDRESS} meta l4proto tcp counter reject with tcp reset comment "block page"')
@@ -598,7 +676,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
-    isolated += limit_parts + template_parts
+    isolated += limit_parts + template_parts + six_parts
     steer, first = _choose_wan(config, template_vpn), _priorities(config)
     lines = [
         # Declare then delete, so the script works whether or not the table exists.

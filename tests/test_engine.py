@@ -101,8 +101,20 @@ class FakeKernel:
     def remove(self):
         self.script = None
 
-    def set_forwarding(self, on):
-        self.forwarding = on
+    def set_forwarding(self, on, six=False):
+        self.forwarding, self.six = on, six
+
+    def country_ranges6(self, codes):
+        return ()
+
+    def list_ranges6(self, entries):
+        return {}
+
+    def neighbors(self):
+        return getattr(self, "near", [])
+
+    def allow_ipv6(self, devices):
+        self.allowed = devices
 
     def end_connections(self):
         self.ended += 1

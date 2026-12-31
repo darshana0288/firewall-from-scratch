@@ -17,7 +17,7 @@ from fwcore import kernel
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
-from tests.netns.lab import needs_vlans, needs_wireguard, run
+from tests.netns.lab import HAS_IPV6, needs_vlans, needs_wireguard, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth>
@@ -337,6 +337,52 @@ class NetworkdTest(unittest.TestCase):
         self.keep(eth2="192.168.50.1/24")
         self.assertEqual([name for name in self.now() if name.startswith("vpnout-")], [])
         self.assertNotIn("fwmark", run("ip", "rule").stdout)
+
+    @unittest.skipUnless(HAS_IPV6, "this kernel has no IPv6")
+    def test_ipv6_from_the_provider(self):
+        """A provider that announces itself and hands out a prefix (DHCPv6-PD), and a device that makes its address from it."""
+        others = []
+        for port in ("far0", "far2"):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            run("ip", "link", "set", port, "netns", str(other.pid))
+            there = ["nsenter", "-t", str(other.pid), "-n"]
+            self.addCleanup(run, *there, "ip", "link", "set", port, "netns", str(os.getpid()))
+            others.append(there)
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        provider, device = others
+        for line in ("ip link set lo up", "ip link set far0 up", "ip addr add 2001:db8:1::1/64 dev far0 nodad"):
+            run(*provider, *line.split())
+        run(*device, "sysctl", "-w", "net.ipv6.conf.far2.accept_ra=2")
+        run(*device, "ip", "link", "set", "far2", "up")
+        server = subprocess.Popen([*provider, sys.executable, str(Path(__file__).parent / "provider.py"), "far0"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        self.assertEqual(server.stdout.readline(), "ready\n")
+
+        def six(name, where=()):
+            found = json.loads(run(*where, "ip", "-j", "-6", "addr", "show", "dev", name, "scope", "global").stdout)
+            return [a["local"] for item in found for a in item.get("addr_info", []) if not a.get("tentative")]
+
+        ways = {"eth0": {"mode": "dhcp"}, "eth2": "192.168.50.1/24"}
+        self.keep(more={"ipv6": {"port": "eth0", "networks": ["eth2"]}}, **ways)
+        self.until("an address on the internet port", lambda: any(a.startswith("2001:db8:1:") for a in six("eth0")), 30)
+        self.until("a network from the provider", lambda: any(a.startswith("2001:db8:77") for a in six("eth2")), 30)
+        self.until("an address of the device", lambda: any(a.startswith("2001:db8:77") for a in six("far2", device)), 30)
+        self.assertIn("default", run(*device, "ip", "-6", "route").stdout)
+        self.assertIn("default", run("ip", "-6", "route").stdout)
+        self.keep(more={"ipv6": {"port": "eth0", "networks": ["eth2"], "address": "2001:db8:1::2/64", "gateway": "2001:db8:1::1", "prefix": "2001:db8:88::/56"}}, **ways)
+        self.until("the fixed addresses", lambda: "2001:db8:1::2" in six("eth0") and "2001:db8:88::1" in six("eth2"))
+        self.until("an address of the device from the fixed prefix", lambda: any(a.startswith("2001:db8:88:") for a in six("far2", device)), 30)
+        self.keep(**ways)
+        self.until("no IPv6", lambda: not six("eth0") and not six("eth2"))
+        self.log.seek(0)
+        for word in ("Unknown", "ignoring assignment", "Failed to parse"):
+            self.assertNotIn(word, self.log.read())
+            self.log.seek(0)
 
     def test_wan_and_automatic_addresses(self):
         self.keep(eth0={"mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "dns": ["1.1.1.1"]}, eth2={"mode": "dhcp"})

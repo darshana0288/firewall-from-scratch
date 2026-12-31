@@ -54,7 +54,7 @@ SHOW_SECONDS = 3  # how often the numbers are written for the web page
 RECENT, MOST_NAMES = 200, 5000
 _DOMAIN = re.compile(r"(?=.{4,253}\Z)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]")
 _LINE = re.compile(r"dnsmasq\[\d+\]: \d+ ([0-9.]{7,15})/\d+ (?:(query)\[[^]]*\] (\S+) from |(config) (\S+) is NXDOMAIN|(reply|cached|cached-stale|config) (\S+) is " + re.escape(PAGE_ADDRESS) + r"$)")
-_ANSWER = re.compile(r"dnsmasq\[\d+\]: (\d+) ([0-9.]{7,15})/\d+ (?:query\[[^]]*\] (\S+) from |(?:reply|cached|cached-stale) \S+ is ([0-9.]{7,15})$)")
+_ANSWER = re.compile(r"dnsmasq\[\d+\]: (\d+) ([0-9.]{7,15})/\d+ (?:query\[[^]]*\] (\S+) from |(?:reply|cached|cached-stale) \S+ is ([0-9.]{7,15}|[0-9a-f:]{3,39})$)")
 MONITOR = "/run/fwcore-monitor/names.sock"
 log = logging.getLogger("fwcore")
 
@@ -231,7 +231,7 @@ class Sites:
         part = name
         while part and part not in self._names:
             part = part.partition(".")[2]
-        if not part or not ipaddress.IPv4Address(address).is_global:
+        if not part or ":" in address or not ipaddress.IPv4Address(address).is_global:  # these devices use IPv4 only (see ipv6.py)
             return
         with self._mutex:
             found = self._found.setdefault((client, part), {})

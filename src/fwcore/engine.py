@@ -13,9 +13,9 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, blocked, countries, diff, filter, lists, local, monitor, page, reporter, securedns, services, terminal, vlanserver
+from . import addresses, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
-from .compiler import compile_config, rules_on, wan_marks
+from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import Config, loads, merge
 from .schedule import is_on
 from .store import State, Store
@@ -68,6 +68,8 @@ class Engine:
         self._through: str | None = ""  # the backup port, if the traffic goes there. "" is not known yet
         self._chosen: tuple | None = None  # what is sent through a chosen internet port, and which of these ports work
         self._placed: tuple = (None, None, 0)  # the version whose devices are in their VLAN, these devices, and when to look again
+        self._known: frozenset = frozenset()  # (port, hardware address, IPv4 address) of the devices
+        self._six: frozenset | None = None  # who may use IPv6
         self._shaped: dict | None = None  # the speeds of the internet lines that are set
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
@@ -174,6 +176,29 @@ class Engine:
                 if self._lists[2] != before:
                     self._load(self._timed[0], self._timed[1])
                     log.info("the address lists are loaded: %s", ", ".join(f"{name} {len(found)}" for name, found in self._lists[2].items()))
+            return 5
+
+    def _look_at_devices(self, config: Config) -> None:
+        """Remember the IPv4 addresses of the devices. One that was quiet for a while keeps its last ones."""
+        found: dict[tuple[str, str], set[str]] = {}
+        for port, mac, address in self._kernel.neighbors():
+            found.setdefault((port, mac), set()).add(address)
+        known: dict[tuple[str, str], set[str]] = {}
+        for port, mac, address in self._known if len(self._known) < 5000 else ():
+            known.setdefault((port, mac), set()).add(address)
+        ports = config.interface_addresses
+        self._known = frozenset((port, mac, address) for (port, mac), addresses in {**known, **found}.items() if port in ports for address in addresses)
+
+    def follow_ipv6(self) -> float | None:
+        """Let devices use IPv6 when their IPv4 address is known and nothing is set for them alone."""
+        with self._mutex, self._store.lock():
+            if not self._in_use() or not ipv6.networks(self._timed[1]):
+                return None
+            self._look_at_devices(self._timed[1])
+            allowed = ipv6.allowed(self._timed[1], self._known)
+            if allowed != self._six:
+                self._kernel.allow_ipv6(allowed)
+                self._six = allowed
             return 5
 
     def follow_lines(self) -> float | None:
@@ -330,8 +355,8 @@ class Engine:
             self._store.set_state(replace(state, pending=version))
             try:
                 self._kernel.load(script)
-                self._timed, self._held = (version, config, rules_on(config, now)), None
-                self._kernel.set_forwarding(True)
+                self._timed, self._held, self._six = (version, config, rules_on(config, now)), None, None
+                self._kernel.set_forwarding(True, bool(config.ipv6))
                 if end_connections:
                     self._kernel.end_connections()
             except real_kernel.KernelError:
@@ -655,16 +680,22 @@ class Engine:
             wanted = config.address_lists, self._kernel.lists_stamp()
             if self._lists[:2] != wanted:
                 self._lists = (*wanted, self._kernel.list_ranges(wanted[0]))
-        return compile_config(config, now, self._places[2] if config.countries and config.countries.codes else (), self._lists[2] if config.address_lists else {})
+        six = None
+        if ipv6.networks(config):
+            self._look_at_devices(config)
+            places = config.countries and config.countries.codes
+            six = Six(ipv6.allowed(config, self._known), self._kernel.country_ranges6(places) if places else (), self._kernel.list_ranges6(config.address_lists) if config.address_lists else {})
+        return compile_config(config, now, self._places[2] if config.countries and config.countries.codes else (), self._lists[2] if config.address_lists else {}, six)
 
     def _load(self, version: int, config: Config) -> None:
         now = self._local()
         self._kernel.load(self._script(config, now))
-        self._timed, self._held = (version, config, rules_on(config, now)), None
+        self._timed, self._held, self._six = (version, config, rules_on(config, now)), None, None
 
     def _activate(self, version: int) -> None:
-        self._load(version, loads(self._store.read(version)))
-        self._kernel.set_forwarding(True)
+        config = loads(self._store.read(version))
+        self._load(version, config)
+        self._kernel.set_forwarding(True, bool(config.ipv6))
 
     def _note(self, event: str, who: dict, detail: str) -> None:
         if self._audit:

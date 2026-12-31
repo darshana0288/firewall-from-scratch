@@ -65,7 +65,7 @@ class EdgeTest(unittest.TestCase):
     def test_reads_common_kinds_of_lists(self):
         text = "; Spamhaus\n1.10.16.0/20 ; SBL256894\n# x\n5.5.5.5\n6.0.0.1 - 6.0.0.9,abc\n7.7.7.9/24 # host bits\n2001:db8::/32\n300.1.1.1\n1.2.3.4.5\nhello 9.9.9.9\n"
         self.assertEqual([f"{a:08x}-{b:08x}" for a, b in lists.parse(text)], ["010a1000-010a1fff", "05050505-05050505", "06000001-06000009", "07070700-070707ff"])
-        with self.assertRaisesRegex(ValueError, "no IPv4"):
+        with self.assertRaisesRegex(ValueError, "no addresses"):
             lists.parse("<html>Sign in</html>")
 
     def test_downloads_once_a_day_and_keeps_the_old_list(self):
@@ -81,7 +81,7 @@ class EdgeTest(unittest.TestCase):
         self.assertEqual(len(lists.ranges("bad", "https://a.org/x", folder)), 1)
         self.assertEqual(lists.ranges("bad", "https://other.org/x", folder), ())
         lists.update(wanted, folder, lambda url: fetch(url, "<html>"), 1000 + lists.EVERY)
-        self.assertEqual((lists.state(folder)["bad"]["entries"], "no IPv4" in lists.state(folder)["bad"]["problem"]), (1, True))
+        self.assertEqual((lists.state(folder)["bad"]["entries"], "no addresses" in lists.state(folder)["bad"]["problem"]), (1, True))
         self.assertEqual(len(lists.ranges("bad", "https://a.org/x", folder)), 1)
         lists.update({}, folder, fetch, 5000)
         self.assertEqual((lists.state(folder), list(folder.glob("*.txt"))), ({}, []))
@@ -219,7 +219,7 @@ class EdgeTest(unittest.TestCase):
     def test_commands_for_finding_faults(self):
         flows = [monitor.Flow(1, "10.1.0.5", "1.1.1.1", 443, 5, 9000, 6), monitor.Flow(2, "10.1.0.6", "9.9.9.9", 53, 5, 1, 17)]
         with mock.patch.object(monitor, "open_flows", return_value=flows):
-            self.assertRegex(terminal.run("connections"), r"(?s)^2 open.*tcp  10.1.0.5 +1.1.1.1:443 +9,000 down +5 up\nudp")
+            self.assertRegex(terminal.run("connections"), r"(?s)^2 open.*tcp  10.1.0.5 +1.1.1.1 443 +9,000 down +5 up\nudp")
             self.assertNotIn("9.9.9.9", terminal.run("connections 10.1.0.5"))
         for text in ("capture nowhere", "capture lo -w", "capture lo 99999", "capture lo host", "connections all", "reach google.com 0", "reach -x 1"):
             with self.assertRaises(terminal.TerminalError):

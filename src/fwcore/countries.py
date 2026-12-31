@@ -30,17 +30,17 @@ def render(config: Config) -> dict[str, str]:
     return {COUNTRIES_FILE: json.dumps({"codes": config.countries.codes}) + "\n"} if config.countries else {}
 
 
-def parse(text: str) -> dict[str, list[tuple[int, int]]]:
-    """{country: address ranges} from lines like 1.0.1.0,1.0.3.255,CN. IPv6 is left out, because the firewall blocks all of it."""
+def parse(text: str, six: bool = False) -> dict[str, list[tuple[int, int]]]:
+    """{country: address ranges} from lines like 1.0.1.0,1.0.3.255,CN"""
     found: dict[str, list[tuple[int, int]]] = {}
     for line in text.splitlines():
         parts = line.replace('"', "").split(",")
-        if len(parts) >= 3 and ":" not in parts[0] and re.fullmatch("[A-Z]{2}", parts[2]) and parts[2] != "ZZ":
-            start, end = (int(ipaddress.IPv4Address(part)) for part in parts[:2])
+        if len(parts) >= 3 and (":" in parts[0]) is six and re.fullmatch("[A-Z]{2}", parts[2]) and parts[2] != "ZZ":
+            start, end = (int(ipaddress.ip_address(part)) for part in parts[:2])
             if start > end:
                 raise ValueError("a range ends before it starts")
             found.setdefault(parts[2], []).append((start, end))
-    if len(found) < 150:
+    if len(found) < 150 and not six:
         raise ValueError("this is not a list of all countries")
     return {code: list(merge(ranges)) for code, ranges in found.items()}
 
@@ -52,17 +52,17 @@ def state(folder: Path = FOLDER) -> dict:
         return {"month": None, "updated": None, "problem": None, "codes": []}
 
 
-def ranges(codes, folder: Path = FOLDER) -> tuple[tuple[int, int], ...]:
+def ranges(codes, folder: Path = FOLDER, six: bool = False) -> tuple[tuple[int, int], ...]:
     """The addresses of these countries together. A country without a file has none."""
     found = []
     for code in codes:
         try:
-            lines = (folder / f"{code}.txt").read_text(encoding="ascii").splitlines()
+            lines = (folder / (f"{code}.6.txt" if six else f"{code}.txt")).read_text(encoding="ascii").splitlines()
         except (OSError, ValueError):
             continue
         for line in lines[:MOST_RANGES]:
-            match = re.fullmatch(r"([0-9]{1,10})-([0-9]{1,10})", line)
-            if match and int(match[1]) <= int(match[2]) <= MAX_IP:
+            match = re.fullmatch(r"([0-9]{1,39})-([0-9]{1,39})", line)
+            if match and int(match[1]) <= int(match[2]) <= (2**128 - 1 if six else MAX_IP):
                 found.append((int(match[1]), int(match[2])))
     return merge(found)
 
@@ -116,17 +116,19 @@ def update(folder: Path = FOLDER, fetch=_fetch, now=None) -> dict:
     folder.mkdir(mode=0o750, exist_ok=True)
     problem = None
     for month in (this, last):
-        if month == old["month"]:
+        if month == old["month"] and old.get("six"):
             new = {**old, "problem": None}  # there is no newer one yet
             break
         try:
-            found = parse(fetch(URL.format(month)))
+            text = fetch(URL.format(month))
+            found, found6 = parse(text), parse(text, True)
         except (OSError, ValueError, EOFError) as error:
             problem = problem or str(error)
             continue
         for code, items in found.items():
             write_file(folder / f"{code}.txt", "".join(f"{start}-{end}\n" for start, end in items), 0o640)
-        new = {"month": month, "updated": int(now), "problem": None, "codes": sorted(found)}
+            write_file(folder / f"{code}.6.txt", "".join(f"{start}-{end}\n" for start, end in found6.get(code, ())), 0o640)
+        new = {"month": month, "updated": int(now), "problem": None, "codes": sorted(found), "six": True}
         break
     else:
         new = {**old, "problem": problem}
@@ -139,7 +141,7 @@ def keep_current(settings: str, folder: Path = FOLDER) -> None:
     """Runs all the time. Asks again after an hour if this month's list is missing."""
     wait = 0.0
     while True:
-        if Path(settings).exists() and time.monotonic() >= wait and state(folder)["month"] != time.strftime("%Y-%m", time.gmtime()):
+        if Path(settings).exists() and time.monotonic() >= wait and (state(folder)["month"] != time.strftime("%Y-%m", time.gmtime()) or not state(folder).get("six")):
             update(folder)
             wait = time.monotonic() + RETRY
         time.sleep(5)

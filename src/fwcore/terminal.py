@@ -153,7 +153,7 @@ def connections(host: str = "") -> str:
         raise TerminalError("Type the address of a device. For example: connections 192.168.50.10")
     flows = [flow for flow in monitor.open_flows() if not host or host in (flow.source, flow.destination)]
     flows.sort(key=lambda flow: -flow.down - flow.up)
-    lines = [f"{_PROTOCOLS.get(flow.protocol, flow.protocol):<5}{flow.source:<17}{flow.destination}:{flow.port}".ljust(46) + f"{flow.down:>14,} down {flow.up:>13,} up" for flow in flows[:100]]
+    lines = [f"{_PROTOCOLS.get(flow.protocol, flow.protocol):<5}{flow.source:<17}{flow.destination} {flow.port}".ljust(46) + f"{flow.down:>14,} down {flow.up:>13,} up" for flow in flows[:100]]
     return "\n".join([f"{len(flows)} open connections, in bytes" + (", the 100 largest" if len(flows) > 100 else ""), *lines])
 
 

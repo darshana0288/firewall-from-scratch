@@ -288,7 +288,7 @@ class ModelTest(unittest.TestCase):
     def test_ipv6_addresses_are_refused_with_a_reason(self):
         for value in ["2001:db8::1", "2001:db8::/32"]:
             with self.subTest(value=value):
-                self.rejects(lab(addresses=[{"name": "a", "value": value}], rules=[]), "IPv6 is not supported yet")
+                self.rejects(lab(addresses=[{"name": "a", "value": value}], rules=[]), "enter an IPv4 address here")
 
     def test_bad_ports(self):
         for port in [0, 65536, -1, True, "80", "9-1", "1-70000", 1.5, None]:
@@ -297,7 +297,7 @@ class ModelTest(unittest.TestCase):
                     parse(lab(services=[{"name": "s", "protocol": "tcp", "ports": [port]}], rules=[]))
 
     def test_templates_are_checked(self):
-        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "fd00::1"}]), "IPv6 is not supported yet")
+        self.rejects(lab(isolated_devices=[{"name": "tv", "address": "fd00::1"}]), "enter an IPv4 address here")
         self.rejects(lab(isolated_devices=[{"name": "tv", "address": "nobody"}]), "'nobody' does not exist")
         self.rejects(lab(guest_networks=[{"name": "g", "zone": "WAN", "address": "10.0.0.1"}]), "is not one of LAN, DMZ, MGMT")
 

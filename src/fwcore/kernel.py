@@ -37,6 +37,7 @@ from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
 
 RELOAD_SECONDS = 20
 _FORWARD = "/proc/sys/net/ipv4/ip_forward"
+_FORWARD6 = Path("/proc/sys/net/ipv6/conf/all/forwarding")
 _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
@@ -172,6 +173,29 @@ def country_ranges(codes) -> tuple:
     return countries.ranges(codes)
 
 
+def country_ranges6(codes) -> tuple[tuple[int, int], ...]:
+    return countries.ranges(codes, six=True)
+
+
+def list_ranges6(entries) -> dict[str, tuple]:
+    return {entry.name: lists.ranges(entry.name, entry.url, six=True) for entry in entries}
+
+
+def neighbors() -> list[tuple[str, str, str]]:
+    """(port, hardware address, IPv4 address) of the devices that the machine knows now."""
+    try:
+        done = subprocess.run(["ip", "-j", "-4", "neigh"], text=True, capture_output=True, timeout=10, check=True)
+        return [(item["dev"], item["lladdr"], item["dst"]) for item in json.loads(done.stdout or "[]") if "lladdr" in item and not {"FAILED", "INCOMPLETE", "NOARP"} & set(item.get("state", []))]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        raise KernelError(f"could not list the devices: {error}") from None
+
+
+def allow_ipv6(devices) -> None:
+    """The devices, as (port, hardware address), that may use IPv6. All others may not."""
+    elements = ", ".join(f'"{port}" . {mac}' for port, mac in sorted(devices))
+    _nft("-f", "-", script=f"flush set inet {TABLE} ipv6_devices\n" + (f"add element inet {TABLE} ipv6_devices {{ {elements} }}\n" if elements else ""))
+
+
 def lists_stamp() -> int | None:
     """Changes when an address list does."""
     return lists.stamp()
@@ -189,8 +213,10 @@ def remove() -> None:
     _nft("-f", "-", script=f"table inet {TABLE}\ndelete table inet {TABLE}\n")
 
 
-def set_forwarding(on: bool) -> None:
+def set_forwarding(on: bool, six: bool = False) -> None:
     try:
+        if six:
+            _FORWARD6.write_text("1", encoding="ascii")  # stays on; without IPv6 in the settings, the rules stop all of it
         with open(_FORWARD, "w", encoding="ascii") as file:
             file.write("1" if on else "0")
         if on and _COUNT.exists():
@@ -351,6 +377,7 @@ def interfaces() -> list[dict]:
             "name": item["ifname"],
             "up": item.get("operstate") == "UP",
             "addresses": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet"],
+            "ipv6": [f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", []) if a["family"] == "inet6" and a.get("scope") == "global"],
         }
         for item in found
         if item["ifname"] != "lo" and not item["ifname"].startswith(INCOMING)

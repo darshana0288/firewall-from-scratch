@@ -157,12 +157,13 @@ def read_flow(data: bytes) -> Flow | None:
         return None
     start = _attributes(top[1])
     ip = _attributes(start.get(1, b""))
-    if 1 not in ip or 2 not in ip:
+    ends = [ip.get(kind) or ip.get(kind + 2) for kind in (1, 2)]  # IPv4 or IPv6
+    if not all(ends):
         return None
     kind_of = _attributes(start.get(2, b""))
     port, protocol = (int.from_bytes(kind_of.get(kind, b""), "big") for kind in (3, 1))
     up, down = (int.from_bytes(_attributes(top[kind]).get(2, b""), "big") for kind in (9, 10))
-    return Flow((top.get(12, b""), top[1]), socket.inet_ntoa(ip[1]), socket.inet_ntoa(ip[2]), port, up, down, protocol)
+    return Flow((top.get(12, b""), top[1]), *(str(ipaddress.ip_address(end)) for end in ends), port, up, down, protocol)
 
 
 def _messages(data: bytes):
@@ -180,7 +181,7 @@ def open_flows():
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as s:
         s.settimeout(5)
         s.bind((0, 0))
-        s.send(struct.pack("=IHHII", 20, (1 << 8) | 1, 0x301, 1, 0) + bytes([socket.AF_INET, 0, 0, 0]))
+        s.send(struct.pack("=IHHII", 20, (1 << 8) | 1, 0x301, 1, 0) + bytes(4))
         while True:
             for kind, body in _messages(s.recv(1 << 18)):
                 if kind == 3:  # done
@@ -221,6 +222,7 @@ class Activity:
         self.networks: list[ipaddress.IPv4Network] = []
         self._names, self._any, self._seen, self._sums = collections.OrderedDict(), collections.OrderedDict(), {}, {}
         self._speeds, self._counted = {}, None
+        self.other_names: dict[str, str] = {}  # {IPv6 address: IPv4 address} of the same device
 
     def watch(self, networks) -> None:
         with self._mutex:
@@ -231,7 +233,7 @@ class Activity:
                 self._seen.clear()
 
     def _watched(self, address: str) -> bool:
-        ip = ipaddress.IPv4Address(address)
+        ip = ipaddress.ip_address(address)
         return any(ip in network for network in self.networks)
 
     def learn(self, device: str, name: str, address: str) -> None:
@@ -248,15 +250,15 @@ class Activity:
     def _add(self, flow: Flow) -> None:
         up0, down0 = self._seen.get(flow.key, (0, 0))
         up, down = (now - before if now >= before else now for now, before in ((flow.up, up0), (flow.down, down0)))
-        to = ipaddress.IPv4Address(flow.destination)
+        source, to = self.other_names.get(flow.source, flow.source), ipaddress.ip_address(flow.destination)
         # The firewall itself answers every DNS lookup, whatever address it was sent to.
-        if not up and not down or flow.port == 53 or not to.is_global or to.is_multicast or not self._watched(flow.source):
+        if not up and not down or flow.port == 53 or not to.is_global or to.is_multicast or not self._watched(source):
             return
-        site = self._names.get((flow.source, flow.destination)) or self._any.get(flow.destination, UNKNOWN)
-        total = self._sums.setdefault((int(self._clock()) // 3600 * 3600, flow.source, site), [0, 0])
+        site = self._names.get((source, flow.destination)) or self._any.get(flow.destination, UNKNOWN)
+        total = self._sums.setdefault((int(self._clock()) // 3600 * 3600, source, site), [0, 0])
         total[0] += down
         total[1] += up
-        speed = self._speeds.setdefault(flow.source, [0, 0])
+        speed = self._speeds.setdefault(source, [0, 0])
         speed[0] += down
         speed[1] += up
 
@@ -493,6 +495,16 @@ class Health:
         return None
 
 
+def same_devices() -> dict[str, str]:
+    """{IPv6 address: IPv4 address} for the devices that have both."""
+    try:
+        found = [(item["lladdr"], item["dev"], item["dst"]) for item in json.loads(subprocess.run(["ip", "-j", "neigh"], text=True, capture_output=True, timeout=10, check=True).stdout or "[]") if "lladdr" in item]  # noqa: S607
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return {}
+    first = {(mac, port): address for mac, port, address in found if ":" not in address}
+    return {address: first[mac, port] for mac, port, address in found if ":" in address and (mac, port) in first}
+
+
 # --- the service ---
 
 
@@ -644,6 +656,7 @@ def serve(settings: str, places: str | None = None, failover: str | None = None,
         if activity.networks and clock >= next_count:
             next_count = clock + COUNT_SECONDS
             try:
+                activity.other_names = same_devices() if Path("/proc/net/if_inet6").exists() else {}
                 activity.count(list(open_flows()))
                 write_file(run / "devices.json", json.dumps({"time": now, "speeds": activity.speeds(clock)}), 0o640)
             except OSError as error:

@@ -34,6 +34,7 @@ def render(config: Config) -> dict[str, str]:
         lines += ["stop-dns-rebind", "rebind-domain-ok=/plex.direct/"]
     for entry in config.dns_names:
         names = [entry.name] if "." in entry.name else [entry.name, f"{entry.name}.lan"]
+        lines += [f"local=/{name}/" for name in names if "." in name and not name.endswith(".lan")]  # or the internet would answer for IPv6
         lines += [f"address=/{name}/{entry.address}" for name in names] if entry.everything else [f"host-record={','.join(names)},{entry.address}"]
     if config.dnssec:
         # The keys of the root zone (KSK-2017 and KSK-2024), from https://data.iana.org/root-anchors/

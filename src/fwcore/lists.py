@@ -18,6 +18,7 @@ FOLDER = Path("/var/lib/fwcore-monitor/lists")
 MOST_BYTES, MOST_RANGES = 20_000_000, 200_000
 EVERY, RETRY = 24 * 3600, 1800
 _ENTRY = re.compile(r"^\s*([0-9.]{7,15}(?:/[0-9]{1,2}|\s*-\s*[0-9.]{7,15})?)(?=[\s,;#]|$)")
+_ENTRY6 = re.compile(r"^\s*([0-9A-Fa-f]{0,4}:[0-9A-Fa-f:.]{1,44}(?:/[0-9]{1,3})?)(?=[\s,;#]|$)")
 log = logging.getLogger("fwcore")
 
 
@@ -26,8 +27,22 @@ def render(config: Config) -> dict[str, str]:
     return {LISTS_FILE: json.dumps({entry.name: entry.url for entry in config.address_lists}, indent=2) + "\n"} if config.address_lists else {}
 
 
+def parse6(text: str) -> tuple[tuple[int, int], ...]:
+    """The IPv6 addresses and networks at the start of the lines."""
+    found = []
+    for line in text.splitlines():
+        match = _ENTRY6.match(line)
+        if match:
+            try:
+                network = ipaddress.IPv6Network(match[1], strict=False)
+            except ValueError:
+                continue
+            found.append((int(network.network_address), int(network.broadcast_address)))
+    return merge(found[:MOST_RANGES])
+
+
 def parse(text: str) -> tuple[tuple[int, int], ...]:
-    """The addresses, networks and ranges at the start of the lines. Everything else, also IPv6, is left out."""
+    """The IPv4 addresses, networks and ranges at the start of the lines. Everything else is left out."""
     found = []
     for line in text.splitlines():
         match = _ENTRY.match(line)
@@ -41,8 +56,8 @@ def parse(text: str) -> tuple[tuple[int, int], ...]:
             continue
         if low <= high:
             found.append((low, high))
-    if not found:
-        raise ValueError("there are no IPv4 addresses in it")
+    if not found and not parse6(text):
+        raise ValueError("there are no addresses in it")
     if len(found) > MOST_RANGES:
         raise ValueError(f"it has more than {MOST_RANGES} entries")
     return merge(found)
@@ -65,18 +80,18 @@ def stamp(folder: Path = FOLDER) -> int | None:
         return None
 
 
-def ranges(name: str, url: str, folder: Path = FOLDER) -> tuple[tuple[int, int], ...]:
+def ranges(name: str, url: str, folder: Path = FOLDER, six: bool = False) -> tuple[tuple[int, int], ...]:
     """The addresses on this list. None while it was not downloaded yet."""
     if state(folder).get(name, {}).get("url") != url:
         return ()
     try:
-        lines = (folder / f"{name}.txt").read_text(encoding="ascii").splitlines()
+        lines = (folder / (f"{name}.6.txt" if six else f"{name}.txt")).read_text(encoding="ascii").splitlines()
     except (OSError, ValueError):
         return ()
     found = []
     for line in lines[:MOST_RANGES]:
-        match = re.fullmatch(r"([0-9]{1,10})-([0-9]{1,10})", line)
-        if match and int(match[1]) <= int(match[2]) <= MAX_IP:
+        match = re.fullmatch(r"([0-9]{1,39})-([0-9]{1,39})", line)
+        if match and int(match[1]) <= int(match[2]) <= (2**128 - 1 if six else MAX_IP):
             found.append((int(match[1]), int(match[2])))
     return merge(found)
 
@@ -101,9 +116,11 @@ def update(wanted: dict[str, str], folder: Path = FOLDER, fetch=_fetch, now=None
         if entry["updated"] and now - entry["updated"] < EVERY or entry["tried"] and now - entry["tried"] < RETRY:
             continue
         try:
-            found = parse(fetch(url))
-            write_file(folder / f"{name}.txt", "".join(f"{low}-{high}\n" for low, high in found), 0o640)
-            entry = {**entry, "updated": int(now), "entries": len(found), "problem": None}
+            text = fetch(url)
+            found, found6 = parse(text), parse6(text)
+            for ending, items in (("txt", found), ("6.txt", found6)):
+                write_file(folder / f"{name}.{ending}", "".join(f"{low}-{high}\n" for low, high in items), 0o640)
+            entry = {**entry, "updated": int(now), "entries": len(found) + len(found6), "problem": None}
         except (OSError, ValueError) as error:
             log.warning("could not get the address list %s: %s", name, error)
             entry = {**entry, "problem": str(error)[:200]}
@@ -111,7 +128,7 @@ def update(wanted: dict[str, str], folder: Path = FOLDER, fetch=_fetch, now=None
     if new != old:
         write_file(folder / "state.json", json.dumps(new), 0o640)
         for path in folder.glob("*.txt"):
-            if path.stem not in new:
+            if path.name.split(".")[0] not in new:
                 path.unlink()
 
 

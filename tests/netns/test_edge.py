@@ -5,11 +5,12 @@ import socket
 import subprocess
 import sys
 import textwrap
+import unittest
 from pathlib import Path
 
-from fwcore.compiler import compile_config
+from fwcore.compiler import Six, compile_config
 from fwcore.model import parse
-from tests.netns.lab import DMZ, FW_WAN, LAN, SECOND_PC, WAN, NetLab, inside, needs_root, run
+from tests.netns.lab import DMZ, FW_WAN, HAS_IPV6, LAN, SECOND_PC, WAN, NetLab, inside, needs_root, run
 from tests.test_model import lab, rule
 
 PORTS = {"wan0": {"mode": "static", "address": "198.51.100.1/24", "gateway": "198.51.100.10"}, "lan0": {"mode": "static", "address": "10.1.0.1/24"}, "dmz0": {"mode": "static", "address": "10.2.0.1/24"}}
@@ -75,6 +76,46 @@ class EdgeTest(NetLab):
         self.use(port_forwards=forward, wan_guard={"private": True}, rules=[rule()])
         self.assertBlocked("wan", FW_WAN, 8080)  # the address of this lab is one for examples only
         self.assertOpen("lan", WAN, 80)  # what we ask for comes back
+
+    @unittest.skipUnless(HAS_IPV6, "this kernel has no IPv6")
+    def test_ipv6(self):
+        ports = {**PORTS, "lan0": {"mode": "static", "address": "10.1.0.1/24"}}
+        mac = json.loads(run(*inside("lan", "ip", "-j", "link", "show", "eth0")).stdout)[0]["address"]
+        web = [{"name": "web", "protocol": "tcp", "ports": [80]}, {"name": "ping", "protocol": "icmp"}]
+
+        def use(devices, **changes):
+            data = {"rules": [rule(services=["web", "ping"]), rule(name="r2", dst_zone="DMZ")], "services": web, "port_forwards": [], "wan_choices": [], **changes}
+            run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(lab(interface_addresses=ports, ipv6={"port": "wan0", "networks": ["lan0"]}, **data)), six=Six(frozenset(devices))))
+
+        wan, dmz, lan, refused = "fd00:4::10", "fd00:2::10", "fd00:1::10", "ConnectionRefusedError"
+        use({("lan0", mac)})
+        self.assertOpen("lan", wan, 80, seen=lan)
+        self.assertEqual(run(*inside("lan", "ping", "-6", "-c1", "-W2", wan)).returncode, 0)
+        self.assertEqual(self.probe("lan", wan, 22)[0], "blocked")
+        self.assertEqual(self.probe("lan", dmz, 80)[0], "blocked")  # only to the internet
+        self.assertEqual(self.probe("lan", "fd00:1::1", 443)[0], "blocked")  # not to the firewall itself
+        self.assertBlocked("wan", lan, 80)
+        self.assertBlocked("dmz", lan, 80)
+        self.assertBlocked("wan", "fd00:4::1", 443)
+        self.assertOpen("lan", WAN, 80)  # and IPv4 as before
+        # A connection that is open ends when its device gets settings of its own.
+        hold = subprocess.Popen(inside("lan", sys.executable, str(Path(__file__).parent / "probe.py"), "hold", wan, "80"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(hold.stdout.close)
+        self.addCleanup(hold.wait)
+        self.addCleanup(hold.kill)
+        self.addCleanup(hold.stdin.close)
+        self.assertIn("open", hold.stdout.readline())
+        use(set())
+        hold.stdin.write("x\n")
+        hold.stdin.flush()
+        self.assertIn("blocked", hold.stdout.readline())
+        self.assertEqual(self.probe("lan", wan, 80)[0], "blocked")
+        self.assertOpen("lan", WAN, 80)
+        # Somebody else's address.
+        use({("lan0", mac)})
+        run(*inside("lan", "ip", "-6", "addr", "add", "fd00:9::9/128", "dev", "lo"))
+        self.addCleanup(run, *inside("lan", "ip", "-6", "addr", "del", "fd00:9::9/128", "dev", "lo"))
+        self.assertEqual(self.probe("lan", wan, 80, "fd00:9::9")[0], "blocked")
 
     def test_time(self):
         self.use(network_services={"lan0": {}}, time_server={"networks": ["lan0"]})

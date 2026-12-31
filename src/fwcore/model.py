@@ -161,6 +161,22 @@ class Syslog:
 
 
 @dataclass(frozen=True)
+class Ipv6:
+    """IPv6 from one internet port for some of our networks."""
+
+    port: str
+    networks: tuple[str, ...]
+    address: ipaddress.IPv6Interface | None  # None: the provider tells everything
+    gateway: ipaddress.IPv6Address | None
+    prefix: ipaddress.IPv6Network | None
+
+    def network(self, name: str) -> ipaddress.IPv6Network:
+        """The part of a fixed prefix for one of our networks."""
+        first, number = int(self.prefix.network_address), self.networks.index(name)
+        return ipaddress.IPv6Network((first + (number << 64), 64))
+
+
+@dataclass(frozen=True)
 class OutboundNat:
     name: str
     src_zone: str
@@ -500,6 +516,7 @@ class Config:
     dynamic_dns: tuple[DynamicDns, ...] = ()
     notices: tuple[Notice, ...] = ()
     syslog: Syslog | None = None
+    ipv6: Ipv6 | None = None
 
     @property
     def watched(self) -> tuple[str, ...]:
@@ -602,7 +619,7 @@ def _host(value, where: str) -> int:
     except ValueError:
         raise ConfigError(f"{where}: {value!r} is not an IPv4 address") from None
     if ip.version != 4:
-        raise ConfigError(f"{where}: IPv6 is not supported yet; the firewall blocks it")
+        raise ConfigError(f"{where}: enter an IPv4 address here. IPv6 has its own part on the page Network")
     return int(ip)
 
 
@@ -621,7 +638,7 @@ def _address(value, where: str) -> Range:
         except ValueError as error:
             raise ConfigError(f"{where}: {error}") from None
         if network.version != 4:
-            raise ConfigError(f"{where}: IPv6 is not supported yet; the firewall blocks it")
+            raise ConfigError(f"{where}: enter an IPv4 address here. IPv6 has its own part on the page Network")
         return int(network.network_address), int(network.broadcast_address)
     host = _host(value, where)
     return host, host
@@ -724,6 +741,35 @@ def _one_to_one(items, zones: dict[str, str], ports: dict[str, InterfaceAddress]
             raise ConfigError(f"{label}: one of these addresses is in another entry already")
         found.append(OneToOne(name, port, public, address))
     return tuple(found)
+
+
+def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ipv6 | None:
+    if item is None:
+        return None
+    where = "IPv6"
+    item = _fields(item, where, ("port",), {"networks": [], "address": None, "gateway": None, "prefix": None})
+    port = _wan_port(item["port"], where, zones)
+    if port not in ports:
+        raise ConfigError(f"{where}: set the address of {port} on the page Network first, automatic or fixed")
+    networks = []
+    for name in _list(item["networks"], f"{where}: networks"):
+        if not isinstance(name, str) or zones.get(name) in (None, "WAN", "VPN") or name not in ports or not ports[name].address:
+            raise ConfigError(f"{where}: {name!r} is not one of your networks with a fixed address")
+        if name not in networks:
+            networks.append(name)
+    if not any((item["address"], item["gateway"], item["prefix"])):
+        return Ipv6(port, tuple(sorted(networks)), None, None, None)
+    try:
+        address, gateway, prefix = ipaddress.IPv6Interface(item["address"]), ipaddress.IPv6Address(item["gateway"]), ipaddress.IPv6Network(item["prefix"])
+    except (ValueError, TypeError):
+        raise ConfigError(f"{where}: enter the address with its size, the gateway and your prefix as your provider wrote them, such as 2001:db8:1::2/64, 2001:db8:1::1 and 2001:db8:5::/56") from None
+    if gateway == address.ip or gateway not in address.network and not gateway.is_link_local:
+        raise ConfigError(f"{where}: the gateway must be another device in {address.network}")
+    if not 32 <= prefix.prefixlen <= 64 or prefix.overlaps(address.network):
+        raise ConfigError(f"{where}: the prefix is for your own networks. It is /48 to /64, and not the network of the internet port")
+    if len(networks) > 1 << 64 - prefix.prefixlen:
+        raise ConfigError(f"{where}: {prefix} is enough for {1 << 64 - prefix.prefixlen} networks only")
+    return Ipv6(port, tuple(networks), address, gateway, prefix)
 
 
 def _wan_guard(item) -> WanGuard | None:
@@ -1483,6 +1529,7 @@ SECTIONS = {
     "one_to_one": [],
     "nat_reflection": False,
     "wan_guard": None,
+    "ipv6": None,
     "line_speeds": {},
     "priorities": [],
     "dns_names": [],
@@ -1715,6 +1762,7 @@ def parse(data) -> Config:
         one_to_one=_one_to_one(top["one_to_one"], interfaces, ports),
         nat_reflection=_bool(top["nat_reflection"], "port forwards from inside"),
         wan_guard=_wan_guard(top["wan_guard"]),
+        ipv6=_ipv6(top["ipv6"], interfaces, ports),
         share=top["failover"].get("share", 0) if failover else 0,
         line_speeds=_line_speeds(top["line_speeds"], interfaces),
         priorities=_priorities(top["priorities"], addresses, services),
