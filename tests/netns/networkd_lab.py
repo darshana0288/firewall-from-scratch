@@ -179,6 +179,13 @@ class NetworkdTest(unittest.TestCase):
         self.assertEqual({name: self.now()[name] for name in ("eth2", "eth2.20", "eth2.30")}, {**{n: [a] for n, a in both.items()}, "eth2.30": []})
         link = json.loads(run("ip", "-d", "-j", "link", "show", "eth2.20").stdout)[0]
         self.assertEqual((link["link"], link["linkinfo"]["info_data"]["id"]), ("eth2", 20))
+
+        def marks():
+            data = json.loads(run("ip", "-d", "-j", "link", "show", "eth2.20").stdout)[0]["linkinfo"]["info_data"]
+            return {entry["to"] for entry in data.get("egress_qos", [])}
+        self.assertEqual([kernel.mark_vlans({"eth2.20": 6}), marks(), kernel.mark_vlans({"eth2.20": 6})], [True, {6}, False])
+        self.assertTrue(kernel.mark_vlans({"eth2.20": 0}))
+        self.assertLessEqual(marks(), {0})
         self.apply(vlans=[40], eth2="192.168.50.1/24", **{"eth2.40": "192.168.60.1/24"})
         self.assertEqual([name for name in sorted(self.now()) if name.startswith("eth2")], ["eth2", "eth2.40"])
         self.engine.cancel()

@@ -357,6 +357,20 @@ def shape(speeds: dict[str, tuple[float, float]]) -> bool:
     return changed
 
 
+def mark_vlans(wanted: dict[str, int]) -> bool:
+    """Write the priority on what leaves through each VLAN, as some internet providers want: {interface: 0 to 7}."""
+    changed = False
+    for link in json.loads(_tell("the priority of a VLAN", "ip", "-d", "-j", "link", "show", "type", "vlan") or "[]"):
+        name = link.get("ifname")
+        if name not in wanted:
+            continue
+        now = {entry["from"]: entry["to"] for entry in link["linkinfo"]["info_data"].get("egress_qos", [])}
+        if any(now.get(kind, 0) != wanted[name] for kind in range(8)):
+            _tell("the priority of a VLAN", "ip", "link", "set", "dev", name, "type", "vlan", "egress-qos-map", *(f"{kind}:{wanted[name]}" for kind in range(8)))
+            changed = True
+    return changed
+
+
 # The kernel keeps our filters apart from others by these numbers, and looks at the lowest first.
 _TAGGED, _ONE, _EVERYONE = 880, 881, 882
 BROADCAST = "ff:ff:ff:ff:ff:ff"

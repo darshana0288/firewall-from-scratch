@@ -11,7 +11,7 @@ from fwcore.helper import answer
 from fwcore.kernel import EMERGENCY, KernelError
 from fwcore.model import ConfigError
 from fwcore.store import KEEP, State, Store
-from tests.test_model import lab, rule
+from tests.test_model import LAB, lab, rule
 
 KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 A, B, C = (json.dumps(lab(management={"tcp_ports": [port]})) for port in (1001, 1002, 1003))
@@ -112,6 +112,10 @@ class FakeKernel:
 
     def call_site(self, key, endpoint):
         self.called = [*getattr(self, "called", []), (key, endpoint)]
+
+    def mark_vlans(self, wanted):
+        self.marked = wanted
+        return True
 
     def shape(self, speeds):
         changed, self.shaped = speeds != getattr(self, "shaped", {}), speeds
@@ -224,6 +228,15 @@ class EngineTest(unittest.TestCase):
     def restarted(self):
         self.audit = Audit(self.store.directory / "audit.log", lambda: self.now)
         return Engine(self.store, self.kernel, lambda: self.now, self.audit)
+
+    def test_priority_of_a_vlan(self):
+        def lines(priority):
+            return json.dumps(lab(interfaces={**LAB["interfaces"], "lan0.7": "LAN"}, interface_addresses={"lan0": {"mode": "static", "address": "10.1.0.1/24"}}, vlans=[{"name": "tv", "port": "lan0", "id": 7, "priority": priority}]))
+        self.assertIsNone(self.engine.follow_priorities())
+        self.engine.apply(lines(6))
+        self.assertEqual((self.engine.follow_priorities(), self.kernel.marked), (10, {"lan0.7": 6}))
+        self.engine.cancel()
+        self.assertEqual((self.engine.follow_priorities(), self.kernel.marked), (None, {}))
 
     def keep(self, text):
         token = self.engine.apply(text)["token"]

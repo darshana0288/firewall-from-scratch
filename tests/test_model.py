@@ -172,6 +172,7 @@ class ModelTest(unittest.TestCase):
         self.rejects(with_(vlan(), vlan("other", "lan0.20", 5), interfaces={**LAB["interfaces"], "lan0.20": "LAN"}, interface_addresses=nested), "a VLAN itself")
         long = "enp10s0f1np1"
         self.rejects(with_(vlan(port=long, number=4000), interfaces={**LAB["interfaces"], long: "LAN"}, interface_addresses={long: {"mode": "dhcp"}}), "too long")
+        self.rejects(with_({**vlan(), "priority": 8}), "0 to 7")
 
     def test_vpn(self):
         keys = [base64.b64encode(bytes([n] * 32)).decode() for n in (1, 2)]

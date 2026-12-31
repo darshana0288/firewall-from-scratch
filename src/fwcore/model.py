@@ -57,6 +57,7 @@ LISTS = ("ads", "ads_strict", "threats", "adult", "gambling", "social")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
 _DASHED_MAC = re.compile(r"[0-9A-Fa-f]{2}(-[0-9A-Fa-f]{2}){5}")
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+_CERTIFICATES = re.compile(r"\s*(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*){1,10}")
 _HOST_NAME = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
 
@@ -194,11 +195,14 @@ class FlowExport:
 
 @dataclass(frozen=True)
 class SignInServer:
-    """A RADIUS server that checks the passwords of some users of the web page."""
+    """A RADIUS or LDAP server that checks the passwords of some users of the web page."""
 
-    server: ipaddress.IPv4Address
+    server: str
     port: int
-    secret: str
+    secret: str | None  # RADIUS
+    kind: str = "radius"
+    account: str = ""  # LDAP: the name of a person there, with {user} in it
+    certificate: str = ""  # LDAP: whom to believe, as PEM. Empty means the authorities that Ubuntu knows
 
 
 @dataclass(frozen=True)
@@ -299,6 +303,7 @@ class Vlan:
     name: str
     port: str
     number: int
+    priority: int = 0  # written on every packet that leaves through it (802.1p)
 
     @property
     def interface(self) -> str:
@@ -1169,11 +1174,20 @@ def _sign_in_server(item) -> SignInServer | None:
     if item is None:
         return None
     where = "server for logins"
-    item = _fields(item, where, ("server", "secret"), {"port": 1812})
+    item = _fields(item, where, ("server",), {"kind": "radius", "secret": None, "port": None, "account": "", "certificate": ""})
+    if _choice(item["kind"], f"{where}: kind", ("radius", "ldap")) == "ldap":
+        server, account, certificate = item["server"], _line(item["account"], f"{where}: account", 300), item["certificate"]
+        if not isinstance(server, str) or not _HOST_NAME.fullmatch(server) or server.replace(".", "").isdigit() and not _is_address(server):
+            raise ConfigError(f"{where}: {server!r} is not a name or address of a server")
+        if account.count("{user}") != 1 or "@" not in account and "=" not in account:
+            raise ConfigError(f"{where}: the account needs {{user}} once, for example {{user}}@office.lan for Windows or uid={{user}},ou=people,dc=office,dc=lan")
+        if not isinstance(certificate, str) or len(certificate) > 20000 or certificate and not _CERTIFICATES.fullmatch(certificate):
+            raise ConfigError(f"{where}: paste the certificate as text. It starts with -----BEGIN CERTIFICATE-----. Never paste a private key")
+        return SignInServer(server, _port(636 if item["port"] is None else item["port"], where), None, "ldap", account, certificate)
     secret = _secret(item["secret"], where)
     if secret is None:
         raise ConfigError(f"{where}: type the secret that the server knows too")
-    return SignInServer(ipaddress.IPv4Address(_host(item["server"], where)), _port(item["port"], where), secret)
+    return SignInServer(str(ipaddress.IPv4Address(_host(item["server"], where))), _port(1812 if item["port"] is None else item["port"], where), secret)
 
 
 def _auto_backup(item, notices) -> AutoBackup | None:
@@ -1264,14 +1278,16 @@ def _wan_choices(items, failover: tuple[str, str] | None, known: dict, services:
 def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
     found: list[Vlan] = []
     for name, item, label in _named(items, "VLANs"):
-        item = _fields(item, label, ("name", "port", "id"), {})
-        port, number = item["port"], item["id"]
+        item = _fields(item, label, ("name", "port", "id"), {"priority": 0})
+        port, number, priority = item["port"], item["id"], item["priority"]
+        if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 7:
+            raise ConfigError(f"{label}: the priority is a number from 0 to 7")
         if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 4094:
             raise ConfigError(f"{label}: {number!r} is not a VLAN number (1-4094)")
         if not isinstance(port, str) or port not in ports:
             # Only then does the port have a file of ours, which must list its VLANs.
             raise ConfigError(f"{label}: choose a port whose address is set on this page, not in Ubuntu")
-        entry = Vlan(name, port, number)
+        entry = Vlan(name, port, number, priority)
         if not _IFACE.fullmatch(entry.interface):
             raise ConfigError(f"{label}: the name {entry.interface} is too long for a network interface")
         if any(entry.interface == other.interface for other in found):

@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc3. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc4. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -73,6 +73,7 @@ All times are 2026.
 | 31 Dec | Compared with pfSense, first part: 1:1 NAT, reflection, address lists, load balancing, line speed and priorities, own names, DNSSEC, time server, mDNS, dynamic DNS, notifications, log server, packet capture | 1.4.0~rc1 |
 | 31 Dec | Second part: IPv6, PPPoE, VPN between sites (WireGuard, IPsec), OSPF and BGP, intrusion prevention, sign-in page for guests, encrypted backups, logins that end, two firewalls as a pair | 1.4.0~rc2 |
 | 31 Dec | Third part: OpenVPN, websites on own servers with free certificates, sign-in through RADIUS, records of connections (NetFlow, IPFIX), speed test inside the network | 1.4.0~rc3 |
+| 31 Dec | Rules for single networks and internet ports, sign-in through LDAP, priority of a VLAN | 1.4.0~rc4 |
 
 ## Decisions, and why
 
@@ -89,7 +90,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **325 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **332 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -120,7 +121,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** IPsec for phones, sign-in through LDAP, rules for a single port or direction, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** IPsec for phones, RIP, NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

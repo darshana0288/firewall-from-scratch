@@ -446,16 +446,31 @@ async function tryDraft(key, value, close) {
 
 /* ---------- passwords on another server ---------- */
 
-const signInPart = () => part("Passwords on another server", "People can sign in here with the password that they have on your Windows Server or another one with RADIUS. The role and the phone code stay on this firewall. Keep one admin whose password is here, for the day when that server is off.", null,
-  draft.sign_in_server ? simpleTable(["Server", "Used by", ""], [[[`${draft.sign_in_server.server}, port ${draft.sign_in_server.port || 1812} `, unapplied("sign_in_server")], users.filter((u) => u.outside).map((u) => u.user).join(", ") || "Nobody yet. Tick it when you add a user",
+const isLdap = (server) => server.kind === "ldap";
+
+const signInPart = () => part("Passwords on another server", "People can sign in here with the password that they have on your Windows Server or another directory, by RADIUS or LDAP. The role and the phone code stay on this firewall. Keep one admin whose password is here, for the day when that server is off.", null,
+  draft.sign_in_server ? simpleTable(["Server", "Used by", ""], [[[`${draft.sign_in_server.server}, port ${draft.sign_in_server.port || (isLdap(draft.sign_in_server) ? 636 : 1812)}, ${isLdap(draft.sign_in_server) ? "LDAP" : "RADIUS"} `, unapplied("sign_in_server")], users.filter((u) => u.outside).map((u) => u.user).join(", ") || "Nobody yet. Tick it when you add a user",
     [button("Change", editSignIn, "plain", { ariaLabel: "Change the server for logins" }), button("Remove", () => { draft.sign_in_server = null; save(); }, "plain danger", { ariaLabel: "Remove the server for logins" })]]])
     : h("div", {}, button("Choose a server", editSignIn, "", { ariaLabel: "Choose a server for logins" })));
 
 function editSignIn() {
-  const old = draft.sign_in_server || { server: "", port: 1812, secret: null };
-  dialog("Passwords on another server", (close) => form([
-    field("Address of the server", input("server", { value: old.server }), "For example 192.168.50.10. Best in your own network"), field("Port", input("port", { value: old.port || 1812 }), "Mostly 1812"),
+  const old = draft.sign_in_server || { server: "", secret: null }, was = isLdap(old) ? "ldap" : "radius";
+  const radius = h("div", { className: "stack" },
     field("Secret", input("secret", { type: "password", autocomplete: "new-password", placeholder: old.secret ? "Saved. Type here only to change it" : "" }), "The one that you set there for this firewall. Make it long: 20 characters or more"),
-    h("p", { className: "hint" }, "On the server, add this firewall as a RADIUS client, allow the method PAP, and turn on Message-Authenticator."),
-  ], "Save to draft", async (data) => tryDraft("sign_in_server", { server: data.get("server").trim(), port: numberOr(data.get("port").trim()), secret: await secretFrom(data, old.secret, 8, 128, "Secret") }, close), close));
+    h("p", { className: "hint" }, "On the server, add this firewall as a RADIUS client, allow the method PAP, and turn on Message-Authenticator."));
+  const ldap = h("div", { className: "stack" },
+    field("Account name there", input("account", { value: old.account || "" }), "With {user} where the user name goes. For Windows: {user}@office.lan with your own domain. For others, for example uid={user},ou=people,dc=office,dc=lan"),
+    field("Certificate", h("textarea", { name: "certificate", rows: 5, spellcheck: false, value: old.certificate || "" }), "The one of your own certificate authority, or of the server, as text. Leave it empty if a public authority made it"),
+    h("p", { className: "hint" }, "The connection is always encrypted (LDAPS), and the name above must be the one in the server's certificate."));
+  const port = input("port", { value: old.port || "", placeholder: was === "ldap" ? "636" : "1812" });
+  const show = (kind) => { radius.hidden = kind === "ldap"; ldap.hidden = kind !== "ldap"; port.placeholder = kind === "ldap" ? "636" : "1812"; };
+  show(was);
+  dialog("Passwords on another server", (close) => form([
+    field("Kind", h("select", { name: "kind", onchange: (e) => { port.value = ""; show(e.target.value); } }, [["radius", "RADIUS"], ["ldap", "LDAP (Windows domain, OpenLDAP and others)"]].map(([key, text]) => h("option", { value: key, selected: key === was }, text)))),
+    field("Server", input("server", { value: old.server }), "Its address, for example 192.168.50.10, or for LDAP also its name. Best in your own network"), field("Port", port, "Leave it empty for the usual one"),
+    radius, ldap,
+  ], "Save to draft", async (data) => {
+    const kind = data.get("kind"), next = { kind, server: data.get("server").trim(), ...(data.get("port").trim() && { port: numberOr(data.get("port").trim()) }) };
+    return tryDraft("sign_in_server", kind === "ldap" ? { ...next, account: data.get("account").trim(), certificate: data.get("certificate").trim() } : { ...next, secret: await secretFrom(data, old.secret, 8, 128, "Secret") }, close);
+  }, close));
 }

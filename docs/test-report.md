@@ -250,6 +250,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **OpenVPN with the real program on both sides,** over UDP and TCP: the user reaches the network of the user group and no other, a certificate that the server does not know is refused, and the page sees when somebody leaves.
    - **Records of connections:** NetFlow 9 and IPFIX arrived and were read, with the right sizes.
    What the tests found: OpenVPN over TCP did not start, because one setting is only for UDP. The usual exporter, softflowd, saw no packets on Ubuntu 24.04, so the firewall has its own. On Ubuntu 24.04, the page could not read when a certificate ends, because the library there is older, and it could not read the state of the websites and of OpenVPN at all. OpenVPN did not start before the first key was made. These three were found by the package tests on clean machines.
+22. 1.4.0~rc4, the same day: rules for single networks and internet ports of a zone, sign-in through LDAP, and the priority of a VLAN. 332 unit and web tests passed.
+   - **Rules for a part of a zone:** with two networks in one zone and a rule for one of them, traffic from the other one stayed blocked.
+   - **LDAP with a real OpenLDAP:** yes for the right password, no for a wrong one, an empty one and an unknown person. A server with a certificate that is not trusted, or made for another name, gets no password.
+   - **Priority of a VLAN:** set, read back and taken away again in a real kernel. No provider that needs it was asked.
 
 ## Known limits
 

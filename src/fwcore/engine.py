@@ -73,6 +73,7 @@ class Engine:
         self._known: frozenset = frozenset()  # (port, hardware address, IPv4 address) of the devices
         self._guests: set = set()  # (network, hardware address) of the guests that nftables lets through
         self._six: frozenset | None = None  # who may use IPv6
+        self._marked: dict | None = {}  # the priorities of VLANs that are set
         self._shaped: dict | None = None  # the speeds of the internet lines that are set
         self._steps: dict[str, tuple[bool, float]] = {}  # Friction Mode: if the device is cut off now, and until when that stays so
         self._held: tuple | None = None  # what nftables drops for it
@@ -223,6 +224,21 @@ class Engine:
                 log.info("line speed: %s", ", ".join(f"{port} {down:g} down, {up:g} up" for port, (down, up) in speeds.items()) or "off")
             self._shaped = speeds
             return 60 if speeds else None
+
+    def follow_priorities(self) -> float | None:
+        """Some internet providers only answer on their VLAN with a certain priority."""
+        with self._mutex, self._store.lock():
+            wanted = {vlan.interface: vlan.priority for vlan in self._timed[1].vlans} if self._in_use() else {}
+            if not any(wanted.values()) and not self._marked:
+                return None
+            try:
+                if self._kernel.mark_vlans(wanted):
+                    log.info("priority of VLANs: %s", ", ".join(f"{name} {priority}" for name, priority in wanted.items()))
+            except real_kernel.KernelError as error:
+                log.warning("%s", error)
+                return 10
+            self._marked = {name: priority for name, priority in wanted.items() if priority}
+            return 10 if self._marked else None
 
     def follow_sites(self) -> float | None:
         """Look up the other VPN sites again while they do not answer, because the address behind a name can change."""
@@ -626,7 +642,9 @@ class Engine:
         if not chosen:
             raise ApplyError("no server for logins is set up")
         try:
-            return {"good": signin.check(str(chosen.server), chosen.port, self._kernel.read_secret(chosen.secret), user, password)}
+            if chosen.kind == "ldap":
+                return {"good": signin.ldap(chosen.server, chosen.port, chosen.account, chosen.certificate, user, password)}
+            return {"good": signin.check(chosen.server, chosen.port, self._kernel.read_secret(chosen.secret), user, password)}
         except (signin.NoAnswer, real_kernel.KernelError) as error:
             log.warning("login: %s", error)
             raise ApplyError(str(error)) from None

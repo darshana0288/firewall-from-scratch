@@ -4,12 +4,15 @@ import hmac
 import json
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fwcore import flows, signin, websites
 from fwcore.compiler import compile_config
@@ -162,6 +165,69 @@ class SignInTest(unittest.TestCase):
         for more, words in (({"signed": False}, "sign"), ({"key": "another"}, "another secret"), ({"silent": 9}, "not answer"), ({"code": 11}, "second code")):
             with self.subTest(words), self.assertRaisesRegex(signin.NoAnswer, words):
                 self.ask(**more)
+
+
+class Directory:
+    """An LDAP server with one person. It says yes only to exactly their question."""
+
+    def __init__(self, folder, name="dc.office.lan", answer=None):
+        key, self.certificate = Path(folder, "key.pem"), Path(folder, "cert.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", self.certificate, "-days", "2",
+                        "-subj", "/CN=dc", "-addext", f"subjectAltName=DNS:{name},IP:127.0.0.1"], check=True, capture_output=True)
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.load_cert_chain(self.certificate, key)
+        self.answer, self.asked, self.socket = answer, [], socket.create_server(("127.0.0.1", 0))
+        self.port = self.socket.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                with self.tls.wrap_socket(self.socket.accept()[0], server_side=True) as s:
+                    self.asked.append(s.recv(4096))
+                    answer = self.answer or bytes.fromhex("300c02010161070a01" + ("00" if b"darshana@office.lan" in self.asked[-1] and self.asked[-1].endswith(b"\x80\x04good") else "31") + "04000400")
+                    s.sendall(answer[:5])
+                    time.sleep(0.05)
+                    s.sendall(answer[5:])
+                    s.recv(100)
+            except ssl.SSLError:
+                continue
+            except OSError:
+                return
+
+
+class LdapTest(unittest.TestCase):
+    def ask(self, password="good", user="darshana", server="127.0.0.1", trusted=True, pattern="{user}@office.lan", **more):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.there = Directory(folder, **more)
+        self.addCleanup(self.there.socket.close)
+        return signin.ldap(server, self.there.port, pattern, self.there.certificate.read_text() if trusted else "", user, password, 2)
+
+    def test_yes_and_no(self):
+        self.assertTrue(self.ask())
+        self.assertFalse(self.ask("wrong"))
+        self.assertFalse(self.ask(""))  # to a server this would be nobody, and a yes
+        self.assertEqual(self.there.asked, [])
+
+    def test_nobody_gets_into_the_path(self):
+        self.ask(user="a,ou=admins", pattern="uid={user},dc=office,dc=lan")
+        self.assertIn(b"uid=a\\,ou\\=admins,dc=office,dc=lan", self.there.asked[0])
+
+    def test_an_answer_that_cannot_be_trusted_is_no_yes(self):
+        said = bytes.fromhex
+        for more, words in (({"trusted": False}, "certificate"), ({"answer": b"HTTP/1.1 400 Bad"}, "LDAP"), ({"answer": said("300c02010261070a010004000400")}, "ended"),
+                            ({"answer": said("300c02010161070a013504000400")}, "refuses"), ({"answer": said("300002010161")}, "LDAP")):
+            with self.subTest(words), self.assertRaisesRegex(signin.NoAnswer, words):
+                self.ask(**more)
+        with mock.patch("socket.create_connection", lambda place, wait, real=socket.create_connection: real(("127.0.0.1", place[1]), wait)), self.assertRaisesRegex(signin.NoAnswer, "another name"):
+            self.ask(server="other.office.lan")
+
+    def test_the_settings(self):
+        good = {"kind": "ldap", "server": "dc.office.lan", "account": "{user}@office.lan"}
+        self.assertEqual((config(sign_in_server=good).sign_in_server.port, config(sign_in_server=good).sign_in_server.kind), (636, "ldap"))
+        for change, words in (({"account": "anna"}, "user"), ({"account": "{user}{user}@a"}, "once"), ({"server": "a b"}, "name or address"), ({"certificate": "-----BEGIN PRIVATE KEY-----"}, "certificate"), ({"kind": "x"}, "kind")):
+            with self.subTest(change), self.assertRaisesRegex(ConfigError, words):
+                config(sign_in_server={**good, **change})
 
 
 class CertificateTest(unittest.TestCase):

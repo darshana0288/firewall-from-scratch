@@ -370,7 +370,8 @@ const KINDS = {
   vlans: {
     title: "VLAN", fields: [{ ...NAME, hint: "For example guests or cameras" },
       { key: "port", label: "On port", type: "select", options: () => Object.keys(draft.interface_addresses).filter((p) => !draft.vlans.some((v) => vlanPort(v) === p)).sort().map((p) => [p, p]) },
-      { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" }],
+      { key: "id", label: "VLAN number", type: "number", hint: "1 to 4094. Your switch must use the same number" },
+      { key: "priority", label: "Priority (802.1p)", type: "number", optional: true, hint: "0 to 7. Only if your internet provider asks for one. Leave it empty otherwise" }],
   },
   vlan_switches: {
     title: "switch or access point", fields: [{ ...NAME, hint: "Of your choice, for example office-switch. Letters, digits, - and _" },

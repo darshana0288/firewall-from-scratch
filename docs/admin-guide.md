@@ -80,6 +80,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
   For apps and sites, the devices must use DNS from this firewall, which it makes sure of itself once DNS is on for their network. It starts when the app next looks up its servers, which can take a few minutes. For YouTube only the videos stop, because its pages share servers with Google. Other sites on a shared server can be slowed down too, for example some behind Cloudflare. An app with its own encrypted lookups or a VPN can escape.
 - **Speed limits** (Templates): a download and an upload speed for devices, groups, or whole networks and VLANs, for each device or for all of them together, always or at set times. Only
   internet traffic counts. A speed is reached within a second or two, because the firewall drops what comes too fast and the sender then slows down. Traffic to the firewall itself is not limited.
+- **Rules for a part of a zone** (Rules): under **Only from these networks** and **Only to these networks**, tick for example one VLAN and one internet port. Nothing ticked means the whole zone.
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
@@ -147,7 +148,8 @@ Then choose **Block serious threats**. It reads what is not encrypted, the names
 - **Users**: a login can end on a day, for example for a contractor.
 
 - **Send records of connections to another machine** (page Alerts): for programs such as ntopng or Elastiflow, as NetFlow 9 or IPFIX. The other machine learns who talked to whom, when, and how much, for the networks you choose.
-- **Passwords on another server** (page Users): a RADIUS server, such as Windows NPS or FreeRADIUS, checks the password of the users you choose. Their role, their last day and the code from the phone stay on this firewall. Enter this firewall there as a client, with the same secret.
+- **Passwords on another server** (page Users): a RADIUS server, such as Windows NPS or FreeRADIUS, or a directory with LDAP, such as a Windows domain or OpenLDAP, checks the password of the users you choose. Their role, their last day and the code from the phone stay on this firewall.
+  For RADIUS, enter this firewall there as a client, with the same secret. For LDAP, enter the name of the server as it stands in its certificate, how an account is written there (for Windows `{user}@office.lan` with your own domain), and the certificate of your own authority.
   Keep at least one admin with a password on this firewall. If the server is off, the others cannot sign in.
 
 ### Objects, DHCP and DNS, and the terminal

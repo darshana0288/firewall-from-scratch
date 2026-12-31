@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc3, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc4, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -26,7 +26,8 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Opening ports with IPv6 | Yes, new | Follows the device when the provider changes the prefix |
 | NAT64 and DNS64 | No | Only for networks without any IPv4 |
 | Filtering inside one network (layer 2) | No | A device can be moved into a VLAN of its own instead |
-| VLAN priority tags, 802.1X at the provider | No | Few providers need it |
+| VLAN priority tags at the provider | Yes, new | A priority from 0 to 7 for each VLAN |
+| 802.1X at the provider | No | Few providers need it |
 
 ## Routing and the internet line
 
@@ -85,7 +86,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Web page with roles | Yes | Admin, Operator, Auditor. Every login needs a phone code |
 | Logins that end on a day | Yes, new | |
 | Sign-in through RADIUS | Yes, new | A RADIUS server checks the password, for example Windows NPS or FreeRADIUS. The role and the phone code stay here |
-| Sign-in through LDAP | No | Windows and most directories can also answer by RADIUS |
+| Sign-in through LDAP | Yes, new | A Windows domain, OpenLDAP or another directory checks the password, always encrypted (LDAPS). Groups there are not used |
 | Console and SSH | Yes | `fwctl` |
 | Many firewalls on one page | No | |
 | Certificates | Partly | From Let's Encrypt for your websites, by itself. For the page of the firewall and for OpenVPN, it makes its own. There is no page to manage others |
