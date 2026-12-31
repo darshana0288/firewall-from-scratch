@@ -190,7 +190,7 @@ class Pair:
                 self._held = None
             (self._run / STANDBY.name).unlink(missing_ok=True)
         else:
-            self._conntrackd("-t", "-n")
+            self._conntrackd("-n")  # not "-t": it would cut open connections if the addresses are back in a moment
             self._command("nft", "flush", "set", "inet", "fwcore", "pair_active")
             write_file(self._run / STANDBY.name, "", 0o644)
         self.active = active
