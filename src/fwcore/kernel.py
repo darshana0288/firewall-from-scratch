@@ -169,8 +169,12 @@ def use_backup(port: str | None) -> bool:
     ours = ["proto", "88", "metric", "50"]
     now = json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "proto", "88") or "[]")
     if port is None:
-        if now:
-            _tell("the way to the internet", "ip", "route", "del", "default", *ours)
+        try:
+            if now:
+                _tell("the way to the internet", "ip", "route", "del", "default", *ours)
+        except KernelError:  # it can go by itself in this moment, with the port or its gateway
+            if json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "proto", "88") or "[]"):
+                raise
         return True
     routes = json.loads(_tell("the way to the internet", "ip", "-j", "-4", "route", "show", "default", "dev", port) or "[]")
     router = next((route["gateway"] for route in routes if "gateway" in route and route.get("metric") != 50), None)
