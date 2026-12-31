@@ -1,6 +1,6 @@
 #!/bin/sh
-# Installs or updates the firewall on a dedicated Ubuntu machine: checks the machine, then installs the package next to this file.
-# Usage: sudo sh install.sh [--check | --yes]     --check: only look, change nothing. --yes: do not ask.
+# Installs or updates the firewall on a dedicated Ubuntu or Debian machine: checks the machine, then installs the package next to this file.
+# Usage: sudo sh install.sh [--check | --yes | --network]     --check: only look, change nothing. --yes: do not ask. --network: only hand the network ports of Debian to systemd-networkd.
 set -eu
 cd "$(dirname "$0")"
 mode=${1:-ask}
@@ -9,15 +9,15 @@ say() { printf '  %-6s %s\n' "$1" "$2"; }
 stop() { say STOP "$1"; bad=1; }
 port_used() { ss -Hltn "sport = :$1" | grep -q .; }
 
-case $mode in ask | --check | --yes) ;; *) sed -n 2,3p "$0"; exit 2 ;; esac
-[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh" >&2; exit 1; }
+case $mode in ask | --check | --yes | --network) ;; *) sed -n 2,3p "$0"; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh   (Debian without sudo: su - first)" >&2; exit 1; }
 
 echo "Checking this machine:"
 # shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}:${VERSION_ID:-}" in
-    ubuntu:24.04 | ubuntu:26.04) say ok "$PRETTY_NAME" ;;
-    *) stop "This is ${PRETTY_NAME:-an unknown system}. The firewall needs Ubuntu Server 24.04 or 26.04." ;;
+    ubuntu:24.04 | ubuntu:26.04 | debian:13) say ok "$PRETTY_NAME" ;;
+    *) stop "This is ${PRETTY_NAME:-an unknown system}. The firewall needs Ubuntu Server 24.04 or 26.04, or Debian 13." ;;
 esac
 [ -d /run/systemd/system ] || stop "systemd does not run here. A container is not enough; use a real or a virtual machine."
 
@@ -28,7 +28,21 @@ else say ok "$1 is complete"; fi
 package=$1
 installed=$(dpkg-query -W -f '${Version}' fwcore 2>/dev/null || true)
 
-if systemctl is-active -q NetworkManager; then stop "NetworkManager runs the network ports, as on Ubuntu Desktop. Use Ubuntu Server."
+# Debian runs its ports with ifupdown, NetworkManager or both. The firewall needs systemd-networkd, so the installer hands them over.
+hand_over=""
+by_ifupdown() { if command -v ifquery >/dev/null; then ifquery --state 2>/dev/null | cut -d= -f1 | grep -vx lo || true; fi; }
+if [ "${ID:-}" = debian ] && { systemctl is-active -q NetworkManager || ! systemctl is-active -q systemd-networkd || [ -n "$(by_ifupdown)" ]; }; then
+    hand_over=yes
+    for path in /sys/class/net/*; do
+        port=${path##*/}
+        [ -n "$(ip -o -4 addr show dev "$port" scope global)" ] || continue
+        if [ ! -e "$path/device" ] || [ -e "$path/wireless" ]; then
+            stop "$port has an address, but it is not a plain network port. Remove it from the network settings of Debian first. You can set VLANs and groups of ports on the page of the firewall later."
+            hand_over=""
+        fi
+    done
+    [ -z "$hand_over" ] || say note "Debian's own tools run the network. This hands the ports to systemd-networkd, with the addresses they have now. The network stops for some seconds."
+elif systemctl is-active -q NetworkManager; then stop "NetworkManager runs the network ports, as on Ubuntu Desktop. Use Ubuntu Server."
 elif ! systemctl is-active -q systemd-networkd; then stop "systemd-networkd does not run. Ubuntu Server uses it by default."
 else say ok "the network is run by systemd-networkd"; fi
 
@@ -57,10 +71,75 @@ if [ "$memory" -lt 900 ]; then say note "Only $memory MB of memory. 2 GB are rec
 
 [ $bad = 0 ] || { echo; echo "Nothing was changed. Fix what is marked STOP and start again."; exit 1; }
 [ "$mode" != --check ] || { echo; echo "This machine is ready."; exit 0; }
+if [ "$mode" = --network ] && [ -z "$hand_over" ]; then echo; echo "systemd-networkd runs the ports already. Nothing was changed."; exit 0; fi
+
+with_address() { for path in /sys/class/net/*; do if [ -e "$path/device" ] && [ -n "$(ip -o -4 addr show dev "${path##*/}" scope global)" ]; then echo "${path##*/}"; fi; done; }
+address_of() { ip -o -4 addr show dev "$1" scope global | awk '{ print $4 }' | sort | tr '\n' ' '; }
+
+describe_port() { # the file of systemd-networkd that keeps what this port has now
+    way=$(ip -4 route show default dev "$1" | head -n 1)
+    metric=$(echo "$way" | sed -n 's/.* metric \([0-9][0-9]*\).*/\1/p')
+    printf '# Written by the installer of the firewall, from the settings that Debian had.\n[Match]\nName=%s\n\n[Link]\nRequiredForOnline=%s\n\n[Network]\n' "$1" "$([ -n "$way" ] && echo yes || echo no)"
+    if ip -o -4 addr show dev "$1" scope global | grep -q ' dynamic '; then
+        # The server knows this machine by another name until now, so ask for the same address.
+        printf 'DHCP=ipv4\n\n[DHCPv4]\nClientIdentifier=mac\nRequestAddress=%s\n' "$(ip -o -4 addr show dev "$1" scope global | awk '/ dynamic / { sub("/.*", "", $4); print $4; exit }')"
+        if [ -n "$metric" ]; then echo "RouteMetric=$metric"; fi
+    else
+        ip -o -4 addr show dev "$1" scope global | awk '{ print "Address=" $4 }'
+        if [ -n "$way" ]; then
+            sed -n 's/^nameserver *\([0-9.]*\) *$/DNS=\1/p' "$work/resolv.conf" | grep -v '=127\.' || true
+            printf '\n[Route]\nGateway=%s\n' "$(echo "$way" | awk '{ print $3 }')"
+            if [ -n "$metric" ]; then echo "Metric=$metric"; fi
+        fi
+    fi
+}
+
+all_there() { for port in $1; do [ -n "$(address_of "$port")" ] || return 1; done; [ -z "$2" ] || ip -4 route show default | grep -q .; }
+
+hand_ports_over() {
+    before=$(with_address); had_way=$(ip -4 route show default | head -n 1)
+    for port in $before; do
+        describe_port "$port" > "$work/$port.network"
+        echo "$port had $(address_of "$port")"
+    done
+    install -d -m 755 /etc/systemd/network
+    for port in $before; do install -m 644 "$work/$port.network" "/etc/systemd/network/10-installer-$port.network"; done
+    ups=$(by_ifupdown); manager=""
+    for port in $ups; do ifdown "$port" || true; done
+    if [ -n "$ups" ]; then
+        cp -p /etc/network/interfaces "$work/interfaces"
+        [ -e /etc/network/interfaces.before-firewall ] || cp -p /etc/network/interfaces /etc/network/interfaces.before-firewall
+        printf '# systemd-networkd runs the ports, for the firewall. The old settings: interfaces.before-firewall\nauto lo\niface lo inet loopback\n' > /etc/network/interfaces
+    fi
+    if systemctl is-active -q NetworkManager; then
+        manager=yes
+        for port in $before; do nmcli device disconnect "$port" 2>/dev/null || true; done
+        systemctl disable NetworkManager || true
+        systemctl mask --now NetworkManager || true  # other programs, such as Cockpit, could start it again
+    fi
+    for port in $before; do ip addr flush dev "$port" || true; done
+    systemctl enable systemd-networkd systemd-resolved || true
+    systemctl restart systemd-resolved systemd-networkd || true
+    seconds=0
+    while ! all_there "$before" "$had_way"; do
+        seconds=$((seconds + 1)); sleep 1
+        if [ $seconds -ge 60 ]; then
+            echo "A port got no address. The old settings come back."
+            systemctl disable --now systemd-networkd.socket systemd-networkd || true
+            for port in $before; do rm -f "/etc/systemd/network/10-installer-$port.network"; ip addr flush dev "$port" || true; done
+            if [ -n "$ups" ]; then cp -p "$work/interfaces" /etc/network/interfaces; for port in $ups; do ifup "$port" || true; done; fi
+            if [ -n "$manager" ]; then systemctl unmask NetworkManager || true; systemctl enable --now NetworkManager || true; fi
+            if [ -n "$new_resolver" ]; then apt-get purge -yq systemd-resolved || true; fi
+            return 1
+        fi
+    done
+    for port in $before; do echo "$port has $(address_of "$port")"; done
+}
 
 new=$(dpkg-deb -f "$package" Version)
 echo
-if [ -n "$installed" ]; then echo "Version $installed is installed. This updates it to $new. Settings, users and history stay. Everyone is signed out of the web page."
+if [ "$mode" = --network ]; then echo "This changes only who runs the network ports."
+elif [ -n "$installed" ]; then echo "Version $installed is installed. This updates it to $new. Settings, users and history stay. Everyone is signed out of the web page."
 else echo "This installs version $new. Nothing is filtered until you apply your first change on the web page."; fi
 if [ "$mode" = ask ]; then
     printf 'Go on? [y/N] '
@@ -74,5 +153,20 @@ trap 'rm -rf "$work"' EXIT
 chmod 755 "$work"
 cp "$package" "$work/"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q >/dev/null || { echo "apt cannot reach Ubuntu's servers. The machine needs the internet for the installation." >&2; exit 1; }
+apt-get update -q >/dev/null || { echo "apt cannot reach the servers of ${NAME:-this system}. The machine needs the internet for the installation." >&2; exit 1; }
+if [ -n "$hand_over" ]; then
+    # Everything is here before the network stops.
+    cp /etc/resolv.conf "$work/resolv.conf" 2>/dev/null || : > "$work/resolv.conf"
+    if [ "$mode" != --network ]; then apt-get install -yq --download-only "$work/$package" systemd-resolved; fi
+    new_resolver=""
+    dpkg-query -W -f '${Status}' systemd-resolved 2>/dev/null | grep -q ' installed$' || { new_resolver=yes; apt-get install -yq systemd-resolved; }
+    echo "Handing the network ports to systemd-networkd. If this window stops here, look at the console: the machine can have got another address."
+    # Into a file, because the window can be gone for a moment.
+    trap '' HUP
+    done_well=yes
+    hand_ports_over > /var/log/fwcore-network.log 2>&1 || done_well=""
+    grep -E '^[^ ]+ (had|has) |^A port' /var/log/fwcore-network.log || true
+    [ -n "$done_well" ] || { echo "The network is as before, and the firewall is not installed. More in /var/log/fwcore-network.log" >&2; exit 1; }
+fi
+if [ "$mode" = --network ]; then echo "Done."; exit 0; fi
 apt-get install -yq "$work/$package"

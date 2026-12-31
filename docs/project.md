@@ -1,11 +1,11 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc14. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc15. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
 
-Firewall From Scratch turns a dedicated Ubuntu machine into a network firewall that is managed on a web page, similar in feel to the
+Firewall From Scratch turns a dedicated Ubuntu or Debian machine into a network firewall that is managed on a web page, similar in feel to the
 products of Ubiquiti. It is not a skin over another firewall product: the rules, the safe way to apply them, the web app and the services around them were
 written for this project. It stands on parts of Linux that are proven: nftables for the rules, systemd-networkd for the ports, dnsmasq for DHCP and DNS, and WireGuard for the VPN. IPsec, dynamic routing, PPPoE and intrusion prevention use strongSwan, FRRouting, pppd and Suricata, and two firewalls as a pair use keepalived and conntrackd, which run only when they are set up.
 
@@ -84,6 +84,7 @@ All times are 2026.
 | 31 Dec | Several firewalls take over chosen settings from one of them | 1.4.0~rc12 |
 | 31 Dec | A map of the network | 1.4.0~rc13 |
 | 31 Dec | Two firewalls as a pair: a fault with Ubuntu 26.04 fixed | 1.4.0~rc14 |
+| 31 Dec | It installs on Debian 13 too | 1.4.0~rc15 |
 
 ## Decisions, and why
 
@@ -102,7 +103,7 @@ All times are 2026.
 
 - **381 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
-- **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
+- **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04 and of Debian 13.
 - **Each new version** passes all of these before it is installed. GitHub ran them for every change up to 1.4.0~rc13. Since 31 December 2026 it only stores the code, and they run on another machine: the package tests on both versions of Ubuntu (`tests/package/run.sh`), the others on 24.04.
 - **Browser tests** click through the page and fail on any script error.
 - **The lab:** a Hyper-V machine as the firewall, with a Windows client and a Linux client behind it.

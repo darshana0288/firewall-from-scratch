@@ -3,7 +3,7 @@
 ```mermaid
 flowchart LR
   browser[Browser on LAN or MGMT] -- HTTPS 443 --> web
-  subgraph machine[Ubuntu machine]
+  subgraph machine[Ubuntu or Debian machine]
     web["fwcore-web<br>user fwcore, no root rights"] -- Unix socket --> helper["fwcore-helper<br>root, limited capabilities"]
     console[fwctl on the console] --> helper
     helper -- one transaction --> table[nftables table inet fwcore]

@@ -1,10 +1,10 @@
 # Admin guide
 
-This guide goes from a fresh Ubuntu machine to a working network, and then covers daily use and trouble.
+This guide goes from a fresh Ubuntu or Debian machine to a working network, and then covers daily use and trouble.
 
 ## Before you start
 
-- A machine only for this job, with Ubuntu Server 24.04 or 26.04 and at least two network ports: one to the internet, one to your devices.
+- A machine only for this job, with Ubuntu Server 24.04 or 26.04, or Debian 13, and at least two network ports: one to the internet, one to your devices.
 - A keyboard and screen on it, or the console of your virtual machine. You need that if you ever lock yourself out.
 - An authenticator app on your phone, such as Google Authenticator or Microsoft Authenticator.
 

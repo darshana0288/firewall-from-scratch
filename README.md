@@ -1,6 +1,6 @@
 # Firewall From Scratch
 
-A self-built firewall for a dedicated Ubuntu machine, based on nftables.
+A self-built firewall for a dedicated Ubuntu or Debian machine, based on nftables.
 
 **Status: 1.4 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. You can
@@ -27,7 +27,7 @@ More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgradin
 
 ## Install it
 
-On a dedicated machine with Ubuntu Server 24.04 or 26.04, with the archive from the folder [download](download):
+On a dedicated machine with Ubuntu Server 24.04 or 26.04 or Debian 13, with the archive from the folder [download](download):
 
     tar xf fwcore-*.tar.gz && cd fwcore-*/
     sudo sh install.sh      # checks the machine, then installs or updates; does not change the active rules
@@ -73,7 +73,7 @@ yourself, run `sh build-release.sh`. The [admin guide](docs/admin-guide.md) cove
 The second command also sends real traffic between a client, a server and a firewall, each in its own
 network namespace. It does not touch the machine's own interfaces, rules or settings.
 
-`tests/package/run.sh` installs, upgrades and removes the package on a clean Ubuntu in a virtual machine.
+`tests/package/run.sh` installs, upgrades and removes the package on a clean Ubuntu in a virtual machine, and `tests/package/debian.sh` on a clean Debian.
 
 ## Limits
 

@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc14, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc15, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.

@@ -600,7 +600,7 @@ function table(kind, columns, empty, ordered = false, editable = true) {
 
 /* ---------- addresses of the network ports ---------- */
 
-const MODES = { "": "Set in Ubuntu", dhcp: "Automatic (DHCP)", static: "Fixed address", pppoe: "With a user name (PPPoE)" };
+const MODES = { "": "Set in the system", dhcp: "Automatic (DHCP)", static: "Fixed address", pppoe: "With a user name (PPPoE)" };
 const planned = (config, name) => config.interface_addresses[name];
 
 function showAddress(name) {
@@ -628,7 +628,7 @@ function editAddress(name) {
     return form([
       field("How the port gets its address", h("select", { name: "mode", onchange: (e) => show(e.target.value) },
         Object.entries(MODES).filter(([key]) => wan || key !== "pppoe").map(([key, text]) => h("option", { value: key, selected: key === (plan.mode || "") }, text))),
-      "“Set in Ubuntu” keeps what the files in /etc/netplan say"),
+      "“Set in the system” keeps what Ubuntu or Debian says"),
       fixed, signIn,
     ], "Save to draft", async (data) => {
       const secret = data.get("mode") !== "pppoe" ? null : data.get("secret") ? (await call("/api/secret", { value: data.get("secret") })).secret : plan.secret;

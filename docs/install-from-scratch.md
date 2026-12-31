@@ -2,7 +2,8 @@
 
 From an empty computer to a working firewall, step by step. Allow about an hour. It also works in a virtual machine.
 
-If the machine already runs Ubuntu Server 24.04 or 26.04, start at [step 4](#4-install-the-firewall).
+If the machine already runs Ubuntu Server 24.04 or 26.04, or Debian 13, start at [step 3](#3-connect-your-computer-to-the-lan-port).
+If you want Debian on an empty computer, read [With Debian 13](#with-debian-13-instead) in place of step 2.
 
 ## 1. What you need
 
@@ -11,7 +12,7 @@ If the machine already runs Ubuntu Server 24.04 or 26.04, start at [step 4](#4-i
 | A computer only for the firewall | 64-bit Intel or AMD. 2 processor cores, 2 GB of memory and 16 GB of disk are enough. Everything on its disk is erased. |
 | Two network ports | One to the internet (WAN), one to your devices (LAN). Two USB sticks with a network port are slower but fine for a try. |
 | A keyboard and a screen | For the installation, and later if you lock yourself out. For a virtual machine, its console window. |
-| A USB stick, 8 GB or more | For Ubuntu. Everything on it is erased. |
+| A USB stick, 8 GB or more | For Ubuntu or Debian. Everything on it is erased. |
 | A phone with an authenticator app | Google Authenticator or Microsoft Authenticator, for signing in. |
 | A second computer | To open the web page of the firewall. |
 | A switch or a WiFi access point | Behind the firewall, for more than one device. Your old WiFi router works if it has a mode called "access point" or "bridge". |
@@ -57,6 +58,31 @@ Keep your old router until everything works. To go back, plug its cables in agai
 **In a virtual machine:** give it two network adapters, one in a network with internet access and one in a network that only your test devices use.
 In Hyper-V, use a Generation 2 machine with the Secure Boot template "Microsoft UEFI Certificate Authority".
 
+### With Debian 13 instead
+
+1. Download the small installer ("netinst", for amd64) from <https://www.debian.org/download>, and write it to the stick in the same way.
+2. In the installer:
+
+   | Screen | What to choose |
+   | --- | --- |
+   | Primary network interface | Your **WAN port**, the one with the internet |
+   | Root password | **Leave it empty.** Then your own user may use `sudo`. With a root password, Debian does not install `sudo`: become root with `su -` and leave out the word `sudo` in all commands of this guide. |
+   | Partitioning | Guided, use the entire disk |
+   | Software selection | Only **SSH server** and **standard system utilities**. No desktop. |
+
+3. Restart, sign in on the console, and look at the names of the ports with `ip -br link`.
+4. Debian has set up only the WAN port. Give the LAN port its address, with its own name in place of `enp2s0`, twice:
+
+       printf '\nauto enp2s0\niface enp2s0 inet static\n  address 192.168.50.1/24\n' | sudo tee -a /etc/network/interfaces
+       sudo ifup enp2s0
+
+5. Bring Debian up to date, and let it install security updates on its own. Ubuntu does that already, Debian does not:
+
+       sudo apt update && sudo apt upgrade -y && sudo apt install -y unattended-upgrades && sudo reboot
+
+Debian runs its ports with other programs (ifupdown or NetworkManager) than the firewall needs (systemd-networkd). The installer of the firewall moves the ports over in step 4, with the addresses that they have.
+VLANs, bridges, bonds and WiFi with an address in Debian's settings are not moved; the installer stops and says so. Remove them first, and set them up on the page of the firewall later.
+
 ## 3. Connect your computer to the LAN port
 
 Do this before the installation. After your first change, the web page no longer answers on the internet side, so you must sit on the LAN side.
@@ -87,8 +113,12 @@ Do this before the installation. After your first change, the web page no longer
        cd fwcore-*/
        sudo sh install.sh
 
-The installer first checks the machine: the Ubuntu version, the network ports, the memory, other firewalls, and whether the files are complete. If it finds a problem, it says what to do and changes nothing.
-`sudo sh install.sh --check` only checks. Then it installs the package `fwcore` and, from Ubuntu's servers, the few programs that it needs.
+The installer first checks the machine: the version of Ubuntu or Debian, the network ports, the memory, other firewalls, and whether the files are complete. If it finds a problem, it says what to do and changes nothing.
+`sudo sh install.sh --check` only checks. Then it installs the package `fwcore` and, from the servers of Ubuntu or Debian, the programs that it needs.
+
+**On Debian**, it moves the network ports first, and the network stops for some seconds. It asks for the same addresses again. If a port has none after a minute, everything goes back to how it was, and the firewall is not installed.
+Do this on the console if you can. Over SSH or Cockpit, the window can freeze; if it does not come back, look at the address on the console with `ip -br addr`.
+`sudo sh install.sh --network` does only this part. What happened is in `/var/log/fwcore-network.log`, and Debian's old settings are in `/etc/network/interfaces.before-firewall`.
 
 At the end it prints links like this one:
 
@@ -136,15 +166,17 @@ Now set your computer back to an automatic address (**IP assignment**, **Automat
 - More networks, ad blocking, VPN for users, templates and limits: see the [admin guide](https://github.com/darshana0288/firewall-from-scratch/blob/main/docs/admin-guide.md).
 - **Update**: take a backup, copy the new archive to the firewall, and run its `install.sh` in the same way. Settings, users and history stay.
 - **Move to another machine**: save a backup on the old one, install the new one with this guide, and open the backup on its page **Backup**. The network ports can have other names there, so check **Network** before you apply. Users are not in the backup, and VPN users need new keys.
-- **Keep Ubuntu itself up to date.** It installs security updates on its own. Now and then: `sudo apt update && sudo apt upgrade`, at a time when a short interruption is fine.
+- **Keep Ubuntu or Debian itself up to date.** Ubuntu installs security updates on its own, Debian only with the package `unattended-upgrades`. Now and then: `sudo apt update && sudo apt upgrade`, at a time when a short interruption is fine.
 - **Remove**: `sudo apt remove fwcore`, or `sudo apt purge fwcore` to delete the settings too. **From then on nothing is filtered.**
 
 ## If something goes wrong
 
 | What you see | What to do |
 | --- | --- |
-| `apt cannot reach Ubuntu's servers` | The WAN port has no internet. Check the cable, and `ip -br addr`: the WAN port needs an address. |
+| `apt cannot reach the servers of Ubuntu` (or Debian) | The WAN port has no internet. Check the cable, and `ip -br addr`: the WAN port needs an address. |
 | `NetworkManager runs the network ports` | This is Ubuntu Desktop. Install Ubuntu Server. |
+| `sudo: command not found` | Debian with a root password. Use `su -`, then the same commands without `sudo`. |
+| `The network is as before` | Debian's ports could not be moved, and nothing was lost. The reason is in `/var/log/fwcore-network.log`. |
 | The link does not open | Is the computer on the LAN port with the address `192.168.50.10`? Does the link start with `https://`? |
 | The link is too old | On the console: `sudo fwctl setup-code` |
 | The page is gone after a change | Wait 90 seconds. Then on the console: `sudo fwctl recover` |

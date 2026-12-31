@@ -841,7 +841,7 @@ class Engine:
     def _check_addresses(self, config: Config) -> None:
         """Refuse addresses that cannot work on this machine, before anything changes."""
         if not self._kernel.manages_addresses():
-            raise ApplyError("addresses can only be set here on a machine whose network is run by systemd-networkd, like Ubuntu Server")
+            raise ApplyError("addresses can only be set here on a machine whose network is run by systemd-networkd, like Ubuntu Server, or Debian after the installer handed the ports over")
         present = {item["name"]: item["addresses"] for item in self._kernel.interfaces()}
         ours = addresses.created(_settings(config))
         for name in sorted(set(config.interface_addresses) - set(present) - ours):

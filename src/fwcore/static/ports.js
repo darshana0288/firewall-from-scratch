@@ -24,7 +24,7 @@ function movePort(from, to) {
 }
 
 function checkMove(port) {
-  if (draft.interfaces[port] && !planned(draft, port)) throw new Error(`The address of ${port} is set in Ubuntu. Under Interfaces, give it an address here first. Then the group can take it over.`);
+  if (draft.interfaces[port] && !planned(draft, port)) throw new Error(`The address of ${port} is set in the system. Under Interfaces, give it an address here first. Then the group can take it over.`);
 }
 
 function editPortGroup(index = null) {

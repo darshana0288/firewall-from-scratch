@@ -1447,7 +1447,7 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
             raise ConfigError(f"{label}: {number!r} is not a VLAN number (1-4094)")
         if not isinstance(port, str) or port not in ports:
             # Only then does the port have a file of ours, which must list its VLANs.
-            raise ConfigError(f"{label}: choose a port whose address is set on this page, not in Ubuntu")
+            raise ConfigError(f"{label}: choose a port whose address is set on this page, not in the system")
         entry = Vlan(name, port, number, priority)
         if not _IFACE.fullmatch(entry.interface):
             raise ConfigError(f"{label}: the name {entry.interface} is too long for a network interface")

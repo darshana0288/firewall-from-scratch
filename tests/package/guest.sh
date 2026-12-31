@@ -153,6 +153,7 @@ else: raise SystemExit("rules without admin")
 }
 next() { echo "$1" > stage; sync; ${2:-reboot}; exit; }
 reboot_from_terminal() { check "the terminal restarts the machine" env PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.helper import ask; print(ask("terminal", text="reboot", admin=True, who={"user": "test"}))'; sleep 60; }
+for _ in $(seq 60); do ip -4 route show default | grep -q . && break; sleep 1; done  # ifupdown of Debian does not wait
 wan=$(ip -4 route show default | awk '{ print $5; exit }')
 lan=$(ip -br link | awk -v wan="$wan" '$1 != "lo" && $1 != wan && $1 != "vpn0" { print $1; exit }')
 # shellcheck source=/dev/null
@@ -164,8 +165,19 @@ case $stage in
     echo net.ipv4.ip_forward=1 > /etc/sysctl.d/99-before.conf; sysctl -q -w net.ipv4.ip_forward=1
     ip link set "$lan" up
     apt-get update -q > apt.log 2>&1
-    state > before.txt
     mkdir release; tar xf fwcore.tar.gz -C release --strip-components=1
+    if [ "$ID" = debian ]; then # its own tools run the network. A port that gets no address brings the old settings back
+        address=$(ip -br -4 addr show "$wan" | awk '{ print $3 }')
+        sed 's/Name=%s/Name=nothing-%s/' release/install.sh > release/broken.sh; cmp -s release/install.sh release/broken.sh && echo x >> failed
+        check "a failed handover brings the old network back" refuses "is as before" sh release/broken.sh --network
+        rm release/broken.sh; for _ in $(seq 30); do ip -4 route show default | grep -q . && break; sleep 1; done
+        check "the port has its address again, from Debian" sh -c "ip -br -4 addr show $wan | grep -F '$address' && systemctl is-active NetworkManager && ! systemctl is-active systemd-networkd"
+        check "hands the network over to systemd-networkd" sh release/install.sh --network
+        check "the address is the same" is "$(ip -br -4 addr show "$wan" | awk '{ print $3 }')" "$address"
+        check "Debian's tools do not run it any more" sh -c "! systemctl is-active NetworkManager && ! ifquery --state | grep -v '^lo'"
+        check "a second time changes nothing" sh -c "sh release/install.sh --network | grep 'already'"
+    fi
+    state > before.txt
     check "the installer finds the machine ready" sh release/install.sh --check
     check "the check changes nothing" is "$(dpkg-query -W -f x fwcore 2>/dev/null)" ""
     echo >> release/INSTALL.md
