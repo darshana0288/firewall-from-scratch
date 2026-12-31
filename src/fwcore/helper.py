@@ -41,6 +41,7 @@ _ARGUMENTS = {
     "routing": (),
     "threats": (),
     "websites": (),
+    "openvpn": (),
     "check_password": ("user", "password"),
     "pair": (),
     "pair_give": (),

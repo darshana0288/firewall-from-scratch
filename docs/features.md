@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc2, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc3, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -50,7 +50,8 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | WireGuard between sites | Yes, new | |
 | IPsec between sites | Yes, new | IKEv2 and IKEv1 with a shared key, for other brands and clouds |
 | IPsec for phones and laptops | No | Use WireGuard |
-| OpenVPN | No | Use WireGuard |
+| OpenVPN for phones and laptops | Yes, new | UDP or TCP, with the same users and user groups as WireGuard. A certificate for each key, no user name and password on top |
+| OpenVPN between sites | No | Use WireGuard or IPsec |
 | Traffic through a VPN service | Yes | Proton VPN, Mullvad and others with WireGuard |
 | Encryption by the processor | Yes | The kernel does it by itself |
 
@@ -83,15 +84,16 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | --- | --- | --- |
 | Web page with roles | Yes | Admin, Operator, Auditor. Every login needs a phone code |
 | Logins that end on a day | Yes, new | |
-| Sign-in through LDAP or RADIUS | No | |
+| Sign-in through RADIUS | Yes, new | A RADIUS server checks the password, for example Windows NPS or FreeRADIUS. The role and the phone code stay here |
+| Sign-in through LDAP | No | Windows and most directories can also answer by RADIUS |
 | Console and SSH | Yes | `fwctl` |
 | Many firewalls on one page | No | |
-| Certificates | Partly | For the page of the firewall itself |
+| Certificates | Partly | From Let's Encrypt for your websites, by itself. For the page of the firewall and for OpenVPN, it makes its own. There is no page to manage others |
 | Graphs | Yes | Internet, response time, processor, memory, temperature |
 | Capturing packets, ping, trace, lookups, connections | Yes | Terminal. Capturing is new |
 | Log to another machine | Yes, new | Syslog |
 | Notifications | Yes, new | Email, Telegram, Pushover, web addresses |
-| Traffic records for other programs (NetFlow) | No | Activity shows sites and apps for each device |
+| Traffic records for other programs (NetFlow) | Yes, new | NetFlow 9 or IPFIX |
 
 ## Packages
 
@@ -102,10 +104,10 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | ntopng, darkstat | Partly | Activity: sites, apps and data for each device |
 | Avahi | Yes, new | |
 | FRR | Yes, new | See dynamic routing |
-| FreeRADIUS | Partly | Only to tell switches and WiFi the VLAN of a device |
-| HAProxy, ACME | No | |
+| FreeRADIUS | Partly | The firewall tells switches and WiFi the VLAN of a device. It holds no passwords of people |
+| HAProxy, ACME | Yes, new | With Caddy: several websites on one address, each on its own server, with free certificates. No sharing of the load between servers |
 | Squid | No | Most traffic is encrypted now, so a cache helps little |
-| iperf | No | There is a speed test to the internet |
+| iperf | Yes, new | In the terminal. There is also a speed test to the internet |
 
 ## Not in pfSense
 

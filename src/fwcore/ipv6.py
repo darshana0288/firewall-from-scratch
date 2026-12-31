@@ -6,7 +6,7 @@ just that device. Any other device uses IPv4, where every rule counts. Between t
 """
 import ipaddress
 
-from .model import MAX_IP, VPN_INTERFACE, Config, Range
+from .model import MAX_IP, OPENVPN_INTERFACE, VPN_INTERFACE, Config, Range
 
 
 def _inside(ranges: tuple[Range, ...], number: int) -> bool:
@@ -54,7 +54,7 @@ def allowed(config: Config, known) -> frozenset[tuple[str, str]]:
     chosen = {name: _held(config, name) for name in networks(config)}
     found, refused = set(), set()
     for name, mac, address in known:
-        if name in chosen and name != VPN_INTERFACE:
+        if name in chosen and name not in (VPN_INTERFACE, OPENVPN_INTERFACE):
             ranges, macs = chosen[name]
             number = int(ipaddress.IPv4Address(address))
             (refused if mac in macs or _inside(tuple(ranges), number) or not 0 < number < MAX_IP else found).add((name, mac))

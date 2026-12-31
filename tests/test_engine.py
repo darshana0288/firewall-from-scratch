@@ -188,6 +188,12 @@ class FakeKernel:
     def vpn_devices(self):
         return [dict(device) for device in getattr(self, "peers", [])]
 
+    def openvpn_devices(self):
+        return []
+
+    def openvpn_keys(self):
+        return {"cert": "server", "shared": "both"}
+
     def vpn_services(self):
         return []
 

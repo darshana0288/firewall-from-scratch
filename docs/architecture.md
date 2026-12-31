@@ -250,6 +250,11 @@ Two firewalls: `fwcore-pair` runs keepalived with one heartbeat (VRRP) on every 
 conntrackd copies the open connections. Every 3 seconds the first one sends its confirmed settings, made for the second one (`pair.for_second`), with the passwords they need, locked with the common secret (Fernet, and a number that works once).
 The second one applies them like any change: if the first one does not reach it again over a new connection within 90 seconds, they go back. The one that waits does not answer DHCP or mDNS; it holds the list of addresses that the other one gave out.
 
+`fwcore-websites` runs Caddy without rights, on ports 5382 and 5383; nftables sends ports 80 and 443 of the internet side there. The certificates are in `/var/lib/fwcore-websites`.
+`fwcore-openvpn` runs OpenVPN with one right (CAP_NET_ADMIN), on port 5384; nftables sends the chosen port there. There is no certificate authority: the server has the fingerprints of the certificates that may come in, and each one gets its fixed address,
+so the rules know the user by the address, as with WireGuard. In the settings, a key with `openvpn` belongs to it, and `vpn0` in a list of networks means both (`ovpn0` is added in `model.parse`). Its private key is `/etc/fwcore/openvpn.key`.
+`fwcore-flows` reads the connections from the kernel (conntrack, over netlink) and writes NetFlow 9 or IPFIX itself. The check of a password by RADIUS is in `signin.py`, and the helper does it, because only the helper can read the secret.
+
 IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).
 
 ## Package

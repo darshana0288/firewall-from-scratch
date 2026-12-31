@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, SITES_PORT, SITES_TLS_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, OPENVPN_INTERFACE, OPENVPN_PORT, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -111,11 +111,16 @@ def _forward_accept(config: Config, forward: PortForward) -> list[str]:
     return _emit(match, "accept", f"forward {forward.name}", log)
 
 
+def _vpn_names(config: Config) -> str:
+    """Where the devices of the VPN come in: WireGuard, and OpenVPN when it is on. Both tie each key to its address."""
+    return f'{{ "{VPN_INTERFACE}", "{OPENVPN_INTERFACE}" }}' if config.openvpn else f'"{VPN_INTERFACE}"'
+
+
 def _vpn_access(config: Config, access) -> list[str]:
     """What the users of a VPN user group reach. WireGuard ties each key to its address, so the address says who it is."""
     if not config.zone_interfaces("VPN"):
         return []
-    who, lines = f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }}', []
+    who, lines = f'iifname {_vpn_names(config)} ip saddr {{ {_elements(access.source, _ip)} }}', []
     inside = [name for zone in ("LAN", "DMZ", "MGMT") for name in config.zone_interfaces(zone)]
     for service in access.services or (None,):
         if access.networks:
@@ -161,9 +166,9 @@ def _filtered(config: Config) -> list[str]:
     if not chosen.skip_macs:
         return [f"iifname {_names(list(chosen.networks))}{skip}"]
     # The VPN has no hardware addresses, and nothing there would match a rule that asks for one.
-    cable = [name for name in chosen.networks if name != VPN_INTERFACE]
+    cable = [name for name in chosen.networks if name not in (VPN_INTERFACE, OPENVPN_INTERFACE)]
     found = [f"iifname {_names(cable)}{skip} ether saddr != {{ {', '.join(chosen.skip_macs)} }}"] if cable else []
-    return found + ([f'iifname {{ "{VPN_INTERFACE}" }}{skip}'] if VPN_INTERFACE in chosen.networks else [])
+    return found + ([f'iifname {_names([name for name in chosen.networks if name not in cable])}{skip}'] if VPN_INTERFACE in chosen.networks else [])
 
 
 def _interrupted(config: Config) -> list[str]:
@@ -377,7 +382,7 @@ def _guard(config: Config) -> list[str]:
     lines = []
     if config.wan_guard.private:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(_NOT_PUBLIC)} }}"], "drop", "not an internet address", "deny *private")
-    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()) | {str(network) for site in config.ipsec_sites for network in site.networks})
+    own = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network), *(str(network) for site in config.vpn.sites for network in site.networks)} if config.vpn else set()) | ({str(config.openvpn.address.network)} if config.openvpn else set()) | {str(network) for site in config.ipsec_sites for network in site.networks})
     if config.wan_guard.spoofed and own:
         lines += _emit([f"iifname {_names(wan)} ip saddr {{ {', '.join(own)} }}"], "drop", "address of an inside network", "deny *spoofed")
     return lines
@@ -621,6 +626,10 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
 
+    if config.openvpn and config.zone_interfaces("WAN"):
+        # It stays silent for whoever does not have the key that is in every profile.
+        inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} ct status dnat {config.openvpn.protocol} dport {OPENVPN_PORT} counter accept comment "openvpn"')
+
     if config.ipsec_sites and config.zone_interfaces("WAN"):
         # strongSwan answers only who has the key. What comes out of the tunnel arrives on an interface of its own.
         where = f'iifname {_names(config.zone_interfaces("WAN"))}'
@@ -715,6 +724,8 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     dnat = portal_visit + site_to + reflect_to + dnat
     snat += reflect_from
     if wan:
+        if config.openvpn:
+            dnat.append(f'iifname {_names(wan)} fib daddr type local meta nfproto ipv4 {config.openvpn.protocol} dport {config.openvpn.port} redirect to :{OPENVPN_PORT} comment "openvpn"')
         for item in config.one_to_one:
             snat.append(f'oifname "{item.port}" ip saddr {item.address} snat ip to {item.public} comment "1:1 {item.name}"')
         for item in config.port_forwards:
@@ -737,7 +748,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
                     snat.append(f'meta nfproto ipv4 iifname {_names(inside)} oifname {_names(names)} {target} comment "nat {item.name}"')
         for access in config.vpn_access:
             if access.internet and config.vpn:
-                snat += [f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }} oifname {_names(names)} {target} comment "vpn group {access.name}"' for names, target in hidden]
+                snat += [f'iifname {_vpn_names(config)} ip saddr {{ {_elements(access.source, _ip)} }} oifname {_names(names)} {target} comment "vpn group {access.name}"' for names, target in hidden]
         for guest in config.guests:
             inside = config.zone_interfaces(guest.zone)
             if inside:

@@ -350,3 +350,60 @@ class EdgeTest(NetLab):
         time.sleep(1)
         self.assertOpen("lan", WAN, 80, seen=FW_WAN)  # the internet sees another address than the record
         self.assertEqual(listener.stdout.readline(), "80 80 True\n")
+
+
+@needs_root
+@unittest.skipUnless(shutil.which("openvpn") and os.path.exists("/dev/net/tun"), "this machine has no OpenVPN")
+class OpenVpnTest(NetLab):
+    def test_a_user_connects(self):
+        """The real program on both sides: the user reaches what the group allows, and nobody else gets in."""
+        from fwcore import openvpn, vpn
+        for protocol, port in (("udp", 1194), ("tcp", 443)):
+            with self.subTest(protocol):
+                folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                (folder / "run").mkdir()
+                keys, server = {name: openvpn.certificate(name, False) for name in ("k00000000000000aa", "k00000000000000bb")}, openvpn.server_keys()
+                (folder / "key").write_text(server)
+                config = parse(lab(interface_addresses=PORTS, rules=[], port_forwards=[], vpn={"address": "10.8.0.1/24", "endpoint": FW_WAN}, openvpn={"address": "10.9.0.1/24", "protocol": protocol, "port": port},
+                                   vpn_users=[{"name": "anna", "groups": ["family"]}], vpn_groups=[{"name": "family", "networks": ["lan0"]}],
+                                   vpn_devices=[{"name": "anna-laptop", "user": "anna", "address": "10.9.0.7", "public_key": keys["k00000000000000aa"][2], "openvpn": "k00000000000000aa"}]))
+                run(*inside("fw", "nft", "-f", "-"), input=compile_config(config))
+                (folder / "openvpn.json").write_text(openvpn.render(config)[openvpn.OPENVPN_FILE])
+
+                def start(ns, name, *command):
+                    log = open(folder / f"{name}.log", "w")  # noqa: SIM115
+                    self.addCleanup(log.close)
+                    process = subprocess.Popen(inside(ns, *command), stdout=log, stderr=log, env={**os.environ, "PYTHONPATH": SRC})
+
+                    def stop():
+                        process.terminate()
+                        process.wait()
+                    self.addCleanup(stop)
+                    return stop
+
+                def until(what, check, seconds=20):
+                    end = time.monotonic() + seconds
+                    while not check():
+                        self.assertLess(time.monotonic(), end, what + "\n" + "\n".join(path.read_text()[-3000:] for path in folder.glob("*.log")))
+                        time.sleep(0.3)
+                stop_server = start("fw", "server", sys.executable, "-c", "import sys; from pathlib import Path; from fwcore import openvpn as o; f = Path(sys.argv[1]); o.RUN, o.KEY = f / 'run', f / 'key'; o.serve(str(f / 'openvpn.json'))", str(folder))
+                networks = vpn.device_networks(config, config.openvpn.devices[0], [])
+                self.assertEqual(networks, ["10.1.0.0/24", "10.2.0.0/24", "10.8.0.0/24", "10.9.0.0/24"])
+                for name, (key, cert, _) in keys.items():
+                    (folder / name).write_text(openvpn.device_file(config, key, cert, json.loads(server), networks, False))
+                state = lambda: json.loads((folder / "run/status.json").read_text()) if (folder / "run/status.json").exists() else {}  # noqa: E731
+                stop_stranger = start("wan", "stranger", "openvpn", "--config", str(folder / "k00000000000000bb"), "--dev", "tun8")
+                until("the stranger", lambda: "certificate hash verification failed" in (folder / "server.log").read_text())
+                self.assertNotIn("Initialization Sequence Completed", (folder / "stranger.log").read_text())
+                self.assertFalse(state())
+                stop_stranger()
+                stop_client = start("wan", "client", "openvpn", "--config", str(folder / "k00000000000000aa"), "--dev", "tun7")
+                until("the connection", lambda: state().get("k00000000000000aa", {}).get("online"))
+                self.assertNotIn("k00000000000000bb", state())
+                self.assertTrue(state()["k00000000000000aa"]["from"].startswith(WAN))
+                time.sleep(1)
+                self.assertOpen("wan", LAN, 80, seen="10.9.0.7")
+                self.assertBlocked("wan", DMZ, 80)  # the group does not name it
+                stop_client()
+                until("the goodbye", lambda: not state()["k00000000000000aa"]["online"], 25 if protocol == "udp" else 40)
+                stop_server()

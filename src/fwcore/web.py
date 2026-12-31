@@ -27,7 +27,8 @@ from .helper import SOCKET, ask
 from .model import ConfigError, parse
 from .monitor import RANGES, Reader
 from .store import write_file
-from .vpn import device_file, read_service, site_file
+from . import openvpn
+from .vpn import device_file, device_networks, read_service, site_file
 
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
@@ -419,20 +420,29 @@ class _Handler(BaseHTTPRequestHandler):
 
     def vpn_device(self, data):
         """Add a device to a draft, and answer with its settings. The private key is not kept anywhere here."""
-        key, public = "", data.get("public_key")
-        if not public:
+        key, public, app = "", data.get("public_key"), data.get("app")
+        if app == "openvpn":
+            name = "k" + secrets.token_hex(8)
+            key, cert, public = openvpn.certificate(name, False)
+        elif not public:
             key = _wg("genkey")
             public = _wg("pubkey", key)
         draft = data.get("config")
         if not isinstance(draft, dict) or not isinstance(draft.get("vpn_devices"), list):
             raise ApplyError("Set up the VPN first")
-        device = {"name": data.get("name"), "address": data.get("address"), "public_key": public, **({"user": data["user"]} if data.get("user") else {})}
+        device = {"name": data.get("name"), "address": data.get("address"), "public_key": public, **({"user": data["user"]} if data.get("user") else {}), **({"openvpn": name} if app == "openvpn" else {})}
         config = parse({**draft, "vpn_devices": [*draft["vpn_devices"], device]})
         if config.vpn is None:
             raise ApplyError("Turn the VPN on first")
-        made = next((other for other in config.vpn.devices if other.name == device["name"]), None)
+        if app == "openvpn" and config.openvpn is None:
+            raise ApplyError("Turn OpenVPN on first")
+        made = next((other for other in (config.openvpn if app == "openvpn" else config.vpn).devices if other.name == device["name"]), None)
         if made is None:
             raise ApplyError("This user is turned off. Turn the user on first")
+        if app == "openvpn":
+            networks = device_networks(config, made, self._ask("overview")["interfaces"])
+            self._json(200, {"device": device, "file": openvpn.device_file(config, key, cert, self._ask("openvpn"), networks, data.get("everything") is True), "qr": None})
+            return
         text = device_file(config, made, key, self._ask("vpn")["public_key"], self._ask("overview")["interfaces"], data.get("everything") is True)
         qr = segno.make(text, micro=False).svg_data_uri(scale=4, border=3, light="#fff") if key else None
         self._json(200, {"device": device, "file": text, "qr": qr})

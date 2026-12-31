@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -37,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **flows.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **flows.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -568,7 +568,7 @@ class Engine:
                 heard = heard if received == device["received"] else now
                 self._heard[device["public_key"]] = (device["received"], heard)
                 device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
-        return {"public_key": self._kernel.vpn_public_key(), "devices": devices, "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
+        return {"public_key": self._kernel.vpn_public_key(), "devices": devices + self._kernel.openvpn_devices(), "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
 
     def pair(self) -> dict:
         return self._kernel.pair_status()
@@ -610,6 +610,10 @@ class Engine:
         self._pair_failed = (wanted, self._clock())  # until they are confirmed, or change
         self.apply(text, DEFAULT_SECONDS, who=who)
         return {"same": False}
+
+    def openvpn(self) -> dict:
+        """What belongs into every profile for the OpenVPN app."""
+        return self._kernel.openvpn_keys()
 
     def websites(self) -> dict:
         """The certificate of each website."""

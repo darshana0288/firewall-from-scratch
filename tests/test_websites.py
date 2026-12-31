@@ -35,7 +35,7 @@ class WebsitesTest(unittest.TestCase):
     def test_wrong_ones(self):
         forward = [{"name": "old", "protocol": "tcp", "port": 443, "to_zone": "LAN", "to_address": "192.168.50.9"}]
         for more, words in (({"websites": [{**SITE, "host": "nas"}]}, "whole name"), ({"websites": [{**SITE, "host": "192.168.50.20"}]}, "whole name"), ({"websites": [{**SITE, "host": "a.de {\n"}]}, "whole name"),
-                            ({"websites": [SITE, {**SITE, "name": "two"}]}, "already"), ({"websites": [SITE], "port_forwards": forward}, "already forwarded"), ({"websites": [{**SITE, "to_address": "192.168.50.0/24"}]}, "address")):
+                            ({"websites": [SITE, {**SITE, "name": "two"}]}, "already"), ({"websites": [SITE], "port_forwards": forward}, "already used"), ({"websites": [{**SITE, "to_address": "192.168.50.0/24"}]}, "address")):
             with self.subTest(words), self.assertRaisesRegex(ConfigError, words):
                 config(**more)
 

@@ -115,6 +115,20 @@ Some things do not work together with a pair yet; the page says which when you a
 - **Other sites**: a second firewall of this kind, or anything with WireGuard. The page gives you the settings for the other side.
 - **Firewalls of other brands (IPsec)**: enter the internet address of the other side, its networks, yours, and one shared key. Both sides must name the same networks. The page says what is wrong if they do not agree, for example a different key.
 
+- **OpenVPN**: for devices that cannot use WireGuard, and for places that block it. Choose **Set up**. UDP 1194 is usual, TCP 443 gets through most hotel and office networks. Then add a user or a key as always, and choose **OpenVPN** as the app.
+  Download the file, bring it to the device and import it into OpenVPN Connect. Users, user groups and what they reach are the same as with WireGuard. If another router is in front of the firewall, forward the port there too.
+  A new key, or a change for a user, restarts the server: connected devices are back after a few seconds.
+
+### Websites on your own servers (page NAT)
+
+**Add website** leads a name such as `cloud.duckdns.org` to a server inside. Several names can share your one internet address. The firewall gets a free certificate from Let's Encrypt and renews it. Visitors always use https.
+
+1. The name must lead to your internet address. Dynamic DNS on the page Network services can take care of that.
+2. TCP ports 80 and 443 must arrive at this firewall. If another router is in front of it, forward both there.
+3. Enter the address and the port of the server, and apply. After about a minute, the list shows until when the certificate is good, or what is wrong.
+
+Everybody on the internet can open such a website, so keep the program on that server up to date. The server sees the address of the visitor in the header `X-Forwarded-For`.
+
 ### Intrusion prevention
 
 It compares the traffic with a public list of known attacks and malware. It needs about 500 MB of memory, so give the machine 1.5 GB or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.
@@ -132,11 +146,16 @@ Then choose **Block serious threats**. It reads what is not encrypted, the names
 - **Automatic backups** (Backup): after every change, encrypted with a passphrase, to a WebDAV folder or by email. Keep the passphrase somewhere else. Without it, nobody can read the files. **Restore a backup** reads them.
 - **Users**: a login can end on a day, for example for a contractor.
 
+- **Send records of connections to another machine** (page Alerts): for programs such as ntopng or Elastiflow, as NetFlow 9 or IPFIX. The other machine learns who talked to whom, when, and how much, for the networks you choose.
+- **Passwords on another server** (page Users): a RADIUS server, such as Windows NPS or FreeRADIUS, checks the password of the users you choose. Their role, their last day and the code from the phone stay on this firewall. Enter this firewall there as a client, with the same secret.
+  Keep at least one admin with a password on this firewall. If the server is off, the others cannot sign in.
+
 ### Objects, DHCP and DNS, and the terminal
 
 - **Address lists** (Objects): a list from the internet, updated every day, for use in rules. **1:1 NAT** and **Port forwards also work from inside** are on the page NAT.
 - **Your own names** and **Check signed answers (DNSSEC)** are on the page DHCP and DNS.
 - In the terminal: `capture eth2 443` shows packets, `connections` the open connections, and `reach google.com 443` whether a port answers.
+- **Speed inside your network**: start `iperf3 -s` on a device, then type `iperf` and its address in the terminal, for example `iperf 192.168.50.10`.
 
 ## Search
 

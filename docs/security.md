@@ -36,7 +36,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - Whoever holds the settings file of a VPN key gets in as its user: there is no password or phone code on top. If a phone or laptop is lost, delete its key; if in doubt, turn the user off. A key can also be made by the device itself, and then its private key never leaves it.
 - The certificate for the page for blocked sites is off by default. Its key could sign for any site, and a device that trusts it would believe that. A constraint to blocked names is not possible, because the names change. So only the service `fwcore-page` can read the key, no backup holds it, and it should be installed only on your own devices.
 - The records of what was blocked show what people tried to open. They are off by default, only admins see them, and they are deleted after the chosen time.
-- A backup does not hold the private key of the VPN. After a restore on a new machine, every VPN user needs a new key.
+- A backup does not hold the private keys of the VPN. After a restore on a new machine, every VPN user needs a new key.
 - WireGuard does not answer strangers, so its open port shows nothing to a port scan.
 - DHCP trusts what a device says about itself. A device can copy the hardware address of another one and so get its reserved address.
 - A device chooses its own name in the list of devices, except `wpad`, which browsers use to find a proxy. Do not rely on names.
@@ -53,6 +53,10 @@ The rules on the machine, the logins, and access from one zone to another.
 - The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else. With a backup connection, Quad9 is asked too. The list of countries is downloaded from DB-IP, which learns the same.
 - IPv6 is blocked until you turn it on. Then a device needs an address and settings that the firewall can check for both kinds; if it has rules or limits of its own, it stays on IPv4.
 - Three services use large programs written in C and stay root with few rights: strongSwan (IPsec), FRRouting (dynamic routing) and pppd (PPPoE). They run only if you set them up. Suricata, the sign-in page for guests and everything that downloads something have users of their own.
+- A website that you add on the page NAT is open to everybody on the internet. Its traffic ends in the firewall (Caddy, a program without rights) and starts anew to your server, so the rules between zones and the intrusion prevention do not see it.
+- Sign-in through RADIUS sends the password with weak encryption (MD5). Keep that server in a network that others cannot listen to. The firewall accepts only answers that are signed (Message-Authenticator), and always asks for the phone code itself.
+- An OpenVPN file works like a WireGuard key: whoever has it gets in as its user. The server stays silent for everybody without the key that is in every file, and takes only certificates whose fingerprint it knows.
+- Records of connections go out without encryption, as NetFlow always does. Send them only inside your own network.
 - Intrusion prevention looks at the first 2 MB of each connection. If Suricata stops, traffic passes without it, and all other rules still count. It cannot look into encrypted traffic.
 - The sign-in page for guests goes by the hardware address of a device. Somebody close by can copy the one of a guest who signed in.
 - The `.deb` file is not signed. Get it from a place you trust, or build it yourself.

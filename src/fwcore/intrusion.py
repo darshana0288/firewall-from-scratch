@@ -150,7 +150,7 @@ def render(config: Config) -> dict[str, str]:
     chosen = config.intrusion
     if not chosen:
         return {}
-    home = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network)} if config.vpn else set()))
+    home = sorted({str(item.address.network) for name, item in config.interface_addresses.items() if item.address and config.interfaces.get(name) != "WAN"} | ({str(config.vpn.address.network)} if config.vpn else set()) | ({str(config.openvpn.address.network)} if config.openvpn else set()))
     return {INTRUSION_FILE: json.dumps({"home": home, "block": chosen.block, "groups": list(chosen.groups), "ignore": sorted(sid for sid, _ in chosen.ignore)}, indent=2) + "\n"}
 
 

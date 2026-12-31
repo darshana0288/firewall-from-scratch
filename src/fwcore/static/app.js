@@ -1,5 +1,5 @@
 "use strict";
-const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0";
+const PORT_ZONES = ["WAN", "LAN", "DMZ", "MGMT"], ZONES = [...PORT_ZONES, "VPN"], VPN = "vpn0", OPENVPN = "ovpn0";
 const ZONE_HELP = { WAN: "the internet", LAN: "your devices", DMZ: "public servers", MGMT: "admin access", VPN: "your devices elsewhere" };
 const ROLES = {
   Admin: "can do everything", Operator: "can change the firewall, but not the users", Auditor: "can see everything except the users, and change nothing",
@@ -9,7 +9,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null,
 };
 const app = document.getElementById("app");
@@ -376,7 +376,8 @@ const KINDS = {
   },
   vpn_devices: {
     title: "VPN key", fields: [NAME, { key: "user", label: "User", type: "select", optional: true, options: () => [["", "No user"], ...draft.vpn_users.map((u) => [u.name, u.name])] },
-      { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there" }],
+      { key: "address", label: "Address inside the VPN" }, { key: "public_key", label: "Public key", hint: "From the WireGuard app on the device. The private key stays there. With OpenVPN, it marks the certificate and stays as it is" }],
+    make(item, old) { if (old && old.openvpn) Object.assign(item, { openvpn: old.openvpn, public_key: old.public_key }); },
   },
   vpn_users: {
     title: "VPN user", fields: [NAME, { key: "groups", label: "User groups", type: "multi", options: () => draft.vpn_groups.map((g) => g.name), none: "None yet. Add one under User groups" }, { key: "enabled", label: "The user may connect", type: "bool", initial: true }],
@@ -820,12 +821,12 @@ function browserFile(install) {
 /* ---------- VPN ---------- */
 
 const vpnOn = () => Boolean(draft.vpn && draft.vpn.enabled !== false);
-const zoneOf = (iface) => iface === VPN || iface === "ipsec0" ? "VPN" : draft.interfaces[iface];
+const zoneOf = (iface) => iface === VPN || iface === OPENVPN || iface === "ipsec0" ? "VPN" : draft.interfaces[iface];
 const toNumber = (ip) => ip.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
 const toAddress = (n) => [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join(".");
 
-function freeVpnAddress() {
-  const [own, bits] = draft.vpn.address.split("/"), size = 2 ** (32 - bits), base = Math.floor(toNumber(own) / size) * size;
+function freeVpnAddress(network = draft.vpn.address) {
+  const [own, bits] = network.split("/"), size = 2 ** (32 - bits), base = Math.floor(toNumber(own) / size) * size;
   const taken = [own, ...[...draft.vpn_devices, ...draft.vpn_sites].map((d) => d.address)];
   for (let n = base + 1; n < base + size - 1; n += 1) if (!taken.includes(toAddress(n))) return toAddress(n);
   return "";
@@ -1155,12 +1156,12 @@ const PAGES = {
   },
   VPN: () => [
     vpnTitle(),
-    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app. Only the users below get in, each with a key of their own.", h("div", { className: "both" }, draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")),
+    part("Reach your networks from elsewhere", "Phones and laptops connect with the free WireGuard app, or with the OpenVPN app if you turn that on below. Only the users below get in, each with a key of their own.", h("div", { className: "both" }, draft.vpn && button("Delete", removeVpn, "danger", { ariaLabel: "Delete the VPN" }), button(draft.vpn ? "Change" : "Set up the VPN", editVpn, draft.vpn ? "" : "main")),
       h("p", {}, !draft.vpn ? (active().vpn ? "You deleted the VPN in your draft. It keeps running until you apply." : "The VPN is not set up yet.") : !vpnOn() ? "The VPN is off. Its users are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
         draft.vpn && !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
     vpnOn() && !(draft.vpn_sites.length && !draft.vpn_users.length) && vpnSteps(),
-    ...(draft.vpn ? [...userParts(), sitePart()] : []),
+    ...(draft.vpn ? [...userParts(), openvpnPart(), sitePart()] : []),
     ipsecPart(),
     servicePart(),
   ],
@@ -1256,7 +1257,7 @@ function readOnly(main) {
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
-  interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
   time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests", ipsec_sites: "Site with IPsec", routing: "Dynamic routing", intrusion: "Intrusion protection", pair: "Second firewall", websites: "Website", flow_export: "Records of connections", sign_in_server: "Server for logins",

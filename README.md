@@ -15,7 +15,7 @@ times, decoy addresses, alerts, and a second internet connection as a backup.
 
 Version 1.3 adds network templates for networks, groups and devices, traffic through a VPN service, speed limits for networks, a new devices page and a small terminal. The VPN is managed by people: users with their own keys, and user groups that say what they reach.
 
-Version 1.4 adds what larger firewalls have: IPv6, PPPoE, VPN to other sites (WireGuard, and IPsec for other brands), dynamic routing (OSPF, BGP), intrusion prevention with Suricata, load balancing, short waiting times under load, a sign-in page for guests, notifications, encrypted automatic backups and more. The [comparison with pfSense](docs/features.md) says what is there and what is missing.
+Version 1.4 adds what larger firewalls have: IPv6, PPPoE, VPN to other sites (WireGuard, and IPsec for other brands), OpenVPN, websites on your own servers with free certificates, dynamic routing (OSPF, BGP), intrusion prevention with Suricata, load balancing, short waiting times under load, a sign-in page for guests, notifications, encrypted automatic backups and more. The [comparison with pfSense](docs/features.md) says what is there and what is missing.
 
 ![The dashboard, with sample data](docs/images/dashboard.png)
 

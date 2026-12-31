@@ -52,6 +52,8 @@ function vpnSteps() {
 const uniqueName = (name, taken) => { let n = 1, found = name; while (taken.some((other) => other.toLowerCase() === found.toLowerCase())) found = `${name.slice(0, 28)}-${n += 1}`; return found; };
 const THROUGH = { "": "What the user groups allow", inside: "Only traffic to your networks", everything: "Everything, also internet traffic" };
 const throughField = () => field("What goes through the VPN", h("select", { name: "through" }, Object.entries(THROUGH).map(([value, text]) => h("option", { value }, text))), "Fixed in the settings of the key. If a user gets the internet later, make a new key");
+const openvpnOn = () => Boolean(vpnOn() && draft.openvpn && draft.openvpn.enabled !== false);
+const appField = () => openvpnOn() && field("App on the device", h("select", { name: "app" }, h("option", { value: "" }, "WireGuard (faster, best for phones)"), h("option", { value: "openvpn" }, "OpenVPN")), "OpenVPN is for devices that cannot use WireGuard, and for networks that block it");
 const labelField = () => field("Label of the key", input("label", { value: "phone", maxLength: 20 }), "Where it is used, for example phone or work-laptop. A key works on one device at a time");
 
 // Makes a key for a user and puts it in the draft. The answer holds the settings, which are shown once.
@@ -60,7 +62,7 @@ async function makeKey(user, data) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(text("label"))) throw new Error("Label of the key: use letters, digits, - and _.");
   const internet = draft.vpn_groups.some((g) => g.internet && groups.includes(g.name)) || draft.rules.some((r) => allowsVpn(r) && r.dst_zone === "WAN" && (!(r.source || []).length || [user, ...groups].some((name) => r.source.includes(name))));
   const name = uniqueName(`${user}-${text("label")}`.slice(0, 32), draft.vpn_devices.map((d) => d.name));
-  const made = await call("/api/vpn/device", { config: draft, name, user, address: text("address") || freeVpnAddress(), public_key: text("public_key"), everything: text("through") ? text("through") === "everything" : internet });
+  const made = await call("/api/vpn/device", { config: draft, name, user, ...(text("app") ? { app: text("app") } : {}), address: text("address") || freeVpnAddress(text("app") ? draft.openvpn.address : undefined), public_key: text("public_key"), everything: text("through") ? text("through") === "everything" : internet });
   draft.vpn_devices.push(made.device);
   return made;
 }
@@ -73,7 +75,7 @@ function addVpnUser() {
   dialog("Add a VPN user", (close) => form([
     field("Name", input("name"), "Who it is, for example anna. Letters, digits, - and _"),
     h("div", { className: "field" }, h("div", { className: "head" }, h("span", { className: "soft" }, "User groups"), newGroup), boxes),
-    labelField(), throughField(),
+    labelField(), appField(), throughField(),
   ], "Add and make the key", async (data) => {
     const before = clone(draft), name = data.get("name").trim();
     if (!name) throw new Error("Enter a name.");
@@ -89,10 +91,10 @@ function addVpnUser() {
 
 function addKey(user) {
   dialog(`Add a key for ${user}`, (close) => form([
-    labelField(), throughField(),
+    labelField(), appField(), throughField(),
     h("details", {}, h("summary", {}, "More"), h("div", { className: "stack more" },
       field("Address inside the VPN", input("address", { placeholder: freeVpnAddress() }), "Leave empty, and the firewall chooses a free one"),
-      field("Its public key, if the device has made one", input("public_key"), "Leave empty, and the firewall makes the key"))),
+      field("Its public key, if the device has made one", input("public_key"), "Only for WireGuard. Leave empty, and the firewall makes the key"))),
   ], "Make the key", async (data) => {
     const made = await makeKey(user, data);
     close();
@@ -102,6 +104,14 @@ function addKey(user) {
 }
 
 function showVpnFile({ device, file, qr }) {
+  if (device.openvpn) {
+    dialog(`Key ${device.name}`, (close) => h("div", { className: "stack" },
+      h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), ". Download the file, bring it to the device, and import it into the OpenVPN Connect app."),
+      h("p", { className: "notice" }, "It is shown only now, and it works like a password: whoever has it gets in. If it is lost, delete the key and make a new one. It works after you apply the change."),
+      h("details", {}, h("summary", {}, "Show the file"), h("pre", {}, file)),
+      h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${device.name}.ovpn`)), button("Done", close, "main"))));
+    return;
+  }
   dialog(`Key ${device.name}`, (close) => h("div", { className: "stack" },
     h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), qr ? ". In the WireGuard app on a phone, add a tunnel and scan the code. On a computer, download the file and import it into the WireGuard app."
       : ". Copy this into the WireGuard app on the device. The app already has the private key."),
@@ -137,9 +147,43 @@ function userParts() {
     part("User groups", "What users reach. A user in several groups reaches what any of them allows. You can also name a user or a user group in rules, network templates and speed limits.", button("Add user group", () => edit("vpn_groups")),
       table("vpn_groups", [["Name", (g) => g.name], ["May reach", reachText], ["Users", (g) => usersIn(g.name).map((u) => u.name).join(", ") || "None"]], "No user groups yet."),
       rules.length > 0 && h("p", { className: "soft" }, "These rules count first: ", rules.map((r, n) => [n > 0 && ", ", button(r.name, () => goTo("Rules", `rules:${r.name}`), "plain reading"), ` (${ACTIONS[r.action].toLowerCase()}, to ${r.dst_zone})`]), ".")),
-    part("Keys", lone ? `${lone === 1 ? "1 key belongs" : `${lone} keys belong`} to no user, so no user group counts for ${lone === 1 ? "it" : "them"}. Choose Edit to pick the user.` : "Every key is one WireGuard connection, labelled with who uses it. Delete a key to stop it.", null,
-      table("vpn_devices", [["Key", (d) => d.name], ["User", (d) => d.user || h("span", { className: "soft" }, "No user")], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No keys yet. Add a user to make one.")),
+    part("Keys", lone ? `${lone === 1 ? "1 key belongs" : `${lone} keys belong`} to no user, so no user group counts for ${lone === 1 ? "it" : "them"}. Choose Edit to pick the user.` : "Every key is one connection, labelled with who uses it. Delete a key to stop it.", null,
+      table("vpn_devices", [["Key", (d) => d.name], ["User", (d) => d.user || h("span", { className: "soft" }, "No user")], ["App", (d) => d.openvpn ? "OpenVPN" : "WireGuard"], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No keys yet. Add a user to make one.")),
   ];
+}
+
+/* ---------- OpenVPN ---------- */
+
+function editOpenvpn() {
+  const old = draft.openvpn || {};
+  dialog("OpenVPN settings", (close) => form([
+    h("label", { className: "check" }, h("input", { type: "checkbox", name: "enabled", checked: old.enabled !== false }), "OpenVPN is on"),
+    field("Protocol", h("select", { name: "protocol" }, [["udp", "UDP (faster)"], ["tcp", "TCP (for networks that block UDP)"]].map(([value, text]) => h("option", { value, selected: old.protocol === value }, text)))),
+    field("Port", input("port", { value: old.port || 1194 }), "1194 is usual. TCP 443 gets through most hotel and office networks. If another router is in front of the firewall, forward this port there"),
+    field("Address of the firewall inside OpenVPN", input("address", { value: old.address || "10.9.0.1/24" }), "A network that you use nowhere else"),
+    draft.vpn_devices.some((d) => d.openvpn) && h("p", { className: "notice" }, "If you change the port, the protocol or the address, the devices need new files."),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft);
+    draft.openvpn = { enabled: data.has("enabled"), address: data.get("address").trim(), port: numberOr(data.get("port")), protocol: data.get("protocol") };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+const removeOpenvpn = () => askRemoval("Delete OpenVPN?", "Delete", (notes) => {
+  const keys = draft.vpn_devices.filter((d) => d.openvpn);
+  if (keys.length) notes.push(`${countOf(keys.length, "key")} can no longer connect: ${keys.map((d) => d.name).join(", ")}.`);
+  draft.openvpn = null;
+  draft.vpn_devices = draft.vpn_devices.filter((d) => !d.openvpn);
+});
+
+function openvpnPart() {
+  const o = draft.openvpn, keys = draft.vpn_devices.filter((d) => d.openvpn).length;
+  return part("OpenVPN", "For devices that cannot use WireGuard, and for places that block it. The users, the user groups and what they reach are the same.",
+    h("div", { className: "both" }, o && button("Delete", removeOpenvpn, "danger", { ariaLabel: "Delete OpenVPN" }), button(o ? "Change" : "Set up", editOpenvpn, "", { ariaLabel: o ? "Change OpenVPN" : "Set up OpenVPN" })),
+    h("p", {}, !o ? (active().openvpn ? "You deleted OpenVPN in your draft. It keeps running until you apply." : "OpenVPN is not set up.") : o.enabled === false ? "OpenVPN is off. Its keys are kept."
+      : !vpnOn() ? "OpenVPN is off, because the VPN above is off." : `On at ${draft.vpn.endpoint}, ${(o.protocol || "udp").toUpperCase()} port ${o.port || 1194}. ${keys ? `${countOf(keys, "key uses", "keys use")} it.` : "Choose OpenVPN when you add a key."}`,
+      o && !same(o, active().openvpn) && [h("br", {}), h("small", {}, "not applied yet")]));
 }
 
 /* ---------- other sites ---------- */

@@ -28,25 +28,27 @@ def read_service(text: str) -> dict:
     return {"private": private, "preshared": found.get("peer.presharedkey", [""])[0], "public_key": public, "server": server, "port": int(port), "address": address if "/" in address else f"{address}/32"}
 
 
-def device_file(config: Config, device: VpnDevice, private_key: str, server_key: str, interfaces: list[dict], everything: bool) -> str:
-    """Interfaces are the machine's own, for the networks of ports whose address is set in Ubuntu."""
+def device_networks(config: Config, device: VpnDevice, interfaces: list[dict]) -> list[str]:
+    """What this device reaches. Interfaces are the machine's own, for the networks of ports whose address is set in Ubuntu."""
     vpn = config.vpn
-    if everything:
-        # IPv6 goes in too, or it would bypass the VPN. The firewall then blocks it.
-        networks = ["0.0.0.0/0", "::/0"]
-    else:
-        # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
-        groups = [access for access in config.vpn_access if device.user in access.users]
-        chosen = {name for access in groups for name in access.networks}
-        zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
-        inside = {vpn.address.network} | {item.address.network for name, item in config.interface_addresses.items() if item.address and (config.interfaces[name] in zones or name in chosen)}
-        inside |= {route.destination for route in config.routes if config.interfaces[route.interface] in zones}
-        for port in interfaces:
-            if (config.interfaces.get(port["name"]) in zones or port["name"] in chosen) and port["name"] not in config.interface_addresses:
-                inside |= {ipaddress.IPv4Interface(address).network for address in port["addresses"]}
-        single = {network for access in groups for first, last in access.destination for network in ipaddress.summarize_address_range(ipaddress.IPv4Address(first), ipaddress.IPv4Address(last))}
-        inside |= {network for network in single if not any(network.subnet_of(other) for other in inside)}
-        networks = [str(network) for network in sorted(inside)]
+    # The admin network only if a rule lets devices in. At home, the VPN would cut them off from it.
+    groups = [access for access in config.vpn_access if device.user in access.users]
+    chosen = {name for access in groups for name in access.networks}
+    zones = {"LAN", "DMZ"} | {rule.dst_zone for rule in config.rules if (rule.src_zone, rule.dst_zone, rule.action, rule.enabled) == ("VPN", "MGMT", "allow", True)}
+    inside = {vpn.address.network, *([config.openvpn.address.network] if config.openvpn else [])} | {item.address.network for name, item in config.interface_addresses.items() if item.address and (config.interfaces[name] in zones or name in chosen)}
+    inside |= {route.destination for route in config.routes if config.interfaces[route.interface] in zones}
+    for port in interfaces:
+        if (config.interfaces.get(port["name"]) in zones or port["name"] in chosen) and port["name"] not in config.interface_addresses:
+            inside |= {ipaddress.IPv4Interface(address).network for address in port["addresses"]}
+    single = {network for access in groups for first, last in access.destination for network in ipaddress.summarize_address_range(ipaddress.IPv4Address(first), ipaddress.IPv4Address(last))}
+    inside |= {network for network in single if not any(network.subnet_of(other) for other in inside)}
+    return [str(network) for network in sorted(inside)]
+
+
+def device_file(config: Config, device: VpnDevice, private_key: str, server_key: str, interfaces: list[dict], everything: bool) -> str:
+    """The settings for the WireGuard app."""
+    vpn = config.vpn
+    networks = ["0.0.0.0/0", "::/0"] if everything else device_networks(config, device, interfaces)  # without IPv6, that would bypass the VPN; the firewall blocks it
     return "\n".join([
         "[Interface]",
         f"PrivateKey = {private_key or '(the private key of this device)'}",

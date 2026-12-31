@@ -3,7 +3,7 @@ set -e
 if [ "$1" = purge ]; then
     rm -rf /var/lib/fwcore /var/lib/fwcore-web /var/lib/fwcore-dns /var/lib/fwcore-filter /var/lib/fwcore-monitor /var/lib/fwcore-page /var/lib/fwcore-portal /var/lib/fwcore-intrusion /var/lib/fwcore-report /var/lib/fwcore-websites /etc/fwcore
     rm -f /etc/systemd/network/05-fwcore-*
-    for user in fwcore fwcore-filter fwcore-page fwcore-portal fwcore-intrusion fwcore-vlans fwcore-report fwcore-websites; do
+    for user in fwcore fwcore-filter fwcore-page fwcore-portal fwcore-intrusion fwcore-vlans fwcore-report fwcore-websites fwcore-openvpn; do
         if id "$user" >/dev/null 2>&1; then userdel "$user"; fi
     done
     echo "Everything of the firewall is gone. Network addresses that you set on its web page end at the next restart; /etc/netplan then counts again."

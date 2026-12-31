@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from .model import VPN_INTERFACE, Config
+from .model import OPENVPN_INTERFACE, VPN_INTERFACE, Config
 
 LOCAL_FILE = "local.json"
 MDNS, MDNS_PORT = "224.0.0.251", 5353
@@ -25,7 +25,7 @@ def render(config: Config) -> dict[str, str]:
     """Return {file name: content}, or nothing when no network uses this."""
     if not config.time_networks and not config.mdns_networks:
         return {}
-    return {LOCAL_FILE: json.dumps({"time": bool(config.time_networks), "mdns": [name for name in config.mdns_networks if name != VPN_INTERFACE]}) + "\n"}
+    return {LOCAL_FILE: json.dumps({"time": bool(config.time_networks), "mdns": [name for name in config.mdns_networks if name not in (VPN_INTERFACE, OPENVPN_INTERFACE)]}) + "\n"}
 
 
 # --- the time ---

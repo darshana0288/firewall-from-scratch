@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from .model import VPN_INTERFACE, Config
+from .model import OPENVPN_INTERFACE, VPN_INTERFACE, Config
 from .monitor import _attributes, _messages
 
 FLOWS_FILE = "flows.json"
@@ -34,6 +34,8 @@ def render(config: Config) -> dict[str, str]:
     ports = {name: item.address for name, item in config.interface_addresses.items() if item.address}
     if config.vpn:
         ports[VPN_INTERFACE] = config.vpn.address
+    if config.openvpn:
+        ports[OPENVPN_INTERFACE] = config.openvpn.address
     return {FLOWS_FILE: json.dumps({"server": str(chosen.server), "port": chosen.port, "kind": chosen.kind, "networks": [str(ports[name].network) for name in chosen.networks]}, indent=2) + "\n"}
 
 

@@ -29,6 +29,8 @@ def render(config: Config) -> dict[str, str]:
     ports = {name: item.address for name, item in config.interface_addresses.items() if item.address}
     if config.vpn:
         ports["vpn0"] = config.vpn.address
+    if config.openvpn:
+        ports["ovpn0"] = config.openvpn.address
     ours = [str(ports[name].network) for name in chosen.announce]
     first = next((ports[name].ip for name in (*chosen.announce, *chosen.ospf_networks, *sorted(ports)) if name in ports), None)
     return {ROUTING_FILE: json.dumps({"id": str(first), "announce": ours, "ospf": {"ports": list(chosen.ospf_networks), "area": chosen.area, "secret": chosen.secret} if chosen.ospf_networks else None,

@@ -48,6 +48,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
+from . import openvpn
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -60,7 +61,7 @@ _TIMES = Path("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -466,6 +467,8 @@ def save_settings(files: dict[str, str]) -> None:
             vpn_public_key()  # the file only names the key
         if VLANS_FILE in files:
             _vlans_key()
+        if openvpn.OPENVPN_FILE in files:
+            openvpn_keys()
         for name, text in files.items():
             for path in re.findall(r"^(?:PrivateKeyFile|PresharedKeyFile)=(\S+)$", text, re.M) if name.startswith(PREFIX + SERVICE_PREFIX) else ():
                 if not Path(path).exists():
@@ -566,6 +569,34 @@ def vpn_public_key() -> str:
     return done.stdout.strip()
 
 
+def openvpn_keys() -> dict:
+    """The certificate of the server for OpenVPN and the key that every profile holds. Makes them the first time."""
+    path = openvpn.KEY
+    try:
+        if not path.exists():
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            write_file(path, openvpn.server_keys(), 0o600)
+        os.chown(path, 0, grp.getgrnam("fwcore-openvpn").gr_gid)
+        path.chmod(0o640)
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return {"cert": found["cert"], "shared": found["shared"]}
+    except (OSError, KeyError, ValueError) as error:
+        raise KernelError(f"could not prepare the key for OpenVPN: {error}") from None
+
+
+def openvpn_devices() -> list[dict]:
+    """The same as vpn_devices, for the keys that use the OpenVPN app."""
+    try:
+        chosen = json.loads((DNS_FILES / openvpn.OPENVPN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    try:
+        known = json.loads((openvpn.RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    return [{"public_key": device["key"], "from": "", "seen": 0, "received": 0, "sent": 0, "online": False, **known.get(device["id"], {})} for device in chosen["devices"]]
+
+
 def _vlans_key() -> str:
     """What the secrets for the switches are made from. Makes it the first time."""
     path = Path(VLANS_KEY)
@@ -653,12 +684,12 @@ def save_secret(value: str) -> str:
     return name
 
 
-_SECRET_FILE = re.compile(r"secrets/s[0-9a-f]{24}|vpn\.key|vlans\.key")
+_SECRET_FILE = re.compile(r"secrets/s[0-9a-f]{24}|vpn\.key|vlans\.key|openvpn\.key")
 
 
 def pair_files(text: str) -> dict[str, str]:
     """The passwords and keys that belong to these settings, for the second firewall."""
-    names = {f"secrets/{name}" for name in re.findall(r"\bs[0-9a-f]{24}\b", text)} | {"vpn.key", "vlans.key"}
+    names = {f"secrets/{name}" for name in re.findall(r"\bs[0-9a-f]{24}\b", text)} | {"vpn.key", "vlans.key", "openvpn.key"}
     return {name: (DNS_FILES / name).read_text(encoding="utf-8") for name in sorted(names) if (DNS_FILES / name).exists()}
 
 
@@ -667,7 +698,7 @@ def take_pair_files(files: dict[str, str]) -> bool:
     new = False
     try:
         for name, text in files.items():
-            if not _SECRET_FILE.fullmatch(name) or not isinstance(text, str) or len(text) > 2000:
+            if not _SECRET_FILE.fullmatch(name) or not isinstance(text, str) or len(text) > 4000:
                 raise KernelError("the first firewall sent something unknown")
             path = DNS_FILES / name
             if path.exists() and path.read_text(encoding="utf-8") == text:
@@ -680,6 +711,8 @@ def take_pair_files(files: dict[str, str]) -> bool:
             new = True
         if new and "vpn.key" in files:
             vpn_public_key()  # sets who may read it
+        if new and "openvpn.key" in files:
+            openvpn_keys()
         if new and "vlans.key" in files:
             _vlans_key()
     except (OSError, KeyError, UnicodeDecodeError) as error:
