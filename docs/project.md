@@ -1,13 +1,13 @@
 # The project: what was built, how, and what is left
 
-State: 30 December 2026, version 1.3.0~rc12. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc2. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
 
 Firewall From Scratch turns a dedicated Ubuntu machine into a network firewall that is managed on a web page, similar in feel to the
 products of Ubiquiti. It is not a skin over another firewall product: the rules, the safe way to apply them, the web app and the services around them were
-written for this project. It stands on parts of Linux that are proven: nftables for the rules, systemd-networkd for the ports, dnsmasq for DHCP and DNS, and WireGuard for the VPN.
+written for this project. It stands on parts of Linux that are proven: nftables for the rules, systemd-networkd for the ports, dnsmasq for DHCP and DNS, and WireGuard for the VPN. IPsec, dynamic routing, PPPoE and intrusion prevention use strongSwan, FRRouting, pppd and Suricata, which run only when they are set up.
 
 The owner, Darshana, decided what it should do and tried it on a Hyper-V lab with a real Windows client. Claude, an AI developer, wrote the code, the tests and these pages.
 
@@ -17,12 +17,15 @@ The owner, Darshana, decided what it should do and tried it on a Hyper-V lab wit
 
 | Area | What you can do |
 | --- | --- |
-| **Rules** | Zones (WAN, LAN, DMZ, MGMT, VPN), ordered rules with allow, deny and reject, rules at set times, NAT, port forwards. What no rule allows is blocked. IPv6 is blocked completely. |
+| **Rules** | Zones (WAN, LAN, DMZ, MGMT, VPN), ordered rules with allow, deny and reject, rules at set times, NAT, port forwards. What no rule allows is blocked. IPv6 is blocked until it is turned on, and then has the same rules. |
 | **Safe changes** | Every change starts with a draft and a preview. If the page cannot reach the firewall afterwards, the old settings come back after 90 seconds. Undo, history, comparison of versions, backup. |
 | **Networks** | Port addresses, VLANs, static routes, guest networks. The VLAN of each device is chosen on the firewall, which moves the device itself or tells managed switches and access points (RADIUS). |
-| **Internet** | A second internet connection as a backup, and chosen traffic through a chosen line. |
+| **Internet** | A second internet connection as a backup or to share the load, chosen traffic through a chosen line, PPPoE, IPv6, short waiting times under load, priorities, OSPF and BGP. |
 | **DHCP and DNS** | Addresses, reservations, local names, protection against DNS rebinding, encrypted lookups to the internet. |
 | **VPN** | Users with labelled keys, and user groups that say what they reach. Also the other way round: chosen devices go out through a VPN service such as Proton VPN or Mullvad. |
+| **Other sites** | Networks in other places with WireGuard, or with IPsec if the other side is of another brand. |
+| **Attacks** | Intrusion prevention with Suricata, protection against false senders, lists of bad addresses from the internet. |
+| **Guests** | A sign-in page with a button or codes. |
 | **Filtering** | Ads and trackers, categories, apps, countries, safe search. A site can be allowed for some devices only. A page tells people why a site is blocked and whom to ask. |
 | **Devices** | Every device with a picture, its maker and everything that is set for it, in one panel. Isolate a device with one click, also its open connections. |
 | **Templates and limits** | One set of rules for sites, apps, VPNs and speed, for networks, groups or devices. Speed limits. Friction Mode, which makes connections drop again and again. |
@@ -47,8 +50,8 @@ flowchart LR
 
 - **One model.** All settings are one JSON document. `model.py` checks it and refuses anything that it does not know. `compiler.py` turns it into one nftables script, which is loaded completely or not at all.
 - **Two halves.** The web app has no root rights. It can only send a fixed list of requests to the helper, which checks everything again.
-- **Little code from others.** Python's own library, plus two Ubuntu packages (Argon2 for passwords, Segno for QR codes). The web page has no framework and loads nothing from the internet.
-- **Size.** About 7,100 lines of Python, 3,800 lines for the page and 5,100 lines of tests.
+- **Little code from others.** Python's own library, plus three Ubuntu packages (Argon2 for passwords, Segno for QR codes, cryptography for the backups). The web page has no framework and loads nothing from the internet.
+- **Size.** About 10,800 lines of Python, 4,700 lines for the page and 7,200 lines of tests.
 
 More: [architecture](architecture.md) and [security design](security.md).
 
@@ -66,6 +69,8 @@ All times are 2026.
 | 30 Dec | Network templates, VPN services, new Devices page, terminal, the VLAN of each device, deleting with everything that needs it, a security review | 1.3.0~rc1 to rc8 |
 | 30 Dec | Steps and live status for the VPN, dark look, terminal colors, VPN users with keys and user groups | 1.3.0~rc9 to rc11 |
 | 30 Dec | Search with suggestions above the menu, a VPN status that notices within about a minute that somebody left | 1.3.0~rc12 |
+| 31 Dec | Compared with pfSense, first part: 1:1 NAT, reflection, address lists, load balancing, line speed and priorities, own names, DNSSEC, time server, mDNS, dynamic DNS, notifications, log server, packet capture | 1.4.0~rc1 |
+| 31 Dec | Second part: IPv6, PPPoE, VPN between sites (WireGuard, IPsec), OSPF and BGP, intrusion prevention, sign-in page for guests, encrypted backups, logins that end | 1.4.0~rc2 |
 
 ## Decisions, and why
 
@@ -73,7 +78,7 @@ All times are 2026.
 | --- | --- |
 | The page checks by itself that it still reaches the firewall, over a new connection | An old connection can survive a rule that locks everybody out. A confirm over it would prove nothing. |
 | Isolation is checked before the rule for open connections | Otherwise a running download of a suspicious device would go on. |
-| IPv6 is blocked, not ignored | A firewall that filters only IPv4 leaves the other door open. |
+| IPv6 is blocked until it is turned on, not ignored | A firewall that filters only IPv4 leaves the other door open. Also when it is on, a device with settings of its own stays on IPv4, because an IPv6 address changes too often to tie a rule to it. |
 | Port addresses are files for systemd-networkd, not Netplan | Netplan adds up the addresses of all its files, so it cannot replace one. |
 | An empty list never comes from deleting something | In a rule, an empty list means "any". So a rule that was only for a deleted device is deleted too. |
 | VPN access goes by user and user group | The owner manages people. WireGuard ties each key to an address, so the address proves the user. |
@@ -82,7 +87,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **224 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **299 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -102,6 +107,8 @@ Be careful with these until somebody did:
 
 - a real switch or access point that asks for VLANs,
 - a real VPN service, and VPN users on real phones,
+- PPPoE, IPv6 and dynamic DNS at a real provider, IPsec with a device of another brand, and OSPF or BGP with a router of another maker,
+- intrusion prevention for some weeks in a real network,
 - speed limits and a second internet line on real connections,
 - many devices with much traffic, and speed on small hardware,
 - a physical computer instead of a virtual machine,
@@ -110,7 +117,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** IPv6, PPPoE, signed packages, alerts by email, priorities for calls and games, intrusion prevention, a map of the network.
+- **Known gaps:** two firewalls as a pair, OpenVPN, sign-in through LDAP or RADIUS, a reverse proxy with certificates, NetFlow, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

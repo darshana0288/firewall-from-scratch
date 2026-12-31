@@ -1,0 +1,112 @@
+# Features, compared with pfSense
+
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc2, 31 December 2026.
+
+- **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
+- **Partly**: the main use works, the rest is named.
+- **No**: not there yet.
+
+Everything that is new in 1.4 is off until you turn it on. "Tested" does not mean tried on a real internet line or with real hardware of other makers; the [project page](project.md) lists what nobody tried yet.
+
+## Firewall and NAT
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| Stateful filtering, IPv4 and IPv6 | Yes | IPv6 is new in 1.4. Rules for whole networks count for both. A device with rules or limits of its own stays on IPv4 |
+| Floating rules | Partly | Rules go from zone to zone. There are none for a single port or direction |
+| Default deny, protection against locking yourself out | Yes | Every change is taken back after 90 seconds if the page does not reach the firewall |
+| Blocking false senders, private and reserved networks | Yes, new | Network, Protection of the internet ports |
+| Aliases for addresses, networks, ports | Yes | Objects: addresses, groups, services |
+| Address lists from the internet | Yes, new | Objects, Address lists. Updated every day |
+| Port forwards | Yes | |
+| 1:1 NAT | Yes, new | |
+| Outbound NAT | Yes | Automatic or a fixed address |
+| Port forwards from inside (reflection) | Yes, new | |
+| Rules at set times | Yes | |
+| Opening ports with IPv6 | Yes, new | Follows the device when the provider changes the prefix |
+| NAT64 and DNS64 | No | Only for networks without any IPv4 |
+| Filtering inside one network (layer 2) | No | A device can be moved into a VLAN of its own instead |
+| VLAN priority tags, 802.1X at the provider | No | Few providers need it |
+
+## Routing and the internet line
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| VLANs | Yes | Also choosing the VLAN of each device on the firewall |
+| Backup line, load balancing | Yes | Load balancing is new. Two lines at most |
+| Traffic through a chosen line | Yes | |
+| Watching the lines | Yes | Every 5 seconds, with a history |
+| Static routes | Yes | |
+| Dynamic routing | Yes, new | OSPF and BGP for IPv4, with FRRouting. No RIP |
+| PPPoE | Yes, new | |
+| Short waiting times under load (bufferbloat), priorities | Yes, new | CAKE. Calls and games first |
+| Speed limits | Yes | For devices, groups and networks |
+
+## VPN
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| WireGuard for phones and laptops | Yes | Users, user groups, labelled keys |
+| WireGuard between sites | Yes, new | |
+| IPsec between sites | Yes, new | IKEv2 and IKEv1 with a shared key, for other brands and clouds |
+| IPsec for phones and laptops | No | Use WireGuard |
+| OpenVPN | No | Use WireGuard |
+| Traffic through a VPN service | Yes | Proton VPN, Mullvad and others with WireGuard |
+| Encryption by the processor | Yes | The kernel does it by itself |
+
+## Services in the network
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| DHCP server with reservations | Yes | For IPv6, devices make their own addresses (SLAAC) |
+| DNS with own names | Yes | Own names are new |
+| DNSSEC | Yes, new | |
+| Encrypted DNS to the internet | Yes | DNS over TLS |
+| Dynamic DNS | Yes, new | DuckDNS, Cloudflare, No-IP, dynv6, Dyn, OVH |
+| Sign-in page for guests | Yes, new | With a button or with codes. No payment, no RADIUS |
+| Time server | Yes, new | |
+| Finding printers and TVs in other networks | Yes, new | mDNS |
+| Waking up a computer | Yes, new | In the panel of the device |
+
+## Running without a break
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| Two firewalls as a pair (CARP, pfsync) | No | The largest thing that is missing |
+| Automatic encrypted backups | Yes, new | To a folder on a NAS or in a cloud (WebDAV), or by email |
+| Older versions of the settings | Yes | The last 50, with a comparison |
+| Older versions of the whole system | No | A snapshot of a virtual machine does this |
+
+## Managing and watching
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| Web page with roles | Yes | Admin, Operator, Auditor. Every login needs a phone code |
+| Logins that end on a day | Yes, new | |
+| Sign-in through LDAP or RADIUS | No | |
+| Console and SSH | Yes | `fwctl` |
+| Many firewalls on one page | No | |
+| Certificates | Partly | For the page of the firewall itself |
+| Graphs | Yes | Internet, response time, processor, memory, temperature |
+| Capturing packets, ping, trace, lookups, connections | Yes | Terminal. Capturing is new |
+| Log to another machine | Yes, new | Syslog |
+| Notifications | Yes, new | Email, Telegram, Pushover, web addresses |
+| Traffic records for other programs (NetFlow) | No | Activity shows sites and apps for each device |
+
+## Packages
+
+| pfSense | Here | Notes |
+| --- | --- | --- |
+| Suricata, Snort | Yes, new | Suricata with the free rules of Emerging Threats. Needs 2 GB of memory |
+| pfBlockerNG | Yes | Ads, trackers, countries, address lists, apps |
+| ntopng, darkstat | Partly | Activity: sites, apps and data for each device |
+| Avahi | Yes, new | |
+| FRR | Yes, new | See dynamic routing |
+| FreeRADIUS | Partly | Only to tell switches and WiFi the VLAN of a device |
+| HAProxy, ACME | No | |
+| Squid | No | Most traffic is encrypted now, so a cache helps little |
+| iperf | No | There is a speed test to the internet |
+
+## Not in pfSense
+
+VLAN of a device chosen on the firewall without touching the switch, Friction Mode, app blocking, exceptions per device, a page that says why a site is blocked, network templates, decoy addresses, search, and an automatic way back after every change.

@@ -16,10 +16,8 @@ If the machine already runs Ubuntu Server 24.04 or 26.04, start at [step 4](#4-i
 | A second computer | To open the web page of the firewall. |
 | A switch or a WiFi access point | Behind the firewall, for more than one device. Your old WiFi router works if it has a mode called "access point" or "bridge". |
 
-**Check these first. The firewall does not have them yet:**
+**Check these first. The firewall does not have them:**
 
-- **IPv6.** It is blocked. Connections that offer only IPv6 do not work.
-- **PPPoE.** Some DSL and fiber providers need a user name and password on the router. Then keep the provider's router in front.
 - **WiFi of its own.** You need an access point.
 - **ARM machines** such as a Raspberry Pi. The package has no parts that are only for Intel or AMD, but nobody has tried it there.
 

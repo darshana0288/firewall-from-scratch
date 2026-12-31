@@ -73,6 +73,15 @@ class Ipv6Test(unittest.TestCase):
         for name in ("input", "forward"):
             self.assertRegex(chain(script, name), r"(?s)jump ipv6_\w+\n.*?ipv6 blocked")
 
+    def test_openings(self):
+        web = {"name": "web", "network": "lan0", "device": "2001:db8:5:0:1::25", "protocol": "tcp", "port": 443}
+        for change, message in (({"network": "dmz0"}, "turn on IPv6"), ({"device": "10.1.0.5"}, "IPv6 address"), ({"device": "fe80::25"}, "internet can reach"), ({"device": "2001:db8:5::"}, "internet can reach"), ({"port": 0}, "port"), ({"protocol": "icmp"}, "protocol")):
+            with self.subTest(change), self.assertRaisesRegex(ConfigError, message):
+                config(six={"openings": [{**web, **change}]})
+        script = compile_config(config(six={"openings": [web]}, countries={"codes": ["NL"], "incoming": True, "outgoing": False}), six=Six(countries=((1, 2),)))
+        self.assertIn('iifname "wan0" oifname "lan0" ip6 daddr & ::ffff:ffff:ffff:ffff == ::1:0:0:25 tcp dport 443 counter accept comment "opening web"', chain(script))
+        self.assertLess(chain(script).index("ip6 saddr @countries6 counter drop"), chain(script).index("opening web"))
+
     def test_countries_lists_and_filters(self):
         bad = {"name": "bad", "url": "https://www.spamhaus.org/drop/drop_v6.json"}
         script = compile_config(config(countries={"codes": ["NL"]}, address_lists=[bad], rules=[rule(destination=["bad"], action="deny"), rule(name="r2")], network_services={"lan0": {}}, dns_filter={"networks": ["lan0"], "lists": ["ads"]}),

@@ -422,7 +422,7 @@ def _set(name: str, kind: str, elements: str) -> list[str]:
 
 
 def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str]]:
-    """(sets and chains, lines for the chain input, lines for the chain forward). Only from our networks to the internet."""
+    """(sets and chains, lines for the chain input, lines for the chain forward). From our networks to the internet, and back only what is open."""
     networks = ipv6.networks(config)
     if not networks:
         return [], [], []
@@ -433,9 +433,13 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
              "ct state established,related accept",
              f'{inside} fib saddr . iif oif missing counter drop comment "address of somebody else"']
     sets = _set("ipv6_devices", "ifname . ether_addr", ", ".join(f'"{name}" . {mac}' for name, mac in sorted(six.devices) if name in networks))
-    if config.countries and config.countries.codes and config.countries.outgoing:
+    places = config.countries if config.countries and config.countries.codes else None
+    if places:
         sets += _set("countries6", "ipv6_addr", _elements(six.countries, _ip6))
-        lines.append(f'{wan} ip6 daddr @countries6 counter {refuse} comment "country"')
+        if places.outgoing:
+            lines.append(f'{wan} ip6 daddr @countries6 counter {refuse} comment "country"')
+        if places.incoming:
+            lines.append(f'iifname "{config.ipv6.port}" ip6 saddr @countries6 counter drop comment "country"')
     filtered = [name for name in networks if config.dns_filter and name in config.dns_filter.networks]
     asked = networks if _interrupted(config) else [name for name in networks if name in filtered or name in config.watched]
     if asked:
@@ -464,6 +468,8 @@ def _ipv6(config: Config, now, six: Six) -> tuple[list[str], list[str], list[str
             if rule.log:
                 lines.append(f'{match} {_LOG_LIMIT} log prefix "{TABLE} {rule.action} {rule.name}: "')
             lines.append(f'{match} counter {_VERDICTS[rule.action]} comment "rule {rule.name}"')
+    lines += [f'iifname "{config.ipv6.port}" oifname "{item.network}" ip6 daddr & ::ffff:ffff:ffff:ffff == {_ip6(item.device)} {item.protocol} dport {item.port} counter accept comment "opening {item.name}"'
+              for item in config.ipv6.openings if item.network in networks]
     lines.append(f'{inside} counter {refuse} comment "default deny"')
     for number in sorted(used):
         sets += _set(f"list6_{number}", "ipv6_addr", _elements(six.lists.get(config.address_lists[number].name, ()), _ip6))

@@ -233,8 +233,20 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 17. 1.3.0~rc12 shows about a minute after a VPN user disconnected that they are gone; before, it took up to three. The owner noticed it on the lab VM. A unit test, and a test with real WireGuard on GitHub: a device that turns its VPN off counts as gone, and as connected again when it is back.
 18. The same version has a search above the menu. In a browser: finding pages, settings, devices, rules and groups by name, address and other words; mouse and keyboard; typing while the page refreshes itself; light, dark and phone size; and an auditor, who gets no pages or forms that are not for them. A new test compares the search with the pages, so that no part is forgotten. 227 unit and web tests passed.
 
+19. 1.4.0~rc1, 31 December 2026: the first part of the features that pfSense has. Each one has unit tests and a test with real traffic in network namespaces: 1:1 NAT, port forwards from inside, protection against false senders,
+   load balancing (new connections use both lines, and one line if the other stops), line speed, address lists, the time server (asked with a real NTP packet), mDNS between two networks, and own names. Notifications, dynamic DNS and backups were sent to stand-ins, not to the real services.
+20. 1.4.0~rc2, the same day: the second part, tested with the real programs in a small virtual machine with the kernel of Ubuntu 24.04. 299 unit and web tests passed.
+   - **IPv6:** a provider that announces itself and hands out a prefix, a device that makes its address from it, rules, an open port, and a device that gets settings of its own while its connection is open: the connection ends.
+   - **PPPoE:** a provider with a user name, a wrong password, and a line that comes back.
+   - **WireGuard between two sites** and **IPsec with a second strongSwan:** traffic in both directions, a wrong key that the page names, and nothing in the open after the tunnel is gone.
+   - **OSPF and BGP with a second FRRouting:** both sides learn the networks of the other one, a wrong key brings nothing, and the learned ways go away when it stops.
+   - **Intrusion prevention with a real Suricata:** without it the traffic passes; an attack in a web request and a suspicious name are reported; with blocking on, the attack gets no answer and other pages do; an ignored rule stays quiet.
+   - **Sign-in page for guests:** no internet before, internet after the button or a code, an end on time, and a number of devices for each code.
+   What the tests found: IPv6 addresses stayed on a port after IPv6 was turned off with the networkd of Ubuntu 26.04, and a stopped PPPoE left a file that broke later changes.
+
 ## Known limits
 
-- IPv4 only. All IPv6 is blocked.
+- A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.
+- Intrusion prevention knows your networks by their IPv4 addresses, so most of its rules do not match IPv6 traffic.
 - Devices on the same network reach each other without passing the firewall, so isolation does not cover that traffic.
 - Right after "End existing connections", late replies from the internet can appear in the log as blocked.

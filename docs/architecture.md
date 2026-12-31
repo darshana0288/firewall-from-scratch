@@ -240,6 +240,14 @@ well-known addresses through each port every 5 seconds; three rounds with the sa
 adds a third default route (protocol 88, metric 50) through the backup, or removes it. It then empties the connection table, because the open connections belong to the
 address of the other port. If neither works, or nobody measures, the route stays where it is.
 
+## Services that use other programs
+
+`fwcore-pppoe` (pppd), `fwcore-ipsec` (strongSwan), `fwcore-routing` (FRRouting) and `fwcore-intrusion` (Suricata) work alike: the helper writes one JSON file to `/etc/fwcore`, the unit
+starts only if the file is there, and our program writes the settings of the other one, starts it, watches it, and writes `status.json` for the page. The services that come with those packages are switched off.
+IPsec goes through an interface, `ipsec0` (xfrm), so the rules see it like any port, and a route to the other site never leads into the open. Learned routes have a lower rank than those of a WAN port.
+Suricata sits behind the rules: nftables queues the packets that were already allowed (`queue ... bypass`), and only while a connection has moved less than 2 MB. Names that devices look up go through it on the way in.
+IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).
+
 ## Package
 
 `build-deb.sh` puts the program in `/usr/share/fwcore`, the command in `/usr/sbin/fwctl` and its services in one `.deb`.
@@ -249,5 +257,5 @@ Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt pu
 
 ## Order of checks in the rules
 
-IPv6 block, isolated devices, decoys, Friction Mode, speed limits, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
+IPv6 (rules of its own, or blocked), isolated devices, decoys, Friction Mode, speed limits, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.

@@ -63,7 +63,7 @@ function editIpv6(wans) {
       const before = clone(draft), text = (key) => data.get(key).trim();
       if (data.get("mode") && !(text("address") && text("gateway") && text("prefix"))) throw new Error("Enter the address, the gateway and the prefix. Your provider wrote them down for you. If not, “Automatic” is right.");
       const inside = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN" && (planned(draft, name) || {}).mode === "static").sort();
-      draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
+      draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, openings: old.openings || [], ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
       close();
       save();
@@ -78,13 +78,36 @@ function ipv6Part(wans) {
   const now = draft.ipv6, names = Object.keys(draft.interfaces).filter((name) => ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[name]) && (planned(draft, name) || {}).mode === "static").sort();
   const running = now && same(now, active().ipv6), received = (name) => ((live.interfaces.find((i) => i.name === name) || {}).ipv6 || []).join(", ");
   const note = (name) => !now.networks.includes(name) ? "" : onIpv4(name) || (running ? received(name) || "No addresses yet" : "Not applied yet");
-  return part("IPv6", "The newer kind of internet addresses. Your networks reach the internet with it, and nobody on the internet can start a connection to them. Your rules for whole networks count for it too. A device with rules or limits of its own stays on IPv4, so that nothing gets around them.",
+  return part("IPv6", "The newer kind of internet addresses. Your networks reach the internet with it, and nobody on the internet can start a connection to them unless you open a port. Your rules for whole networks count for it too. A device with rules or limits of its own stays on IPv4, so that nothing gets around them.",
     h("div", { className: "choices" }, button(now ? "Change" : "Turn on", () => editIpv6(wans), now ? "" : "main", { ariaLabel: now ? "Change IPv6" : "Turn on IPv6" }), now && button("Turn off", () => { draft.ipv6 = null; save(); }, "danger", { ariaLabel: "Turn off IPv6" })),
     !now ? h("p", { className: "soft" }, "Off. All IPv6 is blocked, and your devices use IPv4.", unapplied("ipv6") && " This is not applied yet.") : [
       simpleTable(["Internet port", "How", "Address"], [[now.port, now.address ? "Fixed" : "Automatic", running ? received(now.port) || h("span", { className: "deny" }, "None yet. Not every provider offers IPv6.") : [now.address || "", " ", h("small", { className: "soft" }, "not applied yet")]]], ""),
-      names.length ? h("div", { className: "options" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `IPv6 on ${name}`, checked: now.networks.includes(name), onchange: (e) => { draft.ipv6 = { ...draft.ipv6, networks: toggled(draft.ipv6.networks, name, e.target.checked).sort() }; save(); } }),
+      names.length ? h("div", { className: "options" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `IPv6 on ${name}`, checked: now.networks.includes(name), onchange: (e) => { if (e.target.checked) draft.ipv6 = { ...draft.ipv6, networks: toggled(draft.ipv6.networks, name, true).sort() }; else networkOff("ipv6", name); save(); } }),
         h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, note(name)))))) : h("p", { className: "soft" }, "First give a network a fixed address below."),
+      now.networks.length > 0 && [h("h3", {}, "Open to the internet"),
+        simpleTable(["Name", "Device", "Port", ""], (now.openings || []).map((o) => [o.name, [o.device, h("br", {}), h("small", {}, networkName(o.network))], `${o.port} ${o.protocol.toUpperCase()}`,
+          [button("Edit", () => editOpening(o.name), "plain", { ariaLabel: `Edit ${o.name}` }), button("Delete", () => { draft.ipv6 = { ...draft.ipv6, openings: draft.ipv6.openings.filter((other) => other.name !== o.name) }; save(); }, "plain danger", { ariaLabel: `Delete ${o.name}` })]]), "Nothing. Nobody on the internet can start a connection to your devices with IPv6."),
+        h("div", {}, button("Open a port", () => editOpening(), "", { ariaLabel: "Open a port with IPv6" }))],
     ]);
+}
+
+// With IPv6, a server has an address of its own on the internet, so there is nothing to forward, only to allow.
+function editOpening(name) {
+  const old = (draft.ipv6.openings || []).find((o) => o.name === name) || { name: "", network: draft.ipv6.networks[0], device: "", protocol: "tcp", port: "" };
+  dialog(name ? `Edit ${name}` : "Open a port with IPv6", (close) => form([
+    field("Name", input("name", { value: old.name }), "For example web-server"),
+    field("Network of the device", h("select", { name: "network" }, draft.ipv6.networks.map((n) => h("option", { value: n, selected: n === old.network }, networkName(n))))),
+    field("IPv6 address of the device", input("device", { value: old.device }), "The one that stays: on Windows not the “temporary” one. Only the last four blocks count, so it still works when your provider changes the first ones"),
+    field("Protocol", h("select", { name: "protocol" }, [["tcp", "TCP"], ["udp", "UDP"]].map(([key, text]) => h("option", { value: key, selected: old.protocol === key }, text)))),
+    field("Port", input("port", { value: old.port }), "For example 443 for a web server"),
+    h("p", { className: "soft" }, "The device must be allowed to use IPv6. One with rules or limits of its own stays on IPv4, and cannot answer."),
+  ], "Save to draft", async (data) => {
+    const before = clone(draft), next = { name: data.get("name").trim(), network: data.get("network"), device: data.get("device").trim(), protocol: data.get("protocol"), port: numberOr(data.get("port").trim()) }, all = draft.ipv6.openings || [];
+    draft.ipv6 = { ...draft.ipv6, openings: name ? all.map((o) => o.name === name ? next : o) : [...all, next] };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
 }
 
 function guardPart() {

@@ -84,9 +84,9 @@ class EdgeTest(NetLab):
         mac = json.loads(run(*inside("lan", "ip", "-j", "link", "show", "eth0")).stdout)[0]["address"]
         web = [{"name": "web", "protocol": "tcp", "ports": [80]}, {"name": "ping", "protocol": "icmp"}]
 
-        def use(devices, **changes):
+        def use(devices, openings=(), **changes):
             data = {"rules": [rule(services=["web", "ping"]), rule(name="r2", dst_zone="DMZ")], "services": web, "port_forwards": [], "wan_choices": [], **changes}
-            run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(lab(interface_addresses=ports, ipv6={"port": "wan0", "networks": ["lan0"]}, **data)), six=Six(frozenset(devices))))
+            run(*inside("fw", "nft", "-f", "-"), input=compile_config(parse(lab(interface_addresses=ports, ipv6={"port": "wan0", "networks": ["lan0"], "openings": list(openings)}, **data)), six=Six(frozenset(devices))))
 
         wan, dmz, lan, refused = "fd00:4::10", "fd00:2::10", "fd00:1::10", "ConnectionRefusedError"
         use({("lan0", mac)})
@@ -115,6 +115,13 @@ class EdgeTest(NetLab):
         self.assertIn("blocked", hold.stdout.readline())
         self.assertEqual(self.probe("lan", wan, 80)[0], "blocked")
         self.assertOpen("lan", WAN, 80)
+        # One port of one device is open to the internet, whatever the first half of its address is.
+        use({("lan0", mac)}, [{"name": "web", "network": "lan0", "device": "2001:db8::10", "protocol": "tcp", "port": 80}])
+        self.assertOpen("wan", lan, 80, seen=wan)
+        self.assertBlocked("wan", lan, 22)
+        self.assertBlocked("dmz", lan, 80)
+        use({("lan0", mac)}, [{"name": "web", "network": "lan0", "device": "::11", "protocol": "tcp", "port": 80}])
+        self.assertBlocked("wan", lan, 80)
         # Somebody else's address.
         use({("lan0", mac)})
         run(*inside("lan", "ip", "-6", "addr", "add", "fd00:9::9/128", "dev", "lo"))

@@ -190,6 +190,17 @@ class GuestPortal:
 
 
 @dataclass(frozen=True)
+class Opening:
+    """One port of a device that the internet may reach with IPv6. The device keeps the last half of its address when the provider changes the first."""
+
+    name: str
+    network: str
+    device: int
+    protocol: str
+    port: int
+
+
+@dataclass(frozen=True)
 class Ipv6:
     """IPv6 from one internet port for some of our networks."""
 
@@ -198,6 +209,7 @@ class Ipv6:
     address: ipaddress.IPv6Interface | None  # None: the provider tells everything
     gateway: ipaddress.IPv6Address | None
     prefix: ipaddress.IPv6Network | None
+    openings: tuple[Opening, ...] = ()
 
     def network(self, name: str) -> ipaddress.IPv6Network:
         """The part of a fixed prefix for one of our networks."""
@@ -859,11 +871,28 @@ def _one_to_one(items, zones: dict[str, str], ports: dict[str, InterfaceAddress]
     return tuple(found)
 
 
+def _openings(items, networks: list[str]) -> tuple[Opening, ...]:
+    found = []
+    for name, item, label in _named(items, "IPv6 opening"):
+        item = _fields(item, label, ("name", "network", "device", "protocol", "port"), {})
+        if item["network"] not in networks:
+            raise ConfigError(f"{label}: turn on IPv6 for {item['network']} first")
+        try:
+            device = int(ipaddress.IPv6Address(item["device"]))
+        except (ValueError, TypeError):
+            raise ConfigError(f"{label}: enter an IPv6 address of the device, such as 2001:db8:5::25, or only its end, such as ::25") from None
+        half = device & (1 << 64) - 1
+        if not isinstance(item["device"], str) or half < 2 or device >> 118 == 0xfe80 >> 6:
+            raise ConfigError(f"{label}: enter an address that the internet can reach. It starts with 2 or 3, or enter only the end, such as ::25")
+        found.append(Opening(name, item["network"], half, _choice(item["protocol"], f"{label}: protocol", ("tcp", "udp")), _port(item["port"], f"{label}: port")))
+    return tuple(found)
+
+
 def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ipv6 | None:
     if item is None:
         return None
     where = "IPv6"
-    item = _fields(item, where, ("port",), {"networks": [], "address": None, "gateway": None, "prefix": None})
+    item = _fields(item, where, ("port",), {"networks": [], "address": None, "gateway": None, "prefix": None, "openings": []})
     port = _wan_port(item["port"], where, zones)
     if port not in ports:
         raise ConfigError(f"{where}: set the address of {port} on the page Network first, automatic or fixed")
@@ -873,8 +902,9 @@ def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ip
             raise ConfigError(f"{where}: {name!r} is not one of your networks with a fixed address")
         if name not in networks:
             networks.append(name)
+    openings = _openings(item["openings"], networks)
     if not any((item["address"], item["gateway"], item["prefix"])):
-        return Ipv6(port, tuple(sorted(networks)), None, None, None)
+        return Ipv6(port, tuple(sorted(networks)), None, None, None, openings)
     try:
         address, gateway, prefix = ipaddress.IPv6Interface(item["address"]), ipaddress.IPv6Address(item["gateway"]), ipaddress.IPv6Network(item["prefix"])
     except (ValueError, TypeError):
@@ -885,7 +915,7 @@ def _ipv6(item, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Ip
         raise ConfigError(f"{where}: the prefix is for your own networks. It is /48 to /64, and not the network of the internet port")
     if len(networks) > 1 << 64 - prefix.prefixlen:
         raise ConfigError(f"{where}: {prefix} is enough for {1 << 64 - prefix.prefixlen} networks only")
-    return Ipv6(port, tuple(networks), address, gateway, prefix)
+    return Ipv6(port, tuple(networks), address, gateway, prefix, openings)
 
 
 def _wan_guard(item) -> WanGuard | None:

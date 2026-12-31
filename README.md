@@ -2,18 +2,20 @@
 
 A self-built firewall for a dedicated Ubuntu machine, based on nftables.
 
-**Status: 1.3 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
+**Status: 1.4 release candidate.** You manage zones, address and service objects, ordered rules, NAT and port
 forwards on a web page, see what was blocked, isolate a device with one click, and save and restore backups. You can
 also set the IP address of each network port, split one port into several networks (VLANs), and let the firewall give
 devices their addresses (DHCP) and answer name lookups (DNS). Phones and laptops elsewhere connect through a WireGuard
 VPN. Several people can manage it, each with their own role, and every version of the settings can be compared and brought
 back. Changes are applied safely: unless the page reaches the firewall over a new connection within 90 seconds, the previous rules
-come back. IPv6 is blocked.
+come back.
 
 Version 1.1 adds a live dashboard, a page for every device, ad, app and country blocking, an optional record of the sites and apps that devices use, rules at set
 times, decoy addresses, alerts, and a second internet connection as a backup.
 
 Version 1.3 adds network templates for networks, groups and devices, traffic through a VPN service, speed limits for networks, a new devices page and a small terminal. The VPN is managed by people: users with their own keys, and user groups that say what they reach.
+
+Version 1.4 adds what larger firewalls have: IPv6, PPPoE, VPN to other sites (WireGuard, and IPsec for other brands), dynamic routing (OSPF, BGP), intrusion prevention with Suricata, load balancing, short waiting times under load, a sign-in page for guests, notifications, encrypted automatic backups and more. The [comparison with pfSense](docs/features.md) says what is there and what is missing.
 
 ![The dashboard, with sample data](docs/images/dashboard.png)
 
@@ -77,4 +79,4 @@ network namespace. It does not touch the machine's own interfaces, rules or sett
 
 - Devices on the same subnet talk directly, so isolating a device cannot stop that traffic.
 - Rule changes affect new connections only, unless you add `--end-connections`. Isolation always cuts open ones.
-- IPv6 is blocked, not filtered.
+- IPv6 is blocked until you turn it on. A device with rules or limits of its own stays on IPv4.

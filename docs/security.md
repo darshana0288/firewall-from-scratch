@@ -47,11 +47,14 @@ The rules on the machine, the logins, and access from one zone to another.
 - The ad filter works by name. A device with a VPN of its own, or an app with its own encrypted DNS at an unknown address, goes around it.
 - Blocking a country goes by a public list. It can be wrong, and an attacker can use a server in another country.
 - A decoy has the same hardware address as the firewall, so a careful attacker can recognise it.
-- Alerts are only shown on the page. Nobody is told while nobody looks.
+- Notifications go out only if you add one on the page Alerts, and only while the firewall has internet.
 - Activity records say which sites a person uses. They are off by default, visible to admins only, deleted on time, and not part of a backup. Someone with
   root on the machine can read them. The file is overwritten on deletion, but a snapshot of a virtual machine keeps old copies.
 - The speed test exchanges empty test data with Cloudflare, and the response times come from pings to Google, Cloudflare and Microsoft. They learn your internet address, nothing else. With a backup connection, Quad9 is asked too. The list of countries is downloaded from DB-IP, which learns the same.
-- IPv6 is blocked, not filtered.
+- IPv6 is blocked until you turn it on. Then a device needs an address and settings that the firewall can check for both kinds; if it has rules or limits of its own, it stays on IPv4.
+- Three services use large programs written in C and stay root with few rights: strongSwan (IPsec), FRRouting (dynamic routing) and pppd (PPPoE). They run only if you set them up. Suricata, the sign-in page for guests and everything that downloads something have users of their own.
+- Intrusion prevention looks at the first 2 MB of each connection. If Suricata stops, traffic passes without it, and all other rules still count. It cannot look into encrypted traffic.
+- The sign-in page for guests goes by the hardware address of a device. Somebody close by can copy the one of a guest who signed in.
 - The `.deb` file is not signed. Get it from a place you trust, or build it yourself.
 - Removing the package removes the protection: after that, nothing is filtered.
 - Someone with root on the machine, or access to its disk, controls the firewall.

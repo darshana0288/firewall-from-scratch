@@ -83,6 +83,48 @@ lookups. **Always this address** next to a device reserves its address, which yo
 - **Rules at set times** (Rules): give a rule days and hours, for example no internet for the game console from 22:00 to 7:00.
 - **Port forwards** (NAT): let people on the internet reach one port of one server. Put that server in the DMZ.
 
+## New in 1.4
+
+All of it is off until you turn it on. What works and what is missing compared with pfSense is in the [feature list](features.md).
+
+### The internet line (page Network)
+
+- **PPPoE**: choose **Address** next to the internet port, then **With a user name (PPPoE)**. Your provider gave you the name and the password.
+- **Load balancing**: with two internet ports, new connections go out through both, in the share you choose. If one stops, all go through the other.
+- **Speed of the internet line**: enter the speed that a speed test shows without other traffic. The firewall then sends a little slower than the line, so nothing queues in the modem, and calls stay clear during uploads. **What goes first** puts devices or services in front.
+- **Protection of the internet ports**: blocks senders with false addresses. Leave **private and reserved addresses** off if the firewall is behind another router or on a lab network.
+- **IPv6**: **Automatic** asks the provider for a prefix, and each network you tick gets a part of it. Devices then have addresses of their own on the internet, but nobody can start a connection to them. To reach a server, choose **Open a port** there.
+  A device with rules, limits or a template of its own stays on IPv4, so nothing gets around them.
+- **Dynamic routing**: only with several routers that speak OSPF or BGP. Choose which of your networks they learn. Set a key, or any device there could send wrong ways.
+
+### VPN to other places (page VPN)
+
+- **Other sites**: a second firewall of this kind, or anything with WireGuard. The page gives you the settings for the other side.
+- **Firewalls of other brands (IPsec)**: enter the internet address of the other side, its networks, yours, and one shared key. Both sides must name the same networks. The page says what is wrong if they do not agree, for example a different key.
+
+### Intrusion prevention
+
+It compares the traffic with a public list of known attacks and malware. Give the machine 2 GB of memory or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.
+Then choose **Block serious threats**. It reads what is not encrypted, the names that devices look up, and who talks to whom.
+
+### Network services
+
+- **Sign-in page for guests**: visitors see your page first, and press a button or type a code. Make a code for each visitor or event, with an end and a number of devices. The list shows who is signed in. Do not choose the network that you use yourself.
+- **Name on the internet (dynamic DNS)**, **Time server**, and **Find printers, TVs and speakers in other networks**.
+
+### Being told, and backups
+
+- **Notifications** (Alerts): by email, Telegram, Pushover or a web address, when the internet is gone, a new device is there, the machine is too hot, or intrusion prevention found something serious. **Send a test** sends one now.
+- **Send the log to another machine** (Alerts): syslog, for example to a NAS.
+- **Automatic backups** (Backup): after every change, encrypted with a passphrase, to a WebDAV folder or by email. Keep the passphrase somewhere else. Without it, nobody can read the files. **Restore a backup** reads them.
+- **Users**: a login can end on a day, for example for a contractor.
+
+### Objects, DHCP and DNS, and the terminal
+
+- **Address lists** (Objects): a list from the internet, updated every day, for use in rules. **1:1 NAT** and **Port forwards also work from inside** are on the page NAT.
+- **Your own names** and **Check signed answers (DNSSEC)** are on the page DHCP and DNS.
+- In the terminal: `capture eth2 443` shows packets, `connections` the open connections, and `reach google.com 443` whether a port answers.
+
 ## Search
 
 The search field is above the menu. While you type, it suggests pages and settings, and also what is yours: devices by name, IP or hardware
@@ -340,6 +382,5 @@ turn "private address" off for your network if a phone keeps changing it.
 ## What it does not do
 
 - Devices on the same network talk to each other directly. No firewall between networks can stop that, so put devices you do not trust in a VLAN of their own.
-- IPv6 is blocked, not filtered.
-- It has no intrusion prevention, and does not manage WiFi. Your access point does that.
+- It does not manage WiFi. Your access point does that.
 - It looks at addresses, ports and the names that devices look up, not at the content of web pages.
