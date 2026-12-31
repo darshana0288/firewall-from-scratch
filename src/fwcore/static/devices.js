@@ -109,9 +109,9 @@ function deviceBox(key, value, by = "ip", more = {}) {
 }
 
 // Many devices, with check boxes. use(list) hears about changes; in a form, FormData has them under the key.
-function devicePicker(key, chosen, { macs = true, groups = true, names = true, use = null, label = "Devices" } = {}) {
+function devicePicker(key, chosen, { macs = true, groups = true, names = true, use = null, label = "Devices", offer = null, placeholder = "Search or type an address" } = {}) {
   let list = [...chosen], by = "ip";
-  const chips = h("div", { className: "chips" }), box = input(key, { placeholder: "Search or type an address", ariaLabel: `${label}: search` });
+  const chips = h("div", { className: "chips" }), box = input(key, { placeholder, ariaLabel: `${label}: search` });
   const changed = () => { draw(); if (use) use(list); };
   const toggle = (ref) => { list = list.includes(ref) ? list.filter((other) => other !== ref) : [...list, ref]; changed(); };
   const draw = () => chips.replaceChildren(...list.map((ref) => h("span", { className: "chip" }, shownDevice(ref), h("input", { type: "hidden", name: key, value: ref }),
@@ -121,7 +121,7 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
     return IP.test(text) || RANGE.test(text) || macs && MAC.test(text) ? [{ key: text, title: `Add ${text}`, note: "", kind: "", always: true }] : [];
   };
   const add = (entry) => { box.value = ""; toggle(entry.key); };  // text that stays would count as one more device
-  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...choices(by, { groups, names })], add, (entry) => list.includes(entry.key));
+  const menu = suggest(box, () => [...typed().filter((e) => !list.includes(e.key)), ...(offer ? offer() : choices(by, { groups, names }))], add, (entry) => list.includes(entry.key));
   box.addEventListener("keydown", (e) => {
     const found = typed();
     if (e.key === "Enter" && !e.defaultPrevented) { e.preventDefault(); if (found.length && !list.includes(found[0].key)) add(found[0]); }
@@ -130,8 +130,10 @@ function devicePicker(key, chosen, { macs = true, groups = true, names = true, u
   // Outside a form, a typed address counts when the field is left.
   if (use) box.addEventListener("change", () => { const found = typed(); if (found.length && !list.includes(found[0].key)) add(found[0]); });
   draw();
-  return h("div", { className: "picker" }, chips, menu,
+  const picker = h("div", { className: "picker" }, chips, menu,
     macs && h("label", { className: "check", "data-own": "" }, h("input", { type: "checkbox", onchange: (e) => { by = e.target.checked ? "mac" : "ip"; box.focus(); } }), "Add devices by hardware (MAC) address"));
+  picker.choose = (ref) => { if (!list.includes(ref)) toggle(ref); };
+  return picker;
 }
 const pickedDevices = (data, key) => [...new Set(data.getAll(key).flatMap((text) => text.split(",")).map((text) => text.trim()).filter(Boolean))];
 
