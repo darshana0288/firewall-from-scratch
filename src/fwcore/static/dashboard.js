@@ -173,7 +173,9 @@ async function speedTest() {
 }
 
 function firewallPart() {
-  const { machine, series, speedtest } = dash, address = live.interfaces.filter((i) => active().interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
+  const { machine, series, speedtest } = dash, found = dash.live ? dash.live.ports : [], // before the first settings, no port has a zone
+    outside = Object.values(active().interfaces).includes("WAN") ? (name) => active().interfaces[name] === "WAN" : (name) => found.includes(name),
+    address = live.interfaces.filter((i) => outside(i.name)).flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
   return part(machine.name, null, h("span", { className: dash.live && dash.live.ports.length ? "allow" : "deny" }, dash.live && dash.live.ports.length ? "Online" : "No internet connection"),
     h("dl", {}, [["Internet port", dash.live && (dash.live.through || dash.live.ports[0]) ? (dash.live.through || dash.live.ports[0]) + (active().failover && dash.live.through === active().failover.backup ? ", the backup" : "") : words(Object.keys(active().interfaces).filter((name) => active().interfaces[name] === "WAN"), "None")], ["Internet address", words(address, "None")], ["Running for", lasting(machine.uptime)], ["Version", machine.version], ["Settings in use", live.confirmed ? `Version ${live.confirmed}` : "None saved yet"],
       ["Data this month", amount(series.month[0] + series.month[1])]].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])),

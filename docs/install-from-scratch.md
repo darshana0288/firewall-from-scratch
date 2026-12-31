@@ -138,10 +138,11 @@ All of this collects in a draft. Nothing changes until **Review and apply**.
 
 1. **Network**, **Interfaces**: zone **WAN** for the port to the internet, zone **LAN** for the port to your devices.
 2. Still there, set the address of the LAN port: fixed, `192.168.50.1/24`. Leave the WAN port on automatic.
-3. **Access to the firewall itself**: tick **LAN**, and keep port 443 open. Add 22 if you want to use SSH from the LAN.
+3. **Access to the firewall itself**: tick **LAN**, and keep port 443 open. Add 22 if you want to use SSH from the LAN, and 9090 if you use Cockpit, because applying closes every port that is not listed.
+   Does the computer you use now reach the firewall over a third port, for example in your present network? Give that port the zone **MGMT**, and keep **MGMT** ticked.
 4. **Rules**, **Add rule**: from LAN to WAN, allow.
 5. **NAT**, **Add outbound translation**: from LAN, out through WAN.
-6. **DHCP and DNS**: **Change** next to the LAN port, and turn on DHCP and DNS.
+6. **DHCP and DNS**: **Change** next to the LAN port, and turn on DHCP and DNS. Only if no other DHCP server is on that network: in a virtual machine, look which virtual switch the port is on.
 7. **Review and apply**. The page checks by itself that it still reaches the firewall. If a mistake cut it off, the old settings come back after 90 seconds.
 
 Now set your computer back to an automatic address (**IP assignment**, **Automatic**), and open a website. Then connect the switch or the access point to the LAN port, and your other devices to it.

@@ -302,6 +302,13 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - Not found: once in many runs, an address stayed on a port in the test with systemd-networkd, and all later tests failed. It did not come back in 5,000 quick changes and about 60 repeats of the test before it. The test now shows what networkd said.
    - **All tests, without GitHub:** 121 checks on a clean Ubuntu 24.04 and 121 on 26.04, the unit tests, and the network tests on 24.04. One test looked at a number before it was written; the test waits for it now.
 
+33. 1.4.0~rc15, the same day: the firewall installs on Debian 13.
+   - **On a real Debian machine, by the guide, word for word:** rc14 refused, because it knew only Ubuntu and wanted systemd-networkd, and changed nothing. With rc15, one port of ifupdown and one of NetworkManager moved to systemd-networkd and kept their addresses. A change with a new LAN address applied and went back by itself after 60 seconds. After a restart, the page, SSH and Cockpit answered at the same address.
+   - **The first settings of the guide, on its web page:** zones, LAN address, rule, translation and access applied, and the page stayed reachable. DHCP was left out, because nobody had said which network the third port is on. Found: the dashboard showed no internet address before the first settings. This is fixed.
+   - Found there: the Cockpit window lost its connection during the installation, which went on. So the installer writes into a file now and shows that file. The test closes the window on purpose.
+   - **On a clean Debian 13, without GitHub (`tests/package/debian.sh`):** still running when this was written, with the same steps as on Ubuntu. When a port gets no address, everything of Debian's network comes back.
+   - **On clean Ubuntu 24.04 and 26.04:** still running when this was written. 385 unit and web tests passed.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.
