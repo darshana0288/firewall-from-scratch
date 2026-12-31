@@ -37,7 +37,7 @@ const FINDABLE = {
   "Other firewalls": ["fleet central several many sites remote branch office nexus", { "Firewalls that this one watches": "monitor status fleet dashboard", "Let another firewall watch this one": "code token access" }],
   Terminal: ["command console shell ping colors", {}],
   Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
-  History: ["audit changes undo", { "Versions": "undo go back restore changes", "Who did what": "audit logins events" }],
+  History: ["audit changes undo", { "Versions": "undo go back restore changes", "Older versions of the firewall": "update upgrade downgrade program rollback boot environment snapshot", "Who did what": "audit logins events" }],
   Users: ["accounts admins password role", { "Passwords on another server": "radius ldap active directory windows nps freeradius single sign-on domain", "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };
 const MADE = {  // the page of everything that has a name of its own

@@ -332,6 +332,12 @@ class _Handler(BaseHTTPRequestHandler):
     def versions(self, _):
         self._json(200, self._ask("versions"))
 
+    def programs(self, _):
+        self._json(200, self._ask("programs"))
+
+    def go_back(self, data):
+        self._json(200, self._ask("go_back", program=data.get("version"), who=self._who()))
+
     def compare(self, data):
         self._json(200, self._ask("compare", old=data.get("old"), new=data.get("new")))
 
@@ -675,6 +681,8 @@ _ROUTES = {
     ("GET", "/api/traffic/all"): (_Handler.all_traffic, "Auditor"),
     ("GET", "/api/audit/all"): (_Handler.all_audit, "Auditor"),
     ("GET", "/api/versions"): (_Handler.versions, "Auditor"),
+    ("GET", "/api/programs"): (_Handler.programs, "Auditor"),
+    ("POST", "/api/programs/go-back"): (_Handler.go_back, "Admin"),
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
     ("POST", "/api/vpn/site"): (_Handler.vpn_site, "Operator"),

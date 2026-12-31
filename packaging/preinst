@@ -1,0 +1,39 @@
+#!/bin/sh
+# Before an update: keep the program that is here now, with the settings in use, so that the web page can go back to it.
+# "preinst keep VERSION" does only that, for fwcore/programs.py. A problem here must not stop an update.
+if [ "$1" = upgrade ]; then
+    if [ "${FWCORE_GOES_BACK:-}" = 1 ] && [ -n "${3:-}" ]; then exit 0; fi  # it kept this one already, with the right settings
+    # As a program of its own, because "set -e" does nothing in front of "||".
+    sh "$0" keep "$2" || echo "The present version could not be kept, so there is no way back to it from the web page." >&2
+    exit 0
+fi
+[ "$1" = keep ] || exit 0
+
+set -eu
+umask 077
+info=/var/lib/dpkg/info/fwcore
+[ -d /var/lib/fwcore ] && [ -f "$info.list" ] || exit 0
+mkdir -p /var/lib/fwcore/programs
+cd /var/lib/fwcore/programs
+trap 'rm -rf /var/lib/fwcore/programs/.new' EXIT
+rm -rf /var/lib/fwcore/programs/.new
+umask 022
+mkdir -p .new/DEBIAN
+while read -r path; do
+    if [ -f "$path" ]; then install -D -p -m "$(stat -c %a "$path")" "$path" ".new$path"; fi
+done < "$info.list"
+for part in preinst postinst prerm postrm md5sums; do
+    if [ -f "$info.$part" ]; then cp -p "$info.$part" ".new/DEBIAN/$part"; fi
+done
+dpkg-query -s fwcore | grep -v '^Status:' > .new/DEBIAN/control
+(cd .new && md5sum -c --quiet DEBIAN/md5sums)  # somebody changed the program: do not offer it
+umask 077
+dpkg-deb --root-owner-group -Zgzip --build .new .new.package > /dev/null
+confirmed=$(sed -n 's/.*"confirmed": \([0-9][0-9]*\).*/\1/p' ../state.json 2>/dev/null || true)
+if [ -n "$confirmed" ]; then cp "../$confirmed.json" "$2.settings"; fi
+mv .new.package "$2.deb"
+# Only the last five.
+# shellcheck disable=SC2012
+ls -t -- *.deb | tail -n +6 | while read -r old; do
+    rm -f "/var/lib/fwcore/programs/${old%.deb}.deb" "/var/lib/fwcore/programs/${old%.deb}.settings"
+done

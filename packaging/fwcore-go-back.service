@@ -1,0 +1,14 @@
+[Unit]
+Description=Firewall: go back to an older version of the program
+
+# Started by the privileged service only. It installs a package, so it must be able to change files everywhere.
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/fwctl go-back
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectClock=yes

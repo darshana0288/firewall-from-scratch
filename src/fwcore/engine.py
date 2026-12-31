@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import __version__, addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -523,6 +523,21 @@ class Engine:
                 signed = self._kernel.port_logins()
                 ports = [{**item, "login": signed.get(item["name"]) or {"open": False, "problem": None}} if item["name"] in config["port_logins"] else item for item in ports]
             return {**status, "config": config, "warnings": found, "interfaces": ports, "not_translated": ipv6.not_translated(loads(json.dumps(config))) if (config or {}).get("ipv6") else {}, "clock": time.strftime("%H:%M %Z", self._local())}
+
+    def programs(self) -> dict:
+        """The older programs that can come back, and why the last try did not work."""
+        return {"version": __version__, "kept": programs.kept(), "problem": programs.problem()}
+
+    def go_back(self, program: str, who: dict) -> dict:
+        """Install an older program, with the settings that it had."""
+        with self._mutex, self._store.lock():
+            if self._store.state().pending is not None:
+                raise ApplyError("a change is still waiting for a confirm")
+            try:
+                self._kernel.go_back(program, who)
+            except programs.ProgramError as error:
+                raise ApplyError(str(error)) from None
+        return {}
 
     def versions(self) -> list:
         """The stored versions, newest first, with when and by whom they were applied and if they were kept."""

@@ -31,8 +31,11 @@ it can get a different one at the next change. If a VPN is on, its page then say
 ## Go back
 
 - **To older settings:** open **History**, then **Bring back** next to the version. The page checks the connection by itself, as with every change.
-- **To an older program:** `sudo apt install --allow-downgrades ./` and the older `.deb` file. An older program refuses settings it does not know,
-  so first bring back a version from before you used the new features.
+- **To an older version of the firewall:** open **History**, part **Older versions of the firewall**, then **Go back**. It takes a minute or two, and everyone signs in again.
+  Each update since 1.4.0~rc9 keeps the version before it, with the settings that were in use then; the last five stay. The older version gets its settings back,
+  for it refuses settings it does not know. If its web page does not answer, the present version and its settings come back by themselves.
+  A version before 1.4.0~rc9 does not have this part yet. To leave it again: `sudo dpkg -i /var/lib/fwcore/programs/` and the file with the newer version.
+  On the console, the same is `sudo fwctl go-back` and the version. Users, passwords and history do not change. Ubuntu itself does not go back.
 - **If the web page is out of reach:** on the console of the machine, `sudo fwctl recover` loads the last confirmed version again.
 
 ## Remove

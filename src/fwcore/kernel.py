@@ -50,7 +50,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
-from . import ike, nat64, openvpn, ovpnsites
+from . import ike, nat64, openvpn, ovpnsites, programs
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -901,6 +901,12 @@ def other_firewalls() -> dict:
         return json.loads((REPORT_RUN / OTHERS_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def go_back(version: str, who: dict) -> None:
+    """Start the service that installs an older program. It goes on while this one is stopped."""
+    programs.ask_for(version, who)
+    _tell("the version", "systemctl", "start", "--no-block", programs.UNIT)
 
 
 def send_test() -> bool:

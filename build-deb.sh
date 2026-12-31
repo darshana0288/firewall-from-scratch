@@ -17,7 +17,7 @@ install -m 755 packaging/lease-seen "$root/usr/share/fwcore/lease-seen"
 install -D -m 644 -t "$root/usr/lib/systemd/system" packaging/*.service
 install -D -m 644 packaging/sysusers.conf "$root/usr/lib/sysusers.d/fwcore.conf"
 install -D -m 644 packaging/networkd.conf "$root/usr/lib/systemd/networkd.conf.d/10-fwcore.conf"
-install -m 755 packaging/postinst packaging/prerm packaging/postrm "$root/DEBIAN/"
+install -m 755 packaging/preinst packaging/postinst packaging/prerm packaging/postrm "$root/DEBIAN/"
 
 cat > "$root/DEBIAN/control" <<EOF
 Package: fwcore

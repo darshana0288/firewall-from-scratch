@@ -274,6 +274,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **Other firewalls:** one asked the real web page of another. A wrong code is refused, and the code does not go to a machine with another certificate. One message comes when a firewall is gone, and one when it is back, also after a restart in between.
    - The installation test of rc7 failed at its last new step, because the test had already removed the port that it needed. The test makes the port again now.
 
+27. 1.4.0~rc9, the same day: older versions of the firewall itself. 380 unit and web tests passed.
+   - The package made again from an installed one has the same files and the same rights as the original. When somebody changed a file, it is not kept, and the update goes on.
+   - **On a clean Ubuntu:** see the installation test (`tests/package/guest.sh`). It goes to an older version, changes the settings there, and comes back from the web page with the settings from before. A version whose web page does not start is replaced by the present one again.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

@@ -45,6 +45,8 @@ _ARGUMENTS = {
     "websites": (),
     "others": (),
     "watched_by": (),
+    "programs": (),
+    "go_back": ("program", "who"),
     "openvpn": (),
     "ike": (),
     "check_password": ("user", "password"),

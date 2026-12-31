@@ -44,6 +44,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104,B905 --per-file-ignores src/fwcore/kernel.py:F401 src
-      - run: shellcheck -S warning build-deb.sh build-release.sh vm-test.sh packaging/install.sh packaging/postinst packaging/prerm packaging/postrm tests/package/*.sh
+      - run: shellcheck -S warning build-deb.sh build-release.sh vm-test.sh packaging/install.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm tests/package/*.sh
       - run: for f in src/fwcore/static/*.js; do node --check "$f"; done
       - run: pipx run pip-audit -r requirements.txt

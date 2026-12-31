@@ -280,3 +280,10 @@ Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt pu
 
 IPv6 (rules of its own, or blocked), isolated devices, decoys, Friction Mode, speed limits, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.
+
+## Older versions of the program
+
+Before an update, `packaging/preinst` makes a package again from the installed files and puts it into `/var/lib/fwcore/programs`, with a copy of the settings in use.
+Files that somebody changed are not kept. To go back, the helper writes down the wish and starts `fwcore-go-back.service`, which goes on while everything else restarts
+(`programs.py`): it keeps the present program, brings back the old settings with it, so that newer features stop, installs the older package, lets that one read
+the settings, and asks its web page. If one step fails, it installs the present program again.

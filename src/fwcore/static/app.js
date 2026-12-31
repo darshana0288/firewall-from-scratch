@@ -16,7 +16,7 @@ const EMPTY = {
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], openvpn_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null, other_firewalls: [], watched_by: null,
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", Threats: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], older = null, blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", Threats: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -1258,6 +1258,7 @@ const PAGES = {
           button("What changed", () => showVersion(v.version), "plain reading", { ariaLabel: `What changed in version ${v.version}` }),
           !live.pending && v.version !== live.confirmed && button("Bring back", () => restoreVersion(v.version), "plain", { ariaLabel: `Bring back version ${v.version}` }))))))),
         !moreVersions && versions.length > 8 && h("div", {}, button("Show all versions", () => { moreVersions = true; render(); }, "plain reading"))),
+      programsPart(),
       part("Who did what", null, null, searchBar("History", "/api/audit/all", shown, AUDIT_COLUMNS, auditLine),
         h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, AUDIT_COLUMNS.map((t) => h("th", {}, t)))),
           h("tbody", {}, shown.slice(0, MOST_ROWS).map((e) => h("tr", {}, auditLine(e).map((text) => h("td", {}, text)))))))),
@@ -1345,6 +1346,22 @@ function restoreVersion(version) {
   dialog(`Bring back version ${version}?`, (close) => form(
     h("p", {}, "It replaces the current settings and ends open connections. If this page then no longer reaches the firewall, the current settings come back by themselves."), "Bring it back",
     async () => { const result = await call("/api/restore", { version }); close(); await waiting(result); }, close));
+}
+
+/* ---------- older versions of the firewall itself ---------- */
+
+const programsPart = () => older && part("Older versions of the firewall", `Version ${older.version} is in use. Each update keeps the version before it, with the settings that were in use then.`, null,
+  older.problem && h("p", { className: "error" }, `Version ${older.problem.version} did not work here on ${new Date(older.problem.time * 1000).toLocaleString()}, so the present one came back: ${older.problem.problem}`),
+  !older.kept.length ? h("p", { className: "soft" }, "None yet. The next update keeps the present one.") : h("div", { className: "scroll" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Version", "In use until", ""].map((t) => h("th", {}, t)))),
+    h("tbody", {}, older.kept.map((p) => h("tr", {}, h("td", {}, p.version), h("td", {}, new Date(p.time * 1000).toLocaleString()), h("td", { className: "tools" },
+      session.role === "Admin" && !live.pending && button("Go back", () => goBack(p), "plain", { ariaLabel: `Go back to version ${p.version}` }))))))));
+
+function goBack(program) {
+  dialog(`Go back to version ${program.version}?`, (close) => form(
+    [h("p", {}, program.settings ? `The firewall installs version ${program.version} again, with the settings it had. Newer settings stay in the list of versions, but newer features stop.` : `The firewall installs version ${program.version} again.`),
+      h("p", {}, "It takes a minute or two. Open connections end, and everyone must sign in again. If the older version does not work here, the present one comes back by itself.")], "Go back",
+    async () => { await call("/api/programs/go-back", { version: program.version }); close(); toast("Going back. Sign in again in about two minutes."); }, close));
 }
 
 /* ---------- searching the logs ---------- */
@@ -1631,7 +1648,7 @@ async function refresh(background = false) {
   if (["DHCP and DNS", "Network", "Devices", "VPN", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Intrusion prevention", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (live.config && (live.config.vpn || (live.config.vpn_services || []).length || (live.config.ipsec_sites || []).length || (live.config.openvpn_sites || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
-  if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
+  if (page === "History") [audit, versions, older] = await Promise.all(["/api/audit", "/api/versions", "/api/programs"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) {
     const mine = stored.get("confirm");

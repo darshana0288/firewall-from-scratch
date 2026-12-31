@@ -69,6 +69,13 @@ keep() { # apply a configuration and confirm it over a new connection
     done
     cat applied.log confirm.log; journalctl -u fwcore-helper --no-pager | tail -9; return 1
 }
+goes_back() { # the service that does it has ended, and this version is in use
+    for _ in $(seq 100); do
+        sleep 2
+        [ "$(systemctl is-active fwcore-go-back)" = inactive ] && [ "$(fwctl --version)" = "$1" ] && return
+    done
+    systemctl status --no-pager fwcore-go-back; journalctl --no-pager | tail -30; return 1
+}
 shows() {
     for _ in $(seq 40); do
         ip netns exec pc curl -sS --max-time 5 "$@" > page.log 2>&1
@@ -416,6 +423,27 @@ EOF
 4)
     check "services run after a restart" wait_for_page
     check "the same rules load after a restart" sh -c "nft -s list ruleset | diff rules.txt -"
+    # Older versions of the program: one that works, and one whose web page does not start.
+    now=$(fwctl --version)
+    dpkg-deb -R fwcore.deb old
+    for made in 1.0.0 1.0.1; do
+        sed -i "s/^Version: .*/Version: $made/" old/DEBIAN/control
+        echo "__version__ = \"$made\"" > old/usr/share/fwcore/fwcore/__init__.py
+        [ $made = 1.0.0 ] || echo 'raise SystemExit("broken")' > old/usr/share/fwcore/fwcore/web.py
+        (cd old && find usr -type f -print0 | xargs -0 md5sum) > sums; mv sums old/DEBIAN/md5sums
+        dpkg-deb --root-owner-group -b old "$made.deb" > /dev/null
+    done
+    check "installs an older version" apt-get install -yq --allow-downgrades ./1.0.0.deb
+    check "it runs" wait_for_page
+    sed 's/lan-to-internet/lan-to-outside/' config.json > other.json
+    check "it keeps other settings" keep other.json
+    check "the version before it can come back from the web page" sh -c "PYTHONPATH=/usr/share/fwcore python3 -B -c 'from fwcore.helper import ask; print(ask(\"programs\")); ask(\"go_back\", program=\"$now\", who={\"user\": \"anna\", \"source\": \"test\"})'"
+    check "it is back" goes_back "$now"
+    check "with its settings" sh -c "nft -s list ruleset | diff rules.txt - && fwctl show config | grep lan-to-internet"
+    cp 1.0.1.deb /var/lib/fwcore/programs/; cp config.json /var/lib/fwcore/programs/1.0.1.settings
+    check "one that does not work is refused" refuses "is back: its web page did not answer" fwctl go-back 1.0.1
+    check "and the present one works again" sh -c "[ \"\$(fwctl --version)\" = '$now' ] && fwctl show config | grep lan-to-internet && nft -s list ruleset | diff rules.txt -"
+    check "services run" wait_for_page
     check "no service failed" is "$(systemctl list-units --failed --no-legend | grep fwcore)" ""
     if [ -s failed ]; then echo "=== $VERSION_ID: $(wc -l < failed) CHECKS FAILED"; else echo "=== $VERSION_ID: ALL CHECKS PASSED"; fi
     sync; poweroff ;;
