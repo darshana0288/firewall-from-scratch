@@ -151,7 +151,6 @@ def ldap(server: str, port: int, pattern: str, certificate: str, user: str, pass
                     code = _bind(said)
                 except IndexError:
                     continue
-                s.sendall(_ber(0x30, _ber(2, b"\x02"), b"\x42\x00"))  # goodbye
                 if code in (0, 48, 49, 32):
                     return code == 0
                 raise NoAnswer({34: "the server for logins does not know this form of account name", 53: "the server for logins refuses this account now", 8: "the server for logins wants another way to sign in"}.get(code, f"the server for logins says no with the code {code}"))
