@@ -117,10 +117,12 @@ The installer first checks the machine: the version of Ubuntu or Debian, the net
 `sudo sh install.sh --check` only checks. Then it installs the package `fwcore` and, from the servers of Ubuntu or Debian, the programs that it needs.
 
 **On Debian**, it moves the network ports first, and the network stops for some seconds. It asks for the same addresses again. If a port has none after a minute, everything goes back to how it was, and the firewall is not installed.
-Do this on the console if you can. Over SSH or Cockpit, the window can freeze; if it does not come back, look at the address on the console with `ip -br addr`.
+Do this on the console if you can. Over SSH or Cockpit, the window can freeze or say "Disconnected". The installation goes on without it. Wait five minutes and connect again. If the machine does not answer, look at its address on the console with `ip -br addr`.
 `sudo sh install.sh --network` does only this part. What happened is in `/var/log/fwcore-network.log`, and Debian's old settings are in `/etc/network/interfaces.before-firewall`.
 
-At the end it prints links like this one:
+It takes 2 to 5 minutes. A machine with little memory needs longest.
+
+Near the end it prints links like this one, one for each network of the machine. A few lines of the system can follow, so scroll up a little:
 
     https://192.168.50.1/#setup=...
 
@@ -175,6 +177,7 @@ Now set your computer back to an automatic address (**IP assignment**, **Automat
 | --- | --- |
 | `apt cannot reach the servers of Ubuntu` (or Debian) | The WAN port has no internet. Check the cable, and `ip -br addr`: the WAN port needs an address. |
 | `NetworkManager runs the network ports` | This is Ubuntu Desktop. Install Ubuntu Server. |
+| The window closed during the installation | It went on. Connect again, and get a new link with `sudo fwctl setup-code`. |
 | `sudo: command not found` | Debian with a root password. Use `su -`, then the same commands without `sudo`. |
 | `The network is as before` | Debian's ports could not be moved, and nothing was lost. The reason is in `/var/log/fwcore-network.log`. |
 | The link does not open | Is the computer on the LAN port with the address `192.168.50.10`? Does the link start with `https://`? |

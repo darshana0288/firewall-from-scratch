@@ -114,7 +114,8 @@ hand_ports_over() {
     if systemctl is-active -q NetworkManager; then
         manager=yes
         for port in $before; do nmcli device disconnect "$port" 2>/dev/null || true; done
-        systemctl disable NetworkManager || true
+        systemctl disable NetworkManager NetworkManager-wait-online || true
+        systemctl reset-failed NetworkManager-wait-online || true
         systemctl mask --now NetworkManager || true  # other programs, such as Cockpit, could start it again
     fi
     for port in $before; do ip addr flush dev "$port" || true; done
@@ -154,6 +155,16 @@ chmod 755 "$work"
 cp "$package" "$work/"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null || { echo "apt cannot reach the servers of ${NAME:-this system}. The machine needs the internet for the installation." >&2; exit 1; }
+# From here on it writes into a file, and the window shows that file: a window that closes or freezes must not stop it halfway.
+# Only root may read the file, because the link for the first admin is in it.
+progress=/var/log/fwcore-install.log
+rm -f "$progress"
+(umask 077 && : > "$progress")
+tail -n +1 -f "$progress" 2>/dev/null &
+shown=$!
+trap 'sleep 2; kill $shown 2>/dev/null || true; rm -rf "$work"' EXIT
+trap '' HUP
+exec > "$progress" 2>&1
 if [ -n "$hand_over" ]; then
     # Everything is here before the network stops.
     cp /etc/resolv.conf "$work/resolv.conf" 2>/dev/null || : > "$work/resolv.conf"
@@ -161,12 +172,17 @@ if [ -n "$hand_over" ]; then
     new_resolver=""
     dpkg-query -W -f '${Status}' systemd-resolved 2>/dev/null | grep -q ' installed$' || { new_resolver=yes; apt-get install -yq systemd-resolved; }
     echo "Handing the network ports to systemd-networkd. If this window stops here, look at the console: the machine can have got another address."
-    # Into a file, because the window can be gone for a moment.
-    trap '' HUP
     done_well=yes
     hand_ports_over > /var/log/fwcore-network.log 2>&1 || done_well=""
     grep -E '^[^ ]+ (had|has) |^A port' /var/log/fwcore-network.log || true
-    [ -n "$done_well" ] || { echo "The network is as before, and the firewall is not installed. More in /var/log/fwcore-network.log" >&2; exit 1; }
+    [ -n "$done_well" ] || { echo "The network is as before, and the firewall is not installed. More in /var/log/fwcore-network.log"; exit 1; }
 fi
 if [ "$mode" = --network ]; then echo "Done."; exit 0; fi
-apt-get install -yq "$work/$package"
+apt-get install -yq "$work/$package" || { echo "The installation did not end well. These messages are in $progress. You can start it again."; exit 1; }
+echo
+echo "Version $new is installed."
+if [ ! -f /var/lib/fwcore-web/users.json ] && [ ! -f /var/lib/fwcore-web/account.json ]; then
+    echo "The link for the first admin is a few lines above. This prints a new one: sudo fwctl setup-code"
+fi
+sleep 2  # the window shows the end before the file goes
+rm -f "$progress"

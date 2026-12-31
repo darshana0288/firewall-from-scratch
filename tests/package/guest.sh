@@ -13,6 +13,17 @@ rules() { nft -s list ruleset 2>/dev/null; }
 forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
 # ipvsadm comes with keepalived. Without settings of its own it does nothing, and neither does the service of the package openvpn.
 state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" -not -name ipvsadm.service -not -name openvpn.service 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
+closed_window() { # the terminal goes away as soon as the packages are being fetched
+    python3 - <<'END'
+import os, pty, subprocess, sys, time
+child, window = pty.fork()
+if child == 0: os.execvp("sh", ["sh", "release/install.sh", "--yes"])
+seen = b""
+while b"Reading package lists" not in seen: seen += os.read(window, 1000)
+os.close(window)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+END
+}
 page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
 version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
 running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns fwcore-filter fwcore-monitor; }
@@ -186,8 +197,14 @@ case $stage in
     install -d /etc/ufw; [ -e /etc/ufw/ufw.conf ] && cp /etc/ufw/ufw.conf ufw.before; echo ENABLED=yes > /etc/ufw/ufw.conf
     check "the installer refuses next to another firewall" refuses "ufw is on" sh release/install.sh --yes
     if [ -e ufw.before ]; then cp ufw.before /etc/ufw/ufw.conf; else rm -r /etc/ufw; fi
-    check "installs on a clean system" sh release/install.sh --yes
-    cp check.log installed.log
+    if grep -q "^ID=debian" /etc/os-release; then
+        check "installs on a clean system, although its window closes" closed_window
+        fwctl setup-code > installed.log
+    else
+        check "installs on a clean system" sh release/install.sh --yes
+        cp check.log installed.log
+    fi
+    check "the link stays in no file" gone /var/log/fwcore-install.log
     check "a link for the first admin" grep -q "https://.*/#setup=" installed.log
     grep -A3 "The active rules" installed.log
     check "services run" wait_for_page
