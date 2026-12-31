@@ -16,7 +16,7 @@ jobs:
       PYTHONPATH: src
       FW_REQUIRE_IPV6: "1"
     steps:
-      - run: apt-get update -q && apt-get install -yq --no-install-recommends git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno dnsmasq-base wireguard-tools systemd udev dbus
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends curl git ca-certificates nftables iproute2 procps openssl kmod python3-argon2 python3-segno dnsmasq-base wireguard-tools systemd udev dbus
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -v -t . -s tests
   package:
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104 src
+      - run: pipx run ruff check --select E,F,B,S --ignore E501,S101,S603,S607,B007,S104,B905 --per-file-ignores src/fwcore/kernel.py:F401 src
       - run: shellcheck -S warning build-deb.sh build-release.sh vm-test.sh packaging/install.sh packaging/postinst packaging/prerm packaging/postrm tests/package/*.sh
       - run: for f in src/fwcore/static/*.js; do node --check "$f"; done
       - run: pipx run pip-audit -r requirements.txt

@@ -101,7 +101,7 @@ the console makes a link for an admin when nobody can sign in.
 
 WireGuard runs in the kernel as the interface `vpn0`, in a zone of its own. networkd creates it from our `.netdev` file.
 It does not change one that is running, so for a new or deleted device the helper calls `wg set`. The other devices stay
-connected, and a deleted device is out at once. Its devices are filtered like any others, also between each other, and
+connected, and a deleted device is out at once. The networkd of Ubuntu 26.04 does read its changed file, and sets every key again: there, the other devices have to connect anew, which the app does by itself. Its devices are filtered like any others, also between each other, and
 they use the DNS of the firewall.
 
 The private key of the firewall is in `/etc/fwcore/vpn.key`, readable by root and networkd. It is made the first time

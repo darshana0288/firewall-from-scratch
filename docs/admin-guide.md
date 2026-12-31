@@ -225,6 +225,8 @@ Every key carries the name of its user, so you see who is connected and when eac
 and a rule that lets the whole zone VPN in counts for every user, whatever their group says. The page points at such a rule. Users and user groups can also be named in rules, network templates, speed limits and address groups.
 Taking a user out of a group counts for new connections; tick **End open connections** when you apply to cut open ones too.
 
+On Ubuntu 26.04, a change to the VPN or its users interrupts everyone who is connected, for up to about half a minute. The app connects again by itself. On 24.04 the others stay connected.
+
 Keys from before version 1.3.0~rc11 have no user and keep working through your rules. Choose **Edit** next to a key to give it to a user.
 
 Next to the title, and as a dot in the menu, the page shows the state: green **Live** or **Ready**, yellow while something is not applied or only reachable nearby, and red when nobody can get in yet. While users are connected, it shows how many, with a small link to each key.

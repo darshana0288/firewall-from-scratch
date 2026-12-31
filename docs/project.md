@@ -92,7 +92,7 @@ Every run and every problem found is in the [test report](test-report.md).
 ### What the tests found
 
 The most useful ones: a warning after a lockout that was missing; the test suite that deleted live settings; Hyper-V losing large blocks during uploads (1 Mbit/s became 84 to 153);
-a block list that stopped DNS because one program compares every name with every other; and names of devices that appeared twice after a move.
+the tests on GitHub showed that Ubuntu 26.04 interrupts connected VPN users when the VPN changes, and 24.04 does not; a block list that stopped DNS because one program compares every name with every other; and names of devices that appeared twice after a move.
 
 ## Not tried yet
 
