@@ -30,7 +30,7 @@ from .ipsec import IPSEC_FILE
 from .ipsec import RUN as IPSEC_RUN
 from .lists import LISTS_FILE
 from .local import LOCAL_FILE
-from .model import IKE_INTERFACE, IPSEC_INTERFACE, SERVICE_PREFIX, VPN_INTERFACE
+from .model import GROUP_KINDS, IKE_INTERFACE, IPSEC_INTERFACE, OPENVPN_SITE, SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .pair import PAIR_FILE
@@ -48,7 +48,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
-from . import ike, openvpn
+from . import ike, openvpn, ovpnsites
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -61,7 +61,7 @@ _TIMES = Path("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", ovpnsites.OVPN_SITES_FILE: "fwcore-openvpn-sites.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -515,11 +515,13 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
     try:
         if changed - set(UNITS):
             for name in sorted(addresses.created(changed)):
-                if not _place(f"{PREFIX}{name}{DEVICE}").exists() or name.startswith(SERVICE_PREFIX):
+                if not _place(f"{PREFIX}{name}{DEVICE}").exists() or name.startswith((SERVICE_PREFIX, GROUP_KINDS["lacp"])):
                     _remove_device(name)  # networkd would leave it behind, or not see what changed in it
             if VPN_FILE in changed and _place(VPN_FILE).exists() and _exists(VPN_INTERFACE):
                 _update_vpn(_place(VPN_FILE).read_text(encoding="utf-8"))
+            _free_ports(changed)
             _tell("the addresses", "networkctl", "reload")
+            _join_ports(changed)
             _wait_for(expected)
             for name in sorted(changed):  # newer versions of networkd leave IPv6 addresses behind
                 if name.startswith(PREFIX) and name.endswith(SUFFIX) and _place(name).exists() and "LinkLocalAddressing=no" in _place(name).read_text(encoding="utf-8"):
@@ -530,13 +532,44 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
                 _tell("DHCP and DNS", "systemctl", "restart" if _place(name).exists() else "stop", unit)
 
 
+def _free_ports(changed: set[str]) -> None:
+    """Take ports out of a group that they no longer belong to. networkd only puts them in."""
+    for name in changed:
+        if name.startswith(PREFIX) and name.endswith(SUFFIX):
+            port = name[len(PREFIX):-len(SUFFIX)]
+            master = Path("/sys/class/net", port, "master")
+            group = master.resolve().name if master.exists() else ""
+            if group.startswith(tuple(GROUP_KINDS.values())) and not (_place(name).exists() and re.search(rf"^(?:Bridge|Bond)={re.escape(group)}$", _place(name).read_text(encoding="utf-8"), re.M)):
+                _tell("the ports", "ip", "link", "set", "dev", port, "nomaster")
+
+
+def _join_ports(changed: set[str], seconds: float = 15) -> None:
+    """Wait until every port is in its group. networkd of Ubuntu 24.04 can try it before the group is there, and gives up."""
+    wanted = {}
+    for name in changed:
+        if name.startswith(PREFIX) and name.endswith(SUFFIX) and _place(name).exists() and _exists(port := name[len(PREFIX):-len(SUFFIX)]):
+            if group := re.search(r"^(?:Bridge|Bond)=(\S+)$", _place(name).read_text(encoding="utf-8"), re.M):
+                wanted[port] = group[1]
+    end, again = time.monotonic() + seconds, time.monotonic() + 2
+    while missing := [port for port, group in sorted(wanted.items()) if (Path("/sys/class/net", port, "master").resolve().name if Path("/sys/class/net", port, "master").exists() else "") != group]:
+        if time.monotonic() > end:
+            raise KernelError(f"{', '.join(missing)} could not be put together with the other ports")
+        if time.monotonic() > again and all(_exists(wanted[port]) for port in missing):
+            for port in missing:
+                if wanted[port].startswith(GROUP_KINDS["lacp"]):
+                    _tell("the ports", "ip", "link", "set", "dev", port, "down")  # a line takes in only ports that are down
+                _tell("the ports", "networkctl", "reconfigure", port)
+            again = time.monotonic() + 4
+        time.sleep(0.1)
+
+
 def _exists(name: str) -> bool:
     return name in {found for _, found in socket.if_nameindex()}
 
 
 def _remove_device(name: str) -> None:
     if _exists(name):
-        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name in (IPSEC_INTERFACE, IKE_INTERFACE) else "vlan")
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name in (IPSEC_INTERFACE, IKE_INTERFACE) else "tun" if name.startswith(OPENVPN_SITE) else "bridge" if name.startswith(GROUP_KINDS["switch"]) else "bond" if name.startswith(GROUP_KINDS["lacp"]) else "vlan")
 
 
 # --- the VPN ---
@@ -711,11 +744,11 @@ def vpn_devices() -> list[dict]:
 # --- dynamic DNS and notifications ---
 
 
-def save_secret(value: str) -> str:
+def save_secret(value: str, reader: str = "fwcore-report") -> str:
     """Keep a password, and return the name of its file."""
     name = "s" + secrets.token_hex(12)
     try:
-        group = grp.getgrnam("fwcore-report").gr_gid  # only its service reads it
+        group = grp.getgrnam(reader).gr_gid  # only its service reads it
         SECRETS.mkdir(mode=0o755, parents=True, exist_ok=True)
         write_file(SECRETS / name, value + "\n", 0o600)
         os.chown(SECRETS / name, 0, group)
@@ -799,6 +832,13 @@ def pppoe_status() -> dict:
 def ipsec_status() -> dict:
     try:
         return json.loads((IPSEC_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def openvpn_sites() -> dict:
+    try:
+        return json.loads((ovpnsites.RUN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 

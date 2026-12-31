@@ -10,7 +10,7 @@ file of its port must name it. The VPN is an extra interface too.
 """
 import base64
 
-from . import ike, ipsec, ipv6
+from . import ike, ipsec, ipv6, ovpnsites
 from .compiler import SERVICE_MARK as SERVICE_FIRST_MARK
 from .compiler import service_marks
 from .model import IKE_INTERFACE, IPSEC_INTERFACE, VPN_INTERFACE, Config
@@ -58,6 +58,18 @@ def render(config: Config) -> dict[str, str]:
                 if route.interface == name:
                     lines += ["", "[Route]", f"Destination={route.destination}", f"Gateway={route.gateway}"]
         files[f"{PREFIX}{name}{SUFFIX}"] = "\n".join(lines) + "\n"
+    for group in config.port_groups:
+        name, bond = group.interface, group.kind != "switch"
+        if bond:
+            how = "Mode=802.3ad\nLACPTransmitRate=fast\nTransmitHashPolicy=layer3+4\n" if group.kind == "lacp" else "Mode=active-backup\n"
+            files[f"{PREFIX}{name}{DEVICE}"] = f"{_NOTE}\n[NetDev]\nName={name}\nKind=bond\n\n[Bond]\n{how}MIIMonitorSec=100ms\n"
+        else:  # with STP, a cable that makes a circle does not stop the network
+            files[f"{PREFIX}{name}{DEVICE}"] = f"{_NOTE}\n[NetDev]\nName={name}\nKind=bridge\n\n[Bridge]\nSTP=yes\nForwardDelaySec=4\nMaxAgeSec=6\nHelloTimeSec=2\n"
+        if name not in config.interface_addresses:
+            files[f"{PREFIX}{name}{SUFFIX}"] = f"{_NOTE}\n[Match]\nName={name}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\n"
+        for port in group.ports:
+            files[f"{PREFIX}{port}{SUFFIX}"] = (f"{_NOTE}\n[Match]\nName={port}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\n{'Bond' if bond else 'Bridge'}={name}\n"
+                                                + ("\n[Bridge]\nIsolated=yes\n" if group.apart else "\n[Bridge]\nIsolated=no\n" if not bond else ""))
     for vlan in config.vlans:
         name = vlan.interface
         files[f"{PREFIX}{name}{DEVICE}"] = f"{_NOTE}\n[NetDev]\nName={name}\nKind=vlan\n\n[VLAN]\nId={vlan.number}\n"
@@ -79,6 +91,9 @@ def render(config: Config) -> dict[str, str]:
         files[f"{PREFIX}{IPSEC_INTERFACE}{DEVICE}"] = f"{_NOTE}\n{ipsec.netdev()}"
         files[f"{PREFIX}{IPSEC_INTERFACE}{SUFFIX}"] = (f"{_NOTE}\n[Match]\nName={IPSEC_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nIPv4ReversePathFilter=loose\n"
                                                       + "".join(f"\n[Route]\nDestination={network}\nScope=link\n" for site in config.ipsec_sites for network in site.networks))
+    for site in config.openvpn_sites:
+        files[f"{PREFIX}{site.interface}{DEVICE}"] = f"{_NOTE}\n{ovpnsites.netdev(site)}"
+        files[f"{PREFIX}{site.interface}{SUFFIX}"] = f"{_NOTE}\n{ovpnsites.network(site)}"
     if config.ike:
         files[f"{PREFIX}{IKE_INTERFACE}{DEVICE}"] = f"{_NOTE}\n{ike.netdev()}"
         files[f"{PREFIX}{IKE_INTERFACE}{SUFFIX}"] = f"{_NOTE}\n[Match]\nName={IKE_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.ike.address}\n"

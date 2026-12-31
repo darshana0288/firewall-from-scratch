@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, ovpnsites, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -37,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **flows.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **ovpnsites.render(config), **flows.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -584,7 +584,7 @@ class Engine:
                 heard = heard if received == device["received"] else now
                 self._heard[device["public_key"]] = (device["received"], heard)
                 device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
-        return {"public_key": self._kernel.vpn_public_key(), "devices": devices + self._kernel.openvpn_devices() + self._kernel.ike_devices(), "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
+        return {"public_key": self._kernel.vpn_public_key(), "devices": devices + self._kernel.openvpn_devices() + self._kernel.ike_devices(), "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status(), "openvpn_sites": self._kernel.openvpn_sites()}
 
     def pair(self) -> dict:
         return self._kernel.pair_status()
@@ -680,6 +680,17 @@ class Engine:
         self._note("password saved", who, "for dynamic DNS or a notification")
         return {"secret": name}
 
+    def save_ovpn(self, file: str, user: str, password: str, who: dict) -> dict:
+        """Keep the file of another site with OpenVPN. The settings only hold the name of ours."""
+        try:
+            kept = ovpnsites.read_profile(file, user, password)
+        except ovpnsites.ProfileError as error:
+            raise ApplyError(str(error)) from None
+        name = self._kernel.save_secret(json.dumps(kept), "fwcore-openvpn")
+        host, port, kind = kept["remotes"][0]
+        self._note("file of a VPN site saved", who, f"{host}:{port}")
+        return {"profile": name, "server": f"{host}:{port} ({kind.upper()})"}
+
     def reports(self, test: bool = False, who: dict = CONSOLE) -> dict:
         """What the services for dynamic DNS and notifications did last. With test: send everything now."""
         if test is True:
@@ -750,6 +761,10 @@ class Engine:
         # What this version removes makes room for others.
         for name in addresses.created(self._kernel.setting_files()) - ours:
             present.pop(name, None)
+        for group in config.port_groups:  # their ports give up what they have
+            for port in group.ports:
+                if present.pop(port, None) is None:
+                    raise ApplyError(f"{port} does not exist on this machine, so it cannot be part of {group.name}")
         wanted = addresses.fixed(config)
         for name, text in wanted.items():
             network = ipaddress.IPv4Interface(text).network

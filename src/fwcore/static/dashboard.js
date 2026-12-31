@@ -230,7 +230,7 @@ function dashboardPage() {
   ];
 }
 
-const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v) === name); return name === "ipsec0" ? "IPsec" : name === VPN ? "VPN" : name === OPENVPN ? "OpenVPN" : name === IKE ? "VPN (built in)" : vlan ? `VLAN ${vlan.name}` : active().interfaces[name] ? `${active().interfaces[name]} (${name})` : name || ""; };
+const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v) === name); const site = (name || "").startsWith(OPENVPN_SITE) && active().openvpn_sites.find((s) => s.profile.slice(1, 9) === name.slice(4)); return site ? `OpenVPN to ${site.name}` : name === "ipsec0" ? "IPsec" : name === VPN ? "VPN" : name === OPENVPN ? "OpenVPN" : name === IKE ? "VPN (built in)" : vlan ? `VLAN ${vlan.name}` : active().interfaces[name] ? `${active().interfaces[name]} (${name})` : name || ""; };
 
 /* ---------- devices ---------- */
 

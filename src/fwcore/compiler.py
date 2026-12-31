@@ -650,7 +650,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
-    for name in {PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE} & set(config.interfaces):
+    for name in sorted({PPPOE_INTERFACE, IPSEC_INTERFACE, IKE_INTERFACE} & set(config.interfaces) | {site.interface for site in config.openvpn_sites}):
         clamp = [*clamp, *[f'{way} "{name}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
     forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *portal_through, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
@@ -701,6 +701,13 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         forward += _vpn_site(site)
     for site in config.ipsec_sites:
         forward += _vpn_site(site, IPSEC_INTERFACE)
+    for site in config.openvpn_sites:
+        forward += _vpn_site(site, site.interface)
+    for group in config.port_groups:
+        # From one port of a switch to another. The kernel asks here only if another program (Docker) wants that. Otherwise it never comes by.
+        where = config.interface_addresses.get(group.interface)
+        if group.kind == "switch" and not group.apart and where and where.address:
+            forward.append(f'iifname "{group.interface}" oifname "{group.interface}" ip saddr {where.address.network} ip daddr {{ {where.address.network}, 224.0.0.0/4, 255.255.255.255 }} counter accept comment "ports of {group.name}"')
     forward += default_drop
 
     dnat, snat = [], []

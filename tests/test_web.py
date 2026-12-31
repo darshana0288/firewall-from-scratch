@@ -288,7 +288,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(len(reads), 23)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (16, 7))
+        self.assertEqual((len(changes), len(managing)), (17, 7))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)

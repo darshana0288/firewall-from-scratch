@@ -323,3 +323,37 @@ function ipsecStatus(s) {
 const ipsecPart = () => part("Firewalls of other brands (IPsec)", "Connects your networks with those behind a router or firewall that does not know WireGuard, such as Fortinet, Cisco, SonicWall, Sophos, or a gateway of Azure or AWS.", button("Add site", addIpsec, "", { ariaLabel: "Add a site with IPsec" }),
   table("ipsec_sites", [["Name", (s) => s.name], ["Other side", (s) => s.endpoint || "Calls us"], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ")], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", ipsecStatus]], "No sites with IPsec."),
   draft.ipsec_sites.length > 0 && h("p", { className: "soft" }, "Settings that fit on the other side: IKEv2 with a pre-shared key, AES-256, SHA-256 and DH group 14 or 19, in both phases. PFS on. The networks are the same as here, mirrored."));
+
+/* ---------- sites with OpenVPN ---------- */
+
+let siteFile = {};  // what the firewall kept of the file, until the rest of the site is filled in
+
+function addOpenvpnSite() {
+  const pasted = h("textarea", { name: "file", rows: 7, spellcheck: false, ariaLabel: "The file as text" });
+  dialog("Add a site with OpenVPN", (close) => form([
+    h("p", {}, "The other firewall is the OpenVPN server. Make a client for this firewall there, and export its file with everything inside (.ovpn, inline)."),
+    field("The file", h("input", { type: "file", accept: ".ovpn,.conf,.txt", onchange: async (e) => { if (e.target.files[0]) pasted.value = await e.target.files[0].text(); } })),
+    h("details", {}, h("summary", {}, "Paste the text instead"), pasted),
+    field("User name", input("user", { autocomplete: "off" }), "Only if the other side asks for one"),
+    field("Password", input("password", { type: "password", autocomplete: "new-password" })),
+    h("p", { className: "hint" }, "The keys in the file are saved on the firewall only. They are not in backups, so keep the file."),
+  ], "Next", async (data) => {
+    if (!pasted.value.trim()) throw new Error("Choose the file first.");
+    siteFile = await call("/api/vpn/openvpn-site", { file: pasted.value, user: data.get("user").trim(), password: data.get("password") });
+    close();
+    edit("openvpn_sites", null, { ours: Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN") });
+  }, close));
+}
+
+function openvpnSiteStatus(s) {
+  if (s.enabled === false) return "Off";
+  if (!active().openvpn_sites.some((other) => same(other, s))) return "Not applied yet";
+  const found = (vpn.openvpn_sites || {})[s.name];
+  if (!found) return "Starting";
+  if (found.connected) return [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${amount(found.received)} in, ${amount(found.sent)} out`)];
+  return h("span", { className: "deny" }, found.problem || "Connecting");
+}
+
+const openvpnSitePart = () => part("Firewalls that only know OpenVPN", "Connects your networks with those behind an OpenVPN server. Where you can choose, take WireGuard or IPsec: both are faster.", button("Add site", addOpenvpnSite, "", { ariaLabel: "Add a site with OpenVPN" }),
+  table("openvpn_sites", [["Name", (s) => s.name], ["Other side", (s) => s.server], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ")], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", openvpnSiteStatus]], "No sites with OpenVPN."),
+  draft.openvpn_sites.length > 0 && h("p", { className: "soft" }, "The other side must know which networks are here. On pfSense, enter them under Client Specific Overrides as remote networks, and allow the traffic in its rules for OpenVPN."));

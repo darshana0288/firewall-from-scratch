@@ -43,6 +43,7 @@ FILES = {
     "/vpn.js": ("vpn.js", "text/javascript; charset=utf-8"),
     "/look.js": ("look.js", "text/javascript; charset=utf-8"),
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
+    "/ports.js": ("ports.js", "text/javascript; charset=utf-8"),
     "/pair.js": ("pair.js", "text/javascript; charset=utf-8"),
     "/intrusion.js": ("intrusion.js", "text/javascript; charset=utf-8"),
     "/extras.js": ("extras.js", "text/javascript; charset=utf-8"),
@@ -489,6 +490,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._ask("vpn_key", private=private, preshared=preshared, who=self._who())
         self._json(200, {"service": service})
 
+    def vpn_openvpn_site(self, data):
+        """The file of another site. It holds keys, so it goes to the privileged service, and nowhere else."""
+        self._json(200, self._ask("save_ovpn", file=data.get("file"), user=data.get("user") or "", password=data.get("password") or "", who=self._who()))
+
     def vlans(self, data):
         # The secrets are for those who set up the switches.
         self._json(200, self._ask("vlans", addresses=data.get("addresses") if self.role != "Auditor" else []))
@@ -645,6 +650,7 @@ _ROUTES = {
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
     ("POST", "/api/vpn/site"): (_Handler.vpn_site, "Operator"),
+    ("POST", "/api/vpn/openvpn-site"): (_Handler.vpn_openvpn_site, "Operator"),
     ("POST", "/api/vpn/service"): (_Handler.vpn_service, "Operator"),
     ("POST", "/api/terminal"): (_Handler.terminal, "Operator"),
     ("POST", "/api/terminal/unlock"): (_Handler.terminal_unlock, "Admin"),

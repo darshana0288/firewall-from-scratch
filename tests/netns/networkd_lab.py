@@ -4,10 +4,12 @@ It runs in its own network and mount namespace, so the machine's own network
 and files are out of reach.
 """
 import base64
+import hashlib
 import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -17,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import ike, intrusion, kernel, pppoe
+from fwcore import ike, intrusion, kernel, openvpn, ovpnsites, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
@@ -80,10 +82,10 @@ class NetworkdTest(unittest.TestCase):
         return process
 
     @staticmethod
-    def until(what, ready, seconds=20):
+    def until(what, ready, seconds=20, why=str):
         end = time.monotonic() + seconds
         while not ready():
-            assert time.monotonic() < end, f"{what} did not start"
+            assert time.monotonic() < end, f"{what} did not start {why()}"
             time.sleep(0.05)
 
     def setUp(self):
@@ -424,6 +426,7 @@ class NetworkdTest(unittest.TestCase):
         for folder in ("/etc/swanctl/conf.d", "/etc/strongswan.d"):
             for number, place in enumerate(([], router)):
                 run(*place, "sh", "-c", f"mkdir -p /run/{number}{folder} && cp -r {folder}/. /run/{number}{folder} && mount --bind /run/{number}{folder} {folder}")
+            self.addCleanup(run, "umount", folder)  # the next test does this again
         theirs = """connections { us { version = 2
             proposals = aes256-sha256-modp2048
             local { auth = psk
@@ -479,6 +482,129 @@ class NetworkdTest(unittest.TestCase):
         self.assertNotIn("ipsec0", run("ip", "link").stdout)
         self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
 
+    def test_ports_as_one(self):
+        """Two devices at two ports: one network, or kept apart, or two cables of one line, and back."""
+        run("ip", "link", "add", "eth3", "type", "veth", "peer", "name", "far3")
+        self.addCleanup(subprocess.run, ["ip", "link", "delete", "eth3"], capture_output=True)
+        ping = {"management": {"zones": ["MGMT", "LAN"], "tcp_ports": [443]}}
+        places = {}
+        for number in (2, 3):
+            other = subprocess.Popen(["unshare", "--net", "sleep", "150"])
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+            there = places[number] = ["nsenter", "-t", str(other.pid), "-n"]
+            run("ip", "link", "set", f"far{number}", "netns", str(other.pid))
+            if number == 2:
+                self.addCleanup(run, *there, "ip", "link", "set", "far2", "netns", str(os.getpid()))
+            run(*there, "ip", "addr", "add", f"192.168.50.{number}/24", "dev", f"far{number}")
+            run(*there, "ip", "link", "set", f"far{number}", "up")
+
+        def reaches(place, address):
+            return subprocess.run([*places[place], "ping", "-c", "1", "-W", "1", address], capture_output=True).returncode == 0
+        zones, mine = {"eth0": "WAN", "eth1": "MGMT", "sw-lan": "LAN"}, {"sw-lan": {"mode": "static", "address": "192.168.50.1/24"}}
+        self.keep(more=ping, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        self.assertTrue(reaches(2, "192.168.50.1"))
+        self.assertFalse(reaches(3, "192.168.50.2"))
+
+        def use(kind="switch", **more):
+            name = {"switch": "sw-lan"}.get(kind, "lag-lan")
+            self.keep(more={**ping, "interfaces": {**{k: v for k, v in zones.items() if k != "sw-lan"}, name: "LAN"}, "interface_addresses": {name: mine["sw-lan"], "eth0": {"mode": "static", "address": "203.0.113.1/24"}}, "port_groups": [{"name": "lan", "kind": kind, "ports": ["eth2", "eth3"], **more}]})
+        use()
+        self.until("the switch", lambda: reaches(2, "192.168.50.3"), 15)
+        self.assertTrue(reaches(2, "192.168.50.1") and reaches(3, "192.168.50.1"))
+        self.assertEqual(self.now()["eth2"], [])
+        use(apart=True)
+        self.until("the ports to be apart", lambda: not reaches(2, "192.168.50.3"), 15)
+        self.until("the firewall", lambda: reaches(2, "192.168.50.1") and reaches(3, "192.168.50.1"), 15)
+        if subprocess.run(["unshare", "--net", "ip", "link", "add", "x0", "type", "bond"], capture_output=True).returncode == 0:
+            for kind, mode in (("backup", "active-backup"), ("lacp", "802.3ad")):
+                use(kind)
+                self.assertIn(mode, Path("/proc/net/bonding/lag-lan").read_text())
+                self.until("both cables", lambda: Path("/proc/net/bonding/lag-lan").read_text().count("Slave Interface") == 2,
+                           why=lambda: subprocess.run("tail -40 /run/networkd.log; ip -d link; networkctl; head -50 /etc/systemd/network/*eth[23]* /etc/systemd/network/*lag*", shell=True, text=True, capture_output=True).stdout)
+                if kind == "backup":
+                    self.until("one cable that works", lambda: reaches(2, "192.168.50.1") or reaches(3, "192.168.50.1"))
+        self.keep(more=ping, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        names = [item["name"] for item in kernel.interfaces()]
+        self.assertFalse({"sw-lan", "lag-lan"} & set(names), names)
+        self.assertFalse(Path("/sys/class/net/eth3/master").exists())
+        self.until("the port", lambda: reaches(2, "192.168.50.1"))
+
+    @unittest.skipUnless(shutil.which("openvpn"), "this machine has no OpenVPN")
+    def test_openvpn_site(self):
+        """The other side is an OpenVPN server, as on a pfSense. We only have the file that it gives."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        os.mknod("/run/tun", stat.S_IFCHR | 0o666, os.makedev(10, 200))
+        os.chmod("/run/tun", 0o666)  # as udev leaves it on a real machine
+        run("mount", "--bind", "/run/tun", "/dev/net/tun")
+        router, lan, seen_as = self.two_sites()
+        folder = Path("/run/server")
+        (folder / "clients").mkdir(parents=True)
+        server, server_cert, _ = openvpn.certificate("office", True)
+        ours, our_cert, _ = openvpn.certificate("branch", False)
+        for name, text in {"key": server, "cert": server_cert, "ca": our_cert, "clients/branch": "iroute 192.168.50.0 255.255.255.0\n"}.items():
+            (folder / name).write_text(text)
+        (folder / "conf").write_text(f"""mode server
+tls-server
+dev tun9
+topology subnet
+ifconfig 10.44.0.1 255.255.255.0
+ifconfig-pool 10.44.0.2 10.44.0.9
+push "topology subnet"
+push "route 0.0.0.0 0.0.0.0"
+push "redirect-gateway def1"
+route 192.168.50.0 255.255.255.0 10.44.0.2
+port 1195
+proto udp4
+dh none
+key {folder}/key
+cert {folder}/cert
+<peer-fingerprint>
+{":".join(re.findall("..", hashlib.sha256(ssl.PEM_cert_to_DER_cert(our_cert)).hexdigest().upper()))}
+</peer-fingerprint>
+client-config-dir {folder}/clients
+keepalive 1 4
+disable-dco
+""")
+        there = subprocess.Popen([*router, "openvpn", "--config", str(folder / "conf")], stdout=self.enterContext(open("/run/server/log", "w")), stderr=subprocess.STDOUT)
+        self.addCleanup(there.wait)
+        self.addCleanup(there.kill)
+        profile = f"client\ndev tun\nremote 203.0.113.2 1195 udp\ndata-ciphers AES-256-GCM\nkeepalive 1 4\n<ca>\n{server_cert}</ca>\n<cert>\n{our_cert}</cert>\n<key>\n{ours}</key>\n"
+        kernel.SECRETS.mkdir(exist_ok=True)
+        run("chmod", "755", "/etc/fwcore")
+        who = {"user": "test"}
+        with mock.patch.object(kernel.grp, "getgrnam", lambda _: mock.Mock(gr_gid=65534)), mock.patch.object(ovpnsites, "netdev", lambda site: f"[NetDev]\nName={site.interface}\nKind=tun\n\n[Tun]\nUser=nobody\nGroup=nogroup\n"):
+            saved = self.engine.save_ovpn(profile, "", "", who)
+            self.assertEqual(saved["server"], "203.0.113.2:1195 (UDP)")
+            site = {"name": "office", "networks": ["192.168.70.0/24"], "ours": ["eth2"], **saved}
+            self.keep(more={"openvpn_sites": [site], "rules": []}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+            name = "ovs-" + saved["profile"][1:9]
+            self.until("the route", lambda: "192.168.70.0/24 dev " + name in run("ip", "route").stdout)
+            self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")  # and before it is connected, nothing goes into the open
+            ovpnsites.RUN.mkdir(exist_ok=True)
+            run("chown", "nobody", str(ovpnsites.RUN))
+            us = subprocess.Popen(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--bounding-set=-all", "--no-new-privs", sys.executable, "-m", "fwcore", "openvpn-sites"])
+            self.addCleanup(us.wait)
+            self.addCleanup(us.terminate)
+
+            def state():
+                return self.engine.vpn()["openvpn_sites"].get("office", {})
+            try:
+                self.until("the tunnel", lambda: state().get("connected"), 15)
+            except AssertionError:
+                raise AssertionError((state(), Path("/run/server/log").read_text()[-2500:])) from None
+            self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "192.168.50.9")
+            self.assertEqual(seen_as(router, "192.168.50.9", "192.168.70.9"), "192.168.70.9")
+            self.assertEqual(len([line for line in run("ip", "route").stdout.splitlines() if name in line]), 1)  # the other side cannot take our internet traffic
+            there.kill()
+            there.wait()
+            self.until("the end of the tunnel", lambda: not state()["connected"], 15)
+            self.keep(more={"openvpn_sites": [{**site, "start": "there"}], "rules": []}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+            self.keep(more={}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        self.assertNotIn(name, run("ip", "link").stdout)
+
     @unittest.skipUnless(HAS_IPSEC, "this machine has no strongSwan, or this kernel no IPsec interfaces")
     def test_ike_for_devices(self):
         """Two keys, used by a strongSwan that asks for the same things as the client in an iPhone."""
@@ -489,6 +615,7 @@ class NetworkdTest(unittest.TestCase):
         for folder in ("/etc/swanctl", "/etc/strongswan.d"):
             for number, place in enumerate(([], phone)):
                 run(*place, "sh", "-c", f"mkdir -p /run/{number}{folder} && cp -r {folder}/. /run/{number}{folder} && mount --bind /run/{number}{folder} {folder}")
+            self.addCleanup(run, "umount", folder)  # the next test does this again
         run(*phone, "sh", "-c", "mkdir -p /run/own && mount --bind /run/own /run")
         run(*net, "ip", "addr", "add", "203.0.113.3/24", "dev", "far0")
         keys, devices = {}, []
