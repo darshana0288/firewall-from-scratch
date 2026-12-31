@@ -235,7 +235,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 
 19. 1.4.0~rc1, 31 December 2026: the first part of the features that pfSense has. Each one has unit tests and a test with real traffic in network namespaces: 1:1 NAT, port forwards from inside, protection against false senders,
    load balancing (new connections use both lines, and one line if the other stops), line speed, address lists, the time server (asked with a real NTP packet), mDNS between two networks, and own names. Notifications, dynamic DNS and backups were sent to stand-ins, not to the real services.
-20. 1.4.0~rc2, the same day: the second part, tested with the real programs in a small virtual machine with the kernel of Ubuntu 24.04. 315 unit and web tests passed.
+20. 1.4.0~rc2, the same day: the second part, tested with the real programs in a small virtual machine with the kernel of Ubuntu 24.04. 307 unit and web tests passed.
    - **IPv6:** a provider that announces itself and hands out a prefix, a device that makes its address from it, rules, an open port, and a device that gets settings of its own while its connection is open: the connection ends.
    - **PPPoE:** a provider with a user name; a wrong password is refused and named, the right one leads to the internet.
    - **WireGuard between two sites** and **IPsec with a second strongSwan:** traffic in both directions, a wrong key that the page names, and nothing in the open after the tunnel is gone.
@@ -243,7 +243,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **Intrusion prevention with a real Suricata:** without it the traffic passes; an attack in a web request and a suspicious name are reported; with blocking on, the attack gets no answer and other pages do; an ignored rule stays quiet.
    - **Sign-in page for guests:** no internet before, internet after the button or a code, an end on time, and a number of devices for each code.
    - **Two firewalls with real keepalived and conntrackd:** the first one loses all its cables in the middle of a connection, and the same connection goes on after 3.4 seconds. When the first one is back, nothing moves. A cable pulled out of the one that works, and a normal stop, also lead to the other one.
-   What the tests found: FRRouting could not start in the installed service, because its folder belonged to root. IPv6 addresses stayed on a port after IPv6 was turned off with the networkd of Ubuntu 26.04, and a stopped PPPoE left a file that broke later changes.
+   What the tests found: FRRouting could not start in the installed service, because its folder belonged to root. IPv6 addresses stayed on a port after IPv6 was turned off with the networkd of Ubuntu 26.04, and a stopped PPPoE left a file that broke later changes. The FRRouting of Ubuntu 26.04 needs one program more, which takes no settings file; without that, dynamic routing did not start there.
 
 ## Known limits
 
