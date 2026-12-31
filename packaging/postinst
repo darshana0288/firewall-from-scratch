@@ -30,7 +30,7 @@ if [ ! -f "$web/cert.pem" ]; then
 fi
 
 # Packages that we need start services of their own. Ours use the same programs, and start them only when they have settings.
-for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service; do
+for unit in strongswan.service frr.service suricata.service keepalived.service conntrackd.service ipvsadm.service; do
     if systemctl is-enabled -q $unit 2>/dev/null; then systemctl disable -q --now $unit || true; fi
 done
 

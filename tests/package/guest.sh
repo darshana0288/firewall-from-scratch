@@ -11,7 +11,8 @@ refuses() { local why=$1; shift; if "$@" > refused.log 2>&1; then cat refused.lo
 gone() { for path in "$@"; do [ ! -e "$path" ] || { echo "$path is there"; return 1; }; done; }
 rules() { nft -s list ruleset 2>/dev/null; }
 forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
-state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
+# ipvsadm comes with keepalived. Without settings of its own it does nothing.
+state() { rules; forwarding; find /etc/systemd /etc/fwcore /usr/local /usr/share/fwcore /usr/sbin/fwctl /var/lib/fwcore* -not -name "*.timer" -not -name ipvsadm.service 2>/dev/null | sort; id fwcore 2>&1; id fwcore-filter 2>&1; ip -br -4 addr | awk '{ print $1, $3 }'; ss -Hltn | awk '{ print $4 }' | sort; }
 page() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' https://127.0.0.1/; }
 version() { fwctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["confirmed"])'; }
 running() { systemctl is-active fwcore-helper fwcore-web fwcore-dns fwcore-filter fwcore-monitor; }

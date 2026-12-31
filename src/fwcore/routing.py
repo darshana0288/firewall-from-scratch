@@ -6,6 +6,7 @@ and what they told us. The way to the internet of a WAN port always counts more 
 import json
 import logging
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -16,7 +17,7 @@ from .reporter import SECRETS
 from .store import write_file
 
 ROUTING_FILE = "routing.json"
-RUN, PROGRAMS = Path("/run/fwcore-routing"), Path("/usr/lib/frr")
+RUN, PROGRAMS, MEET = Path("/run/fwcore-routing"), Path("/usr/lib/frr"), Path("/run/frr")
 MOST_ROUTES = 10000  # of one BGP neighbor
 log = logging.getLogger("fwcore")
 
@@ -108,12 +109,13 @@ def serve(path: str) -> None:
     if (PROGRAMS / "mgmtd").exists():  # newer versions need it
         files = {"mgmtd": "", **files}
     stopping, running = [], {}
-    subprocess.run(["install", "-d", "-o", "frr", "-g", "frr", "/run/frr"], check=True, capture_output=True, timeout=5)  # where they meet; systemd makes it for root
+    MEET.mkdir(mode=0o755, exist_ok=True)
+    shutil.chown(MEET, "frr", "frr")  # systemd makes it for root
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     for name, text in files.items():
         file = RUN / f"{name}.conf"
         write_file(file, text, 0o600)
-        subprocess.run(["chown", "frr:frr", str(file)], check=True, capture_output=True, timeout=5)
+        shutil.chown(file, "frr", "frr")
         running[name] = subprocess.Popen([str(PROGRAMS / name), "-u", "frr", "-g", "frr", "-A", "127.0.0.1", "-P", "0", "-f", str(file)], stdin=subprocess.DEVNULL)
         time.sleep(1)
     after = 0.0
