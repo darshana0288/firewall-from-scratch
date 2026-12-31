@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -126,15 +126,15 @@ def _vpn_access(config: Config, access) -> list[str]:
     return lines
 
 
-def _vpn_site(config: Config, site) -> list[str]:
+def _vpn_site(site, device: str = VPN_INTERFACE) -> list[str]:
     """The way between our networks and the ones behind another router. WireGuard lets it use only the addresses of its networks."""
     if not site.ours:
         return []
     there, ours, comment, lines = f"{{ {', '.join(str(network) for network in site.networks)} }}", _names(list(site.ours)), f"vpn site {site.name}", []
     if site.start != "there":
-        lines += _emit([f'iifname {ours} oifname "{VPN_INTERFACE}" ip daddr {there}'], "accept", comment, None)
+        lines += _emit([f'iifname {ours} oifname "{device}" ip daddr {there}'], "accept", comment, None)
     for service in (site.services or (None,)) if site.start != "here" else ():
-        lines += _emit([f'iifname "{VPN_INTERFACE}" ip saddr {there} oifname {ours}', *_match_service(service)], "accept", comment, None)
+        lines += _emit([f'iifname "{device}" ip saddr {there} oifname {ours}', *_match_service(service)], "accept", comment, None)
     return lines
 
 
@@ -590,13 +590,18 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         # WireGuard itself answers nobody who has no key it knows.
         inbound.append(f'iifname {_names(config.zone_interfaces("WAN"))} udp dport {config.vpn.port} counter accept comment "vpn"')
 
+    if config.ipsec_sites and config.zone_interfaces("WAN"):
+        # strongSwan answers only who has the key. What comes out of the tunnel arrives on an interface of its own.
+        where = f'iifname {_names(config.zone_interfaces("WAN"))}'
+        inbound += [f'{where} udp dport {{ 500, 4500 }} counter accept comment "ipsec"', f'{where} ip protocol esp counter accept comment "ipsec"']
+
     # Also before established traffic. fwcore-helper puts a device, or a device with the address of a site, in and out of the sets.
     held = ("ip saddr @friction", "ip daddr @friction", "ether saddr @friction_macs", "ip saddr . ip daddr @friction_sites", "ip daddr . ip saddr @friction_sites")
     friction = [f'{match} counter drop comment "friction"' for match in held] if config.friction else []
     limit_parts, limited = _limit(config, now)
     template_parts, template_rules, template_lookups, template_vpn, clamp = _templates(config)
-    if PPPOE_INTERFACE in config.interfaces:
-        clamp = [*clamp, *[f'{way} "{PPPOE_INTERFACE}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
+    for name in {PPPOE_INTERFACE, IPSEC_INTERFACE} & set(config.interfaces):
+        clamp = [*clamp, *[f'{way} "{name}" tcp flags syn tcp option maxseg size set rt mtu' for way in ("oifname", "iifname")]]  # its packets are a little smaller
     forward = [*six_through, block_ipv6, *from_isolated, *to_isolated, *friction, *portal_through, *template_rules, *limited, *stateful, *_guard(config)]
     if inside:
         # A blocked name leads here. What the page does not answer ends at once, so that a browser tries port 80.
@@ -643,7 +648,9 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
     for access in config.vpn_access:
         forward += _vpn_access(config, access)
     for site in config.vpn.sites if config.vpn else ():
-        forward += _vpn_site(config, site)
+        forward += _vpn_site(site)
+    for site in config.ipsec_sites:
+        forward += _vpn_site(site, IPSEC_INTERFACE)
     forward += default_drop
 
     dnat, snat = [], []

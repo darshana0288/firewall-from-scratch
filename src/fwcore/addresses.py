@@ -10,10 +10,10 @@ file of its port must name it. The VPN is an extra interface too.
 """
 import base64
 
-from . import ipv6
+from . import ipsec, ipv6
 from .compiler import SERVICE_MARK as SERVICE_FIRST_MARK
 from .compiler import service_marks
-from .model import VPN_INTERFACE, Config
+from .model import IPSEC_INTERFACE, VPN_INTERFACE, Config
 
 PREFIX, SUFFIX, DEVICE = "05-fwcore-", ".network", ".netdev"
 VPN_KEY = "/etc/fwcore/vpn.key"  # the private key stays out of versions and backups
@@ -75,6 +75,10 @@ def render(config: Config) -> dict[str, str]:
         files[f"{PREFIX}{VPN_INTERFACE}{SUFFIX}"] = (
             f"{_NOTE}\n[Match]\nName={VPN_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nAddress={config.vpn.address}\n"
             + "".join(f"\n[Route]\nDestination={network}\nScope=link\n" for site in config.vpn.sites for network in site.networks))
+    if config.ipsec_sites:
+        files[f"{PREFIX}{IPSEC_INTERFACE}{DEVICE}"] = f"{_NOTE}\n{ipsec.netdev()}"
+        files[f"{PREFIX}{IPSEC_INTERFACE}{SUFFIX}"] = (f"{_NOTE}\n[Match]\nName={IPSEC_INTERFACE}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nLinkLocalAddressing=no\nDHCP=no\nIPv4ReversePathFilter=loose\n"
+                                                      + "".join(f"\n[Route]\nDestination={network}\nScope=link\n" for site in config.ipsec_sites for network in site.networks))
     marks = service_marks(config)
     for service in config.vpn_services:
         name, mark = service.interface, marks[service.interface]

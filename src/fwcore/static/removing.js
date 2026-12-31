@@ -44,7 +44,7 @@ function takeAway(ref, to, notes, services = false) {
       g.networks = []; g.devices = [];  // an empty list would open every service
       notes.push(`The VPN user group “${g.name}” no longer reaches your networks, because only this service was open.`);
     }
-    for (const s of draft.vpn_sites) if ((s.services || []).includes(ref)) {
+    for (const s of [...draft.vpn_sites, ...draft.ipsec_sites]) if ((s.services || []).includes(ref)) {
       s.services = swap(s.services);
       if (s.services.length) { notes.push(`The site “${s.name}” stays, without it.`); continue; }
       s.start = "here";
@@ -154,8 +154,8 @@ function takeNetworkAway(name, network, notes, home = null) {
         draft.isolated, draft.isolated_devices.map((d) => d.address), dnsFilter().skip, dnsFilter().allow_for.flatMap((e) => e.devices)));
     for (const ref of used) if (isInside(ref, network)) takeAway(ref, follow[ref] || null, notes);
   }
-  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["vpn_sites", "The site"]]) {
-    for (const item of draft[kind]) if ((item[kind === "vpn_sites" ? "ours" : "networks"] || []).includes(name)) {
+  for (const [kind, title] of [["limits", "The speed limit"], ["network_templates", "The network template"], ["vpn_groups", "The VPN user group"], ["vpn_sites", "The site"], ["ipsec_sites", "The site"]]) {
+    for (const item of draft[kind]) if ((item[kind.endsWith("_sites") ? "ours" : "networks"] || []).includes(name)) {
       const only = kind === "limits" && item.networks.length === 1 && !(item.devices || []).length;
       notes.push(`${title} “${item.name}” ${only ? "is deleted, because it was only for this" : "stays, without it"}.`);
     }
@@ -204,6 +204,7 @@ const REMOVALS = {
     draft.auto_backup = null;
     notes.push("The automatic backup stops, because it uses this mailbox.");
   },
+  ipsec_sites(item) { return `${item.networks.join(", ")} and your networks no longer reach each other.`; },
   vpn_sites(item) { return `${item.networks.join(", ")} and your networks no longer reach each other. If you connect it again, the router there may need a new key.`; },
   vpn_services(item, notes) {
     draft.network_templates.filter((t) => t.service === item.name).forEach((t) => {

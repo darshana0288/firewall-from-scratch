@@ -24,6 +24,7 @@ try:
     HAS_PPPOE = True
 except OSError:
     HAS_PPPOE = False
+HAS_IPSEC = os.geteuid() == 0 and os.path.exists("/usr/sbin/charon-systemd") and os.path.exists("/usr/sbin/swanctl") and subprocess.run(["unshare", "--net", "ip", "link", "add", "x0", "type", "xfrm", "dev", "lo", "if_id", "9"], capture_output=True).returncode == 0
 PORTS = ["80", "443", "22", "8080", "9999"]
 # zone: (IPv4 prefix, IPv6 prefix, host number)
 NETS = {

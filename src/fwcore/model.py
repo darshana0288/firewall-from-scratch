@@ -22,6 +22,7 @@ PORT_ZONES = ("WAN", "LAN", "DMZ", "MGMT")
 ZONES = (*PORT_ZONES, "VPN")
 SERVICE_PREFIX = "vpnout-"  # for the VPN services that we use
 PPPOE_INTERFACE = "pppoe0"  # the internet behind a port where the provider asks for a user name
+IPSEC_INTERFACE = "ipsec0"  # to the firewalls of other brands
 VPN_INTERFACE = "vpn0"  # the only one in the VPN zone; made by us, not a port
 MANAGEMENT_ZONES = ("LAN", "MGMT")
 ACTIONS = ("allow", "deny", "reject")
@@ -321,6 +322,22 @@ class VpnSite:
 
 
 @dataclass(frozen=True)
+class IpsecSite:
+    """The same with IPsec, for routers and firewalls that do not know WireGuard."""
+
+    name: str
+    networks: tuple[ipaddress.IPv4Network, ...]
+    endpoint: str | None  # address or name. Without it, the other side has to call us
+    ours: tuple[str, ...]
+    start: str
+    services: tuple[Service, ...]
+    secret: str  # the file with the shared key
+    version: int  # of IKE
+    our_id: str
+    their_id: str
+
+
+@dataclass(frozen=True)
 class Vpn:
     """A WireGuard server for devices that are somewhere else."""
 
@@ -563,6 +580,7 @@ class Config:
     syslog: Syslog | None = None
     auto_backup: AutoBackup | None = None
     guest_portal: GuestPortal | None = None
+    ipsec_sites: tuple[IpsecSite, ...] = ()
     ipv6: Ipv6 | None = None
 
     @property
@@ -1200,6 +1218,81 @@ def _vpn_access(groups, members: dict[str, list[str]], known: dict, services: di
     return tuple(found)
 
 
+def _networks_there(items, label: str, name: str, taken: list) -> tuple[ipaddress.IPv4Network, ...]:
+    """The networks of another site. They must differ from all in taken, and are added to it."""
+    networks = []
+    for text in _list(items, f"{label}: networks there"):
+        first, last = _address(text, label)
+        if "-" in text or last - first < 3 or first < 2**24 or last - first >= 2**24:
+            raise ConfigError(f"{label}: enter each network of the other side with its size, such as 192.168.70.0/24")
+        network = ipaddress.IPv4Network(text)
+        for what, other in taken:
+            if network.overlaps(other):
+                raise ConfigError(f"{label}: {network} overlaps {what}, {other}. Both sides need networks with different addresses")
+        taken.append((f"a network of {name!r}", network))
+        networks.append(network)
+    if not networks:
+        raise ConfigError(f"{label}: enter at least one network of the other side, such as 192.168.70.0/24")
+    return tuple(networks)
+
+
+def _networks_here(items, label: str, zones: dict[str, str]) -> tuple[str, ...]:
+    ours = []
+    for network in _list(items, f"{label}: our networks"):
+        if not isinstance(network, str) or zones.get(network) not in ("LAN", "DMZ", "MGMT"):
+            raise ConfigError(f"{label}: {network!r} is not one of your networks")
+        if network not in ours:
+            ours.append(network)
+    return tuple(ours)
+
+
+def _ipsec_sites(items, vpn: Vpn | None, ports: dict[str, InterfaceAddress], routes: tuple[Route, ...], services: dict, zones: dict[str, str]) -> tuple[IpsecSite, ...]:
+    found: list[IpsecSite] = []
+    taken = [(f"the network of {name}", port.address.network) for name, port in ports.items() if port.address]
+    taken += [(f"the static route {route.name!r}", route.destination) for route in routes]
+    if vpn:
+        taken += [("the network of the VPN", vpn.address.network), *((f"a network of {site.name!r}", network) for site in vpn.sites for network in site.networks)]
+    callers = set()
+    for name, item, label in _named(items, "IPsec sites"):
+        item = _fields(item, label, ("name", "networks", "ours", "secret"), {"endpoint": None, "start": "both", "services": [], "version": 2, "our_id": "", "their_id": "", "enabled": True})
+        networks, ours = _networks_there(item["networks"], label, name, taken), _networks_here(item["ours"], label, zones)
+        if not ours:
+            raise ConfigError(f"{label}: choose at least one of your networks. Both sides must name the same ones")
+        for network in ours:
+            if network not in ports or not ports[network].address:
+                raise ConfigError(f"{label}: {network} needs a fixed address, set on the page Network")
+        if len(networks) * len(ours) > 50:
+            raise ConfigError(f"{label}: at most 50 pairs of networks")
+        endpoint = item["endpoint"]
+        if endpoint is not None and (not isinstance(endpoint, str) or not _HOST_NAME.fullmatch(endpoint) or endpoint.replace(".", "").isdigit() and not _is_address(endpoint)):
+            raise ConfigError(f"{label}: enter the internet address of the other side, such as 203.0.113.7, or its name")
+        for key, what in (("our_id", "our name"), ("their_id", "name of the other side")):
+            if not isinstance(item[key], str) or not re.fullmatch("[A-Za-z0-9._@:-]{0,100}", item[key]):
+                raise ConfigError(f"{label}: {what} can have letters, digits, dots, dashes and @")
+        if endpoint is None:
+            if not item["their_id"]:
+                raise ConfigError(f"{label}: without an address, enter the name (ID) that the other side uses, so that the firewall knows who calls")
+            if item["their_id"] in callers:
+                raise ConfigError(f"{label}: another site uses the same name (ID)")
+            callers.add(item["their_id"])
+        if item["version"] not in (1, 2) or isinstance(item["version"], bool):
+            raise ConfigError(f"{label}: choose IKE version 2 or 1")
+        secret = _secret(item["secret"], label)
+        if not secret:
+            raise ConfigError(f"{label}: enter the shared key")
+        site = IpsecSite(name, networks, endpoint, ours, _choice(item["start"], f"{label}: who may start connections", ("both", "here", "there")), _resolve(item["services"], services, f"{label}: services"), secret, item["version"], item["our_id"], item["their_id"])
+        if _bool(item["enabled"], f"{label}: enabled"):
+            found.append(site)
+    return tuple(found)
+
+
+def _is_address(text: str) -> bool:
+    try:
+        return bool(ipaddress.IPv4Address(text))
+    except ValueError:
+        return False
+
+
 def _vpn_sites(items, vpn: Vpn, ports: dict[str, InterfaceAddress], routes: tuple[Route, ...], services: dict, zones: dict[str, str]) -> tuple[VpnSite, ...]:
     found: list[VpnSite] = []
     taken = [(f"the network of {name}", port.address.network) for name, port in ports.items() if port.address]
@@ -1208,19 +1301,7 @@ def _vpn_sites(items, vpn: Vpn, ports: dict[str, InterfaceAddress], routes: tupl
     keys = {device.public_key for device in vpn.devices}
     for name, item, label in _named(items, "VPN sites"):
         item = _fields(item, label, ("name", "networks", "public_key"), {"address": None, "endpoint": None, "ours": [], "start": "both", "services": [], "enabled": True})
-        networks = []
-        for text in _list(item["networks"], f"{label}: networks there"):
-            first, last = _address(text, label)
-            if "-" in text or last - first < 3 or first < 2**24 or last - first >= 2**24:
-                raise ConfigError(f"{label}: enter each network of the other side with its size, such as 192.168.70.0/24")
-            network = ipaddress.IPv4Network(text)
-            for what, other in taken:
-                if network.overlaps(other):
-                    raise ConfigError(f"{label}: {network} overlaps {what}, {other}. Both sides need networks with different addresses")
-            taken.append((f"a network of {name!r}", network))
-            networks.append(network)
-        if not networks:
-            raise ConfigError(f"{label}: enter at least one network of the other side, such as 192.168.70.0/24")
+        networks = _networks_there(item["networks"], label, name, taken)
         address = _usable(item["address"], vpn.address, label) if item["address"] else None
         key = _public_key(item["public_key"], label)
         if address in used or key in keys:
@@ -1233,13 +1314,8 @@ def _vpn_sites(items, vpn: Vpn, ports: dict[str, InterfaceAddress], routes: tupl
             if not _HOST_NAME.fullmatch(host) or not port.isdigit():
                 raise ConfigError(f"{label}: enter the internet address of the other side with its port, such as 203.0.113.7:51820")
             _port(int(port), label)
-        ours = []
-        for network in _list(item["ours"], f"{label}: our networks"):
-            if not isinstance(network, str) or zones.get(network) not in ("LAN", "DMZ", "MGMT"):
-                raise ConfigError(f"{label}: {network!r} is not one of your networks")
-            if network not in ours:
-                ours.append(network)
-        site = VpnSite(name, key, tuple(networks), address, endpoint, tuple(ours), _choice(item["start"], f"{label}: who may start connections", ("both", "here", "there")), _resolve(item["services"], services, f"{label}: services"))
+        ours = _networks_here(item["ours"], label, zones)
+        site = VpnSite(name, key, networks, address, endpoint, ours, _choice(item["start"], f"{label}: who may start connections", ("both", "here", "there")), _resolve(item["services"], services, f"{label}: services"))
         if _bool(item["enabled"], f"{label}: enabled"):
             found.append(site)
     return tuple(found)
@@ -1713,6 +1789,7 @@ SECTIONS = {
     "syslog": None,
     "auto_backup": None,
     "guest_portal": None,
+    "ipsec_sites": [],
 }
 
 
@@ -1731,7 +1808,7 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE, PPPOE_INTERFACE) or iface.startswith(SERVICE_PREFIX):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", VPN_INTERFACE, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith(SERVICE_PREFIX):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
 
@@ -1895,6 +1972,9 @@ def parse(data) -> Config:
         interfaces[VPN_INTERFACE] = "VPN"
         network_services[VPN_INTERFACE] = NetworkService(vpn.address)  # its devices use our DNS
 
+    ipsec_sites = _ipsec_sites(top["ipsec_sites"], vpn, ports, _routes(top["routes"], ports), services, interfaces)
+    if ipsec_sites:
+        interfaces[IPSEC_INTERFACE] = "VPN"
     vpn_services = _vpn_services(top["vpn_services"])
     templates = _templates(top["network_templates"], addresses, single, interfaces, network_services, vpn_services)
     vlans, switches = _vlans(top["vlans"], ports), _switches(top["vlan_switches"])
@@ -1957,6 +2037,7 @@ def parse(data) -> Config:
         notices=notices,
         syslog=_syslog(top["syslog"]),
         auto_backup=_auto_backup(top["auto_backup"], notices),
+        ipsec_sites=ipsec_sites,
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),
         mdns_networks=_some_networks(top["mdns"], "finding devices", network_services),
     )

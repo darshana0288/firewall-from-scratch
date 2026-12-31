@@ -2,7 +2,7 @@
 # Installs or updates the services. It never changes the active rules.
 set -e
 [ "$1" = configure ] || exit 0
-units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-monitor.service"
+units="fwcore-boot.service fwcore-helper.service fwcore-web.service fwcore-dns.service fwcore-filter.service fwcore-page.service fwcore-secure-dns.service fwcore-vlans.service fwcore-local.service fwcore-report.service fwcore-pppoe.service fwcore-portal.service fwcore-ipsec.service fwcore-monitor.service"
 state=/var/lib/fwcore web=/var/lib/fwcore-web
 
 systemd-sysusers fwcore.conf
@@ -28,6 +28,9 @@ if [ ! -f "$web/cert.pem" ]; then
         -keyout "$web/key.pem" -out "$web/cert.pem" 2>/dev/null) || { echo "could not create the certificate" >&2; exit 1; }
     chown fwcore:fwcore "$web/key.pem" "$web/cert.pem"
 fi
+
+# Packages that we need start services of their own. Ours use the same programs, and start them only when they have settings.
+if systemctl is-enabled -q strongswan.service 2>/dev/null; then systemctl disable -q --now strongswan.service || true; fi
 
 # "boot" is enabled, not started: starting it would switch routing off now.
 # shellcheck disable=SC2086

@@ -210,3 +210,27 @@ function vpnMark() {
   return text && h("i", { className: `mark ${tone}`, role: "img", ariaLabel: text, title: text });
 }
 
+/* ---------- sites with IPsec ---------- */
+
+async function makeIpsec(item, old) {
+  item.version = Number(item.version);
+  for (const key of ["our_id", "their_id"]) if (!item[key]) delete item[key];
+  if (item.secret) return null;
+  const text = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/[+/]/g, "x");
+  item.secret = (await call("/api/secret", { value: text })).secret;
+  return () => dialog(`Shared key for ${item.name}`, (close) => h("div", { className: "stack" }, h("p", {}, "Enter this key into the firewall of the other side. It is shown only now, and it works like a password."), h("pre", {}, text), h("div", { className: "actions" }, button("Done", close, "main"))));
+}
+const addIpsec = () => edit("ipsec_sites", null, { ours: Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN"), version: 2 });
+
+function ipsecStatus(s) {
+  if (s.enabled === false) return "Off";
+  if (!active().ipsec_sites.some((other) => same(other, s))) return "Not applied yet";
+  const found = (vpn.ipsec || {})[s.name];
+  if (!found) return "Starting";
+  if (found.connected) return [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${amount(found.received)} in, ${amount(found.sent)} out`)];
+  return h("span", { className: "deny" }, found.problem || (s.endpoint ? "Connecting" : "Waiting for the other side"));
+}
+
+const ipsecPart = () => part("Firewalls of other brands (IPsec)", "Connects your networks with those behind a router or firewall that does not know WireGuard, such as Fortinet, Cisco, SonicWall, Sophos, or a gateway of Azure or AWS.", button("Add site", addIpsec, "", { ariaLabel: "Add a site with IPsec" }),
+  table("ipsec_sites", [["Name", (s) => s.name], ["Other side", (s) => s.endpoint || "Calls us"], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ")], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", ipsecStatus]], "No sites with IPsec."),
+  draft.ipsec_sites.length > 0 && h("p", { className: "soft" }, "Settings that fit on the other side: IKEv2 with a pre-shared key, AES-256, SHA-256 and DH group 14 or 19, in both phases. PFS on. The networks are the same as here, mirrored."));

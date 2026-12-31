@@ -19,7 +19,7 @@ from fwcore import kernel, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
-from tests.netns.lab import HAS_IPV6, HAS_PPPOE, needs_vlans, needs_wireguard, run
+from tests.netns.lab import HAS_IPSEC, HAS_IPV6, HAS_PPPOE, needs_vlans, needs_wireguard, run
 
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth>
@@ -91,6 +91,8 @@ class NetworkdTest(unittest.TestCase):
         self.engine = self.restarted()
         for file in kernel.NETWORK_FILES.iterdir():
             file.unlink()
+        for name in kernel.UNITS:
+            (kernel.DNS_FILES / name).unlink(missing_ok=True)  # there is no systemd here that could stop their services
         subprocess.run(["networkctl", "reload"], capture_output=True)
         self.wait_for({"eth1": ["10.10.10.50/24"], "eth2": []})
 
@@ -340,13 +342,10 @@ class NetworkdTest(unittest.TestCase):
         client.wait(10)
         self.until("the end", lambda: "pppoe0" not in run("ip", "-br", "link").stdout)
 
-    def test_vpn_sites(self):
-        """Another router with a network of its own. We call it, and both networks reach each other."""
-        tell = kernel._tell
-        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
-
+    def two_sites(self, *unshare):
+        """(router, lan, seen_as): the router of another site, a device here, and which address a server in one of them sees."""
         def far(port):
-            other = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+            other = subprocess.Popen(["unshare", "--net", *(unshare if port == "far0" else ()), "sleep", "150"])
             self.addCleanup(other.wait)
             self.addCleanup(other.kill)
             self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
@@ -357,9 +356,6 @@ class NetworkdTest(unittest.TestCase):
 
         self.addCleanup(run, "ip", "link", "set", "far0", "up")
         router, lan = far("far0"), far("far2")
-        private = run("wg", "genkey").stdout
-        Path("/run/site.key").write_text(private)
-        public = run("wg", "pubkey", input=private).stdout.strip()
         for line in ("ip link set lo up", "ip addr add 192.168.70.9/24 dev lo", "ip addr add 203.0.113.2/24 dev far0", "ip link set far0 up"):
             run(*router, *line.split())
         for line in ("ip addr add 192.168.50.9/24 dev far2", "ip link set far2 up", "ip route add default via 192.168.50.1"):
@@ -374,6 +370,17 @@ class NetworkdTest(unittest.TestCase):
             script = f"import socket; print(socket.create_connection(('{host}', 80), 2, ('{device}', 0)).recv(99).decode())"
             return subprocess.run([*place, sys.executable, "-c", script], capture_output=True, text=True).stdout.strip()
 
+        return router, lan, seen_as
+
+    def test_vpn_sites(self):
+        """Another router with a network of its own. We call it, and both networks reach each other."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+
+        router, lan, seen_as = self.two_sites()
+        private = run("wg", "genkey").stdout
+        Path("/run/site.key").write_text(private)
+        public = run("wg", "pubkey", input=private).stdout.strip()
         site = {"name": "office", "networks": ["192.168.70.0/24"], "ours": ["eth2"], "public_key": public, "endpoint": "203.0.113.2:51821"}
         ways = {"eth0": "203.0.113.1/24", "eth2": "192.168.50.1/24"}
 
@@ -396,6 +403,71 @@ class NetworkdTest(unittest.TestCase):
         self.keep(more={}, **ways)
         use()  # from nothing, networkd makes it with the site
         self.until("the way to the site", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 20)
+
+    @unittest.skipUnless(HAS_IPSEC, "this machine has no strongSwan, or this kernel no IPsec interfaces")
+    def test_ipsec(self):
+        """A firewall of another brand: strongSwan with settings of its own, that knows nothing of our interface."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        router, lan, seen_as = self.two_sites("--mount", "--propagation", "private")
+        net, router = router, [*router, "-m", "-r"]
+        for folder in ("/etc/swanctl/conf.d", "/etc/strongswan.d"):
+            for number, place in enumerate(([], router)):
+                run(*place, "sh", "-c", f"mkdir -p /run/{number}{folder} && cp -r {folder}/. /run/{number}{folder} && mount --bind /run/{number}{folder} {folder}")
+        theirs = """connections { us { version = 2
+            proposals = aes256-sha256-modp2048
+            local { auth = psk
+              id = 203.0.113.2 }
+            remote { auth = psk
+              id = 203.0.113.1 }
+            children { all { local_ts = 192.168.70.0/24
+              remote_ts = 192.168.50.0/24
+              esp_proposals = aes256-sha256-modp2048 } } } }
+            secrets { ike-us { secret = "a long key, shared \\"here\\"" } }"""
+        run(*router, "sh", "-c", "cat > /etc/swanctl/conf.d/theirs.conf", input=theirs)
+        run(*router, "sh", "-c", "mkdir -p /run/own && mount --bind /run/own /run")  # its socket is not ours
+        run(*router, "ip", "route", "add", "192.168.50.0/24", "via", "203.0.113.1", "src", "192.168.70.9")
+        other = subprocess.Popen([*router, "/usr/sbin/charon-systemd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.until("their strongSwan", lambda: subprocess.run([*router, "swanctl", "--load-all", "--noprompt"], capture_output=True).returncode == 0)
+
+        secrets = Path("/etc/fwcore/secrets")
+        secrets.mkdir(exist_ok=True)
+        good, bad = "s" + "1" * 24, "s" + "2" * 24
+        (secrets / good).write_text('a long key, shared "here"\n')
+        (secrets / bad).write_text("another long key\n")
+        Path("/run/fwcore-ipsec").mkdir(exist_ok=True)
+        running = []
+
+        def use(**changes):
+            self.keep(more={"ipsec_sites": [{"name": "office", "networks": ["192.168.70.0/24"], "ours": ["eth2"], "endpoint": "203.0.113.2", "secret": good, **changes}]}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+            for process in running:
+                process.terminate()
+                process.wait()
+            running[:] = [subprocess.Popen([sys.executable, "-m", "fwcore", "ipsec"])]
+            self.addCleanup(running[0].wait)
+            self.addCleanup(running[0].kill)
+
+        def state():
+            return self.engine.vpn()["ipsec"].get("office", {})
+        use(secret=bad)
+        self.until("the wrong key", lambda: "do not match" in (state().get("problem") or ""), 40)
+        self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
+        use()
+        self.until("the way to the site", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 40)  # and with its own address
+        self.assertEqual(seen_as(net, "192.168.50.9", "192.168.70.9"), "192.168.70.9")
+        self.until("the state", lambda: state().get("connected") and state()["received"] > 0, 15)
+        self.assertIsNone(state()["problem"])
+        self.assertIn("proto esp", run(*router, "ip", "xfrm", "state").stdout)
+        big = "import socket; s = socket.create_connection(('192.168.70.9', 80), 3, ('192.168.50.9', 0)); print(s.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG))"
+        self.assertLessEqual(int(run(*lan, sys.executable, "-c", big).stdout), 1360)
+        use(start="here")
+        self.until("only we may start", lambda: seen_as(lan, "192.168.70.9", "192.168.50.9") == "192.168.50.9", 40)
+        self.assertEqual(seen_as(net, "192.168.50.9", "192.168.70.9"), "")
+        self.keep(more={}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
+        self.assertNotIn("ipsec0", run("ip", "link").stdout)
+        self.assertEqual(seen_as(lan, "192.168.70.9", "192.168.50.9"), "")
 
     def test_vpn_service(self):
         """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""

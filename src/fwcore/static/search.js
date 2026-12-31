@@ -29,7 +29,7 @@ const FINDABLE = {
   Countries: ["geo geoip region block country", { "Blocked countries": "geo geoip region" }],
   VPN: ["wireguard remote access tunnel road warrior", {
     "Reach your networks from elsewhere": "wireguard remote access server set up endpoint", "Users": "people connect", "User groups": "access rights networks", "Keys": "wireguard qr code phone laptop file configuration",
-    "Other sites": "site to site branch office remote network tunnel", "VPN services": "proton mullvad nord provider send traffic client" }],
+    "Other sites": "site to site branch office remote network tunnel", "Firewalls of other brands (IPsec)": "ikev2 ipsec site to site fortinet cisco sonicwall pfsense azure aws strongswan tunnel", "VPN services": "proton mullvad nord provider send traffic client" }],
   Templates: ["profiles policy", {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],
@@ -41,7 +41,7 @@ const FINDABLE = {
 const MADE = {  // the page of everything that has a name of its own
   rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
-  vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
+  vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
   priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts",
 };
 const MAKE = [  // what can be started from here
@@ -53,7 +53,7 @@ const MAKE = [  // what can be started from here
   ["NAT", "Add 1:1 NAT", "new public address", () => edit("one_to_one"), () => wanPorts().length > 0], ["Objects", "Add address list", "new url", () => edit("address_lists")], ["DHCP and DNS", "Add your own name", "new host dns", () => edit("dns_names")],
   ["Network services", "Add dynamic DNS name", "new ddns", () => edit("dynamic_dns")], ["Alerts", "Add notification", "new email telegram", () => edit("notices")],
   ["VPN", "Add VPN user", "new person key", () => addVpnUser(), () => vpnOn()], ["VPN", "Add VPN user group", "new", () => edit("vpn_groups"), () => Boolean(draft.vpn)],
-  ["VPN", "Add a site", "new site to site office branch", () => edit("vpn_sites"), () => vpnOn()], ["VPN", "Add a VPN service", "new proton mullvad", () => addVpnService()], ["Users", "Add login user", "new account admin", () => editUser(), () => session.role === "Admin"],
+  ["VPN", "Add a site", "new site to site office branch", () => edit("vpn_sites"), () => vpnOn()], ["VPN", "Add a site with IPsec", "new ikev2 ipsec site office", () => addIpsec()], ["VPN", "Add a VPN service", "new proton mullvad", () => addVpnService()], ["Users", "Add login user", "new account admin", () => editUser(), () => session.role === "Admin"],
 ];
 const MOST_FOUND = 6;  // of one page
 

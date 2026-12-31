@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, ipv6, lists, local, monitor, page, portal, pppoe, reporter, securedns, services, terminal, vlanserver
+from . import addresses, backup, blocked, countries, diff, filter, ipsec, ipv6, lists, local, monitor, page, portal, pppoe, reporter, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -36,7 +36,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -566,7 +566,7 @@ class Engine:
                 heard = heard if received == device["received"] else now
                 self._heard[device["public_key"]] = (device["received"], heard)
                 device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
-        return {"public_key": self._kernel.vpn_public_key(), "devices": devices, "services": self._kernel.vpn_services()}
+        return {"public_key": self._kernel.vpn_public_key(), "devices": devices, "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
 
     def vlans(self, addresses: list) -> dict:
         """The secrets for these switches, and what the switches asked last."""

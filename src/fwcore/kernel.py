@@ -23,9 +23,11 @@ from .backup import BACKUP_FILE
 from .blocked import BLOCKED_FILE
 from .compiler import TABLE
 from .filter import FILTER_FILE
+from .ipsec import IPSEC_FILE
+from .ipsec import RUN as IPSEC_RUN
 from .lists import LISTS_FILE
 from .local import LOCAL_FILE
-from .model import SERVICE_PREFIX, VPN_INTERFACE
+from .model import IPSEC_INTERFACE, SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
 from .page import PAGE_FILE
@@ -47,7 +49,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -484,6 +486,9 @@ def use_settings(changed: set[str], expected: dict[str, str]) -> None:
                 _update_vpn(_place(VPN_FILE).read_text(encoding="utf-8"))
             _tell("the addresses", "networkctl", "reload")
             _wait_for(expected)
+            for name in sorted(changed):  # newer versions of networkd leave IPv6 addresses behind
+                if name.startswith(PREFIX) and name.endswith(SUFFIX) and _place(name).exists() and "LinkLocalAddressing=no" in _place(name).read_text(encoding="utf-8"):
+                    subprocess.run(["ip", "-6", "addr", "flush", "dev", name[len(PREFIX):-len(SUFFIX)]], capture_output=True, timeout=5)
     finally:
         for name, unit in UNITS.items():
             if name in changed and unit:
@@ -496,7 +501,7 @@ def _exists(name: str) -> bool:
 
 def _remove_device(name: str) -> None:
     if _exists(name):
-        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "vlan")
+        _tell("the VLANs and the VPN", "ip", "link", "delete", "dev", name, "type", "wireguard" if name == VPN_INTERFACE or name.startswith(SERVICE_PREFIX) else "xfrm" if name == IPSEC_INTERFACE else "vlan")
 
 
 # --- the VPN ---
@@ -658,6 +663,13 @@ def pppoe_status() -> dict:
         return json.loads((PPPOE_RUN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"state": "connecting", "address": None, "since": None, "problem": None}
+
+
+def ipsec_status() -> dict:
+    try:
+        return json.loads((IPSEC_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def report_status() -> dict:

@@ -86,6 +86,9 @@ class FakeKernel:
     def end_guest(self, network, mac, now):
         self.guests_ended = {(network, mac): now}
 
+    def ipsec_status(self):
+        return {}
+
     def pppoe_status(self):
         return {"state": "connected", "address": "203.0.113.50", "since": 1, "problem": None}
 

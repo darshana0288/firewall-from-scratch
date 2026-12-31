@@ -230,7 +230,7 @@ function dashboardPage() {
   ];
 }
 
-const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v) === name); return name === VPN ? "VPN" : vlan ? `VLAN ${vlan.name}` : active().interfaces[name] ? `${active().interfaces[name]} (${name})` : name || ""; };
+const networkName = (name) => { const vlan = draft.vlans.find((v) => vlanPort(v) === name); return name === "ipsec0" ? "IPsec" : name === VPN ? "VPN" : vlan ? `VLAN ${vlan.name}` : active().interfaces[name] ? `${active().interfaces[name]} (${name})` : name || ""; };
 
 /* ---------- devices ---------- */
 

@@ -10,7 +10,7 @@ const EMPTY = {
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
   vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
-  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null,
+  address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [],
 };
 const app = document.getElementById("app");
 let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
@@ -203,7 +203,7 @@ function moveVlan(from, to = null) {
     if (item.vlan === from && to) item.vlan = to;
     else if (item.vlan === from) delete draft.device_vlans[mac];
   }
-  for (const s of draft.vpn_sites) if ((s.ours || []).includes(from)) s.ours = s.ours.flatMap((name) => name !== from ? name : to || []);
+  for (const s of [...draft.vpn_sites, ...draft.ipsec_sites]) if ((s.ours || []).includes(from)) s.ours = s.ours.flatMap((name) => name !== from ? name : to || []);
   for (const kind of ["limits", "network_templates", "vpn_groups"]) {
     for (const item of draft[kind]) if ((item.networks || []).includes(from)) item.networks = item.networks.flatMap((name) => name !== from ? name : to || []);
     if (kind === "limits") draft.limits = draft.limits.filter((l) => (l.networks || []).length || (l.devices || []).length);
@@ -221,7 +221,7 @@ function rename(kind, from, to) {
   if (kind === "vpn_users") keysOf(from).forEach((key) => { key.user = to; });
   if (kind === "vpn_groups") draft.vpn_users.forEach((u) => { u.groups = swap(u.groups); });
   draft.vpn_groups.forEach((g) => { const key = kind === "services" ? "services" : "devices"; g[key] = swap(g[key]); });
-  if (kind === "services") draft.vpn_sites.forEach((s) => { s.services = swap(s.services); });
+  if (kind === "services") [...draft.vpn_sites, ...draft.ipsec_sites].forEach((s) => { s.services = swap(s.services); });
   if (kind !== "services") draft.priorities.forEach((p) => { p.devices = swap(p.devices); });
   for (const rule of [...draft.rules, ...draft.wan_choices, ...draft.priorities]) {
     if (kind === "services" && rule.services) rule.services = swap(rule.services);
@@ -377,6 +377,20 @@ const KINDS = {
       { key: "enabled", label: "Connected", type: "bool", initial: true }],
     make: (item, old) => makeSite(item, old),
   },
+  ipsec_sites: {
+    title: "site with IPsec", fields: [{ ...NAME, hint: "Where it is, for example office or cabin. Letters, digits, - and _" },
+      { key: "endpoint", label: "Internet address of the other side", optional: true, hint: "Its address or name, for example 203.0.113.7. Leave it empty if it has none that you can reach. Then it calls this firewall" },
+      { key: "networks", label: "Networks there", type: "words", hint: "With their size, for example 192.168.70.0/24. Enter exactly the same ones there" },
+      { key: "ours", label: "Our networks it is connected with", type: "networks", cable: true },
+      { key: "secret", label: "Shared key", type: "secret", least: 16, hint: "The same on both sides, at least 16 characters. Leave it empty, and this firewall makes a good one and shows it once" },
+      { key: "version", label: "IKE version", type: "select", options: () => [[2, "2, for everything of the last ten years"], [1, "1, for old devices"]] },
+      { key: "start", label: "Who may start connections", type: "select", options: () => Object.entries(SITE_START) },
+      { key: "services", label: "What they may use here", type: "multi", options: () => draft.services.map((s) => s.name), hint: "None ticked means everything" },
+      { key: "our_id", label: "Our name (local ID)", hint: "Only if the other side wants a certain one. Empty means our address" },
+      { key: "their_id", label: "Name of the other side (remote ID)", hint: "Empty means its address from above. If that device is behind another router, enter its own ID" },
+      { key: "enabled", label: "Connected", type: "bool", initial: true }],
+    make: (item, old) => makeIpsec(item, old),
+  },
   addresses: { title: "address", fields: [NAME, { key: "value", label: "Address", type: "device", names: false, hint: "10.1.0.5, 10.1.0.0/24, 10.1.0.5-10.1.0.20, or a hardware (MAC) address" }] },
   address_groups: { title: "group", fields: [NAME, { key: "members", label: "Members", type: "devices", groups: false, hint: "Tick devices in the list, or type an address, a network or a range" }] },
   services: {
@@ -474,6 +488,7 @@ function edit(kind, index = null, preset = {}, then = null) {
       if (!counts(spec, (key) => data.get(key))) continue;
       if (spec.type === "secret") {
         const text = data.get(spec.key).trim();
+        if (text && spec.least && text.length < spec.least) throw new Error(`${spec.label}: use at least ${spec.least} characters.`);
         const secret = text ? (await call("/api/secret", { value: text })).secret : old && old.kind === item.kind && old.provider === item.provider && old.secret;
         if (secret) item.secret = secret;
         continue;
@@ -780,7 +795,7 @@ function browserFile(install) {
 /* ---------- VPN ---------- */
 
 const vpnOn = () => Boolean(draft.vpn && draft.vpn.enabled !== false);
-const zoneOf = (iface) => iface === VPN ? "VPN" : draft.interfaces[iface];
+const zoneOf = (iface) => iface === VPN || iface === "ipsec0" ? "VPN" : draft.interfaces[iface];
 const toNumber = (ip) => ip.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
 const toAddress = (n) => [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join(".");
 
@@ -926,7 +941,7 @@ const PAGES = {
   Alerts: () => alertsPage(),
   Blocked: () => blockedPage(),
   Network() {
-    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN && !name.startsWith("vpnout-")).sort();
+    const names = [...new Set([...live.interfaces.map((i) => i.name), ...draft.vlans.map(vlanPort), ...Object.keys(draft.interfaces)])].filter((name) => name !== VPN && name !== "ipsec0" && !name.startsWith("vpnout-")).sort();
     const shown = ZONES.filter((z) => z !== "VPN" || vpnOn());
     const wans = names.filter((name) => draft.interfaces[name] === "WAN");
     const role = (name) => wans.length === 1 ? "Main" : !draft.failover ? "Not chosen" : draft.failover.backup === name ? "Backup" : "Main";
@@ -1061,7 +1076,7 @@ const PAGES = {
         ].map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))),
         part("Networks", "Every device in a network that is on gets no answer when it looks up an ad server, so the ad does not load. Nothing is installed on the devices.", null,
           names.length ? simpleTable(["Network", "Zone", "Block ads and trackers"], names.map((name) => [
-            [name === VPN ? "VPN" : name, vlan(name) && [h("br", {}), h("small", {}, `VLAN ${vlan(name).name}`)]], zoneOf(name),
+            [name === VPN ? "VPN" : name === "ipsec0" ? "IPsec" : name, vlan(name) && [h("br", {}), h("small", {}, `VLAN ${vlan(name).name}`)]], zoneOf(name),
             h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Block ads on ${name}`, checked: now.networks.includes(name), onchange: (e) => toggleFilter("networks", name, e.target.checked) }),
               now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet")),
           ])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."))),
@@ -1117,6 +1132,7 @@ const PAGES = {
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
     vpnOn() && !(draft.vpn_sites.length && !draft.vpn_users.length) && vpnSteps(),
     ...(draft.vpn ? [...userParts(), sitePart()] : []),
+    ipsecPart(),
     servicePart(),
   ],
   Templates: () => [
@@ -1213,7 +1229,7 @@ const SECTIONS = {
   interface_addresses: "Address of", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
-  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests",
+  time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests", ipsec_sites: "Site with IPsec",
 };
 const LABELS = { passphrase: "Passphrase", url: "Address of the folder", notice: "Sent with the email notification", user: "User name", ours: "Our networks", start: "Who may start connections", prefix: "Prefix for your networks", share: "Share of the backup port, in percent", private: "Block private addresses", spoofed: "Block our own addresses", server: "Server", protocol: "Protocol", secret: "Password", contact: "Whom to contact", https: "Also for https sites", zone: "Zone", address: "Address", gateway: "Gateway", port: "Port", from: "From", to: "To", zones: "Zones", tcp_ports: "Open ports", mode: "How it gets its address", dns: "DNS servers", dhcp: "Addresses it gives out", endpoint: "Internet address", enabled: "Turned on", order: "Order", networks: "Networks", lists: "Lists", allow: "Allowed for every device", allow_for: "Allowed for some devices", block: "Always blocked", skip: "Devices without it", days: "Days to keep", codes: "Blocked", incoming: "Connections from there", outgoing: "Connections to there", show: "Shown in the log", backup: "Backup port", apps: "Apps", safe: "Safe search", access: "In general", devices: "Devices and groups", vpn: "VPN apps", vpn_servers: "Allowed VPN servers", service: "Goes through the VPN service", down: "Download, in Mbit/s", up: "Upload, in Mbit/s", together: "Shared by all", kind: "Picture", device: "Device", vlan: "VLAN", by: "Put there by", unsigned: "Old device", server: "Server", public_key: "Key of the server", key: "Key of this firewall", preshared: "Has a second key", value: "" };
 const WHAT = { added: "New", removed: "Removed", changed: "Changed", order: "New order" };
@@ -1537,7 +1553,7 @@ async function refresh(background = false) {
   if (page === "Countries") places = await call("/api/countries", undefined, background).catch(() => places);
   if (["Network", "Devices"].includes(page) && draft && draft.vlans.length + draft.vlan_switches.length) await askVlans(background);
   if (["DHCP and DNS", "Network", "Devices", "VPN", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
-  if (live.config && (live.config.vpn || (live.config.vpn_services || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
+  if (live.config && (live.config.vpn || (live.config.vpn_services || []).length || (live.config.ipsec_sites || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
   if (page === "History") [audit, versions] = await Promise.all(["/api/audit", "/api/versions"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
