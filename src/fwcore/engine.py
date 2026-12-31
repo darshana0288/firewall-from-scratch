@@ -82,6 +82,8 @@ class Engine:
             if self._store.state().pending is not None:
                 log.warning("found an unconfirmed version at start; rolling back")
                 self._roll_back("the service restarted before a confirm")
+            else:
+                self._renew_services()
 
     def stop(self) -> None:
         with self._mutex, self._store.lock():
@@ -534,6 +536,26 @@ class Engine:
         except Exception as error:
             log.exception("could not set the network settings of the confirmed version")
             self._note("problem", {"user": "firewall", "source": "local"}, f"the network settings were not set back: {error}; restart the machine")
+
+    def _renew_services(self) -> None:
+        """An update can write the settings of DHCP, DNS and the like in a better way. Use that now, and leave addresses and rules alone."""
+        try:
+            version = self._store.state().confirmed
+            if version is None:
+                return
+            before = self._kernel.setting_files()
+            wanted = {name: text for name, text in _settings(loads(self._store.read(version))).items() if name in real_kernel.UNITS}
+            files = {**{name: text for name, text in before.items() if name not in real_kernel.UNITS}, **wanted}
+            if files != before:
+                self._kernel.save_settings(files)
+                try:
+                    self._kernel.use_settings(_changed(before, files), {})
+                except Exception:
+                    self._kernel.save_settings(before)
+                    self._kernel.use_settings(_changed(before, files), {})
+                    raise
+        except Exception:
+            log.exception("could not renew the settings of the services; the old ones stay in use")
 
     def _in_use(self) -> bool:
         """Read the version in use, unless that was done already."""

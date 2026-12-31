@@ -463,6 +463,28 @@ class EngineTest(unittest.TestCase):
         self.engine.cancel()
         self.assertEqual((self.kernel.changed, list(self.kernel.files)), ({"dnsmasq.conf"}, ["05-fwcore-lan0.network"]))
 
+    def test_an_update_renews_the_settings_of_services_only(self):
+        static = {"lan0": {"mode": "static", "address": "10.1.0.1/24"}}
+        token = self.engine.apply(json.dumps(lab(interface_addresses=static, network_services={"lan0": {}})))["token"]
+        self.now += 2
+        self.engine.tick()
+        self.kernel.ports["lan0"] = ["10.1.0.1/24"]
+        self.now += 1
+        self.engine.confirm(token, self.now)
+        new, script = dict(self.kernel.files), self.kernel.script
+        self.kernel.changed = None
+        self.restarted().start()
+        self.assertIsNone(self.kernel.changed)  # nothing new, nothing interrupted
+        old = {name: text + "# older\n" for name, text in new.items()}
+        self.kernel.files = dict(old)
+        self.restarted().start()
+        self.assertEqual((self.kernel.changed, self.kernel.script), ({"dnsmasq.conf"}, script))
+        self.assertEqual(self.kernel.files, {**old, "dnsmasq.conf": new["dnsmasq.conf"]})
+        self.kernel.files = dict(old)
+        with mock.patch.object(self.kernel, "use_settings", side_effect=[KernelError("refused"), None]), self.assertLogs("fwcore", "ERROR"):
+            self.restarted().start()
+        self.assertEqual(self.kernel.files, old)
+
     def test_disable_keeps_the_addresses(self):
         self.engine.confirm(self.move(), self.now)
         for _ in range(2):
