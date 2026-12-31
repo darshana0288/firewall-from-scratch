@@ -342,7 +342,7 @@ EOF
     sed 's/"192.168.78.120"/"192.168.78.130"/; s/"dns_servers"/"vlans": [{"name": "more", "port": "dev0", "id": 31}], "dns_servers"/; s/"dev0": "LAN"/"dev0": "LAN", "dev0.31": "LAN"/; s/"interface_addresses": {/"interface_addresses": {"dev0.31": {"mode": "static", "address": "192.168.80.2\/24"}, /; s/"addresses": {/"addresses": {"dev0.31": {"shared": "192.168.80.1", "other": "192.168.80.3"}, /' pair.json > pair2.json
     check "applies one more network" keep pair2.json
     check "it still has the shared address" shares
-    check "the services for the pair were not restarted by themselves" sh -c '[ "$(systemctl show -P NRestarts fwcore-pair)" = 0 ] || { journalctl -u fwcore-pair --no-pager -o short-precise | grep -vE "Keepalived|VRRP|STATE|notice" | cut -c1-170 | tail -14; exit 1; }'
+    check "the services for the pair were not restarted by themselves" sh -c '[ "$(systemctl show -P NRestarts fwcore-pair)" = 0 ] || { journalctl -u fwcore-pair --no-pager -o short-precise | grep -B12 "stopped by itself" | cut -c1-170; exit 1; }'
     ip netns delete pc; rm -r /etc/netns/pc
     ip link add p1 type veth peer name q1; ip link add p2 type veth peer name q2; ip link set q1 up; ip link set q2 up
     for kind in switch lacp backup; do

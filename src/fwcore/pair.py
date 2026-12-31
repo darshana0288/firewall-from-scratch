@@ -281,7 +281,9 @@ def serve(path: str, ask=None) -> None:
     ended = False
     while not stopping.is_set():
         if any(program.poll() is not None for program in programs):
-            log.error("one of the programs for the pair stopped")
+            for program in programs:
+                if program.poll() is not None:
+                    log.error("%s stopped by itself with the code %s", program.args[0], program.returncode)
             ended = True
             break
         with contextlib.suppress(subprocess.TimeoutExpired):
