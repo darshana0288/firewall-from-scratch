@@ -25,7 +25,7 @@ done < "$info.list"
 for part in preinst postinst prerm postrm md5sums; do
     if [ -f "$info.$part" ]; then cp -p "$info.$part" ".new/DEBIAN/$part"; fi
 done
-dpkg-query -s fwcore | grep -v '^Status:' > .new/DEBIAN/control
+dpkg-query -s fwcore | grep -vE '^(Status|Config-Version|Conffiles|Triggers-[A-Za-z]*):' > .new/DEBIAN/control
 (cd .new && md5sum -c --quiet DEBIAN/md5sums)  # somebody changed the program: do not offer it
 umask 077
 dpkg-deb --root-owner-group -Zgzip --build .new .new.package > /dev/null

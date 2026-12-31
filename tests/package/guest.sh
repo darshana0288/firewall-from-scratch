@@ -433,7 +433,8 @@ EOF
         (cd old && find usr -type f -print0 | xargs -0 md5sum) > sums; mv sums old/DEBIAN/md5sums
         dpkg-deb --root-owner-group -b old "$made.deb" > /dev/null
     done
-    check "installs an older version" apt-get install -yq --allow-downgrades ./1.0.0.deb
+    check "installs an older version" apt-get install -yq --allow-downgrades ./1.0.0.deb; cp check.log check.log.kept
+    check "the version before it was kept" sh -c "! grep 'could not be kept' check.log.kept && ls /var/lib/fwcore/programs/$now.deb /var/lib/fwcore/programs/$now.settings"
     check "it runs" wait_for_page
     sed 's/lan-to-internet/lan-to-outside/' config.json > other.json
     check "it keeps other settings" keep other.json

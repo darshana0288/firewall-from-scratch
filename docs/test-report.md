@@ -277,6 +277,7 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 27. 1.4.0~rc9, the same day: older versions of the firewall itself. 380 unit and web tests passed.
    - The package made again from an installed one has the same files and the same rights as the original. When somebody changed a file, it is not kept, and the update goes on.
    - **On a clean Ubuntu:** see the installation test (`tests/package/guest.sh`). It goes to an older version, changes the settings there, and comes back from the web page with the settings from before. A version whose web page does not start is replaced by the present one again.
+   - This test found a mistake: for a package that was fully set up, dpkg adds a line that a package must not have, so nothing was kept. The update itself was not affected.
 
 28. 1.4.0~rc10, the same day: rules inside one network.
    - **With real traffic between three devices at one switch, and one at a port of its own:** one device does not reach another, but still the third one and the firewall. With "only known devices", an unknown one gets no answer at all, not even to ARP. Rules for a VLAN count only there, also when both networks use the same cable.
