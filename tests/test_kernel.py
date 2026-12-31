@@ -13,6 +13,16 @@ ICMP = ("fwcore allow lan-out: IN=lan0 OUT=wan0 SRC=10.1.0.10 DST=1.1.1.1 LEN=80
         "[SRC=1.1.1.1 DST=10.1.0.10 PROTO=UDP SPT=53 DPT=40000 ]")
 
 
+class PortGroupTest(unittest.TestCase):
+    def test_a_group_made_anew_gets_its_ports_back(self):
+        """From a spare line to LACP only the file of the group changes, not those of its ports."""
+        files = {"05-fwcore-lag-lan.netdev": "Kind=bond", "05-fwcore-no8.network": "Bond=lag-lan\n", "05-fwcore-no9.network": "DHCP=no\n"}
+        with mock.patch.object(kernel, "setting_files", return_value=files), mock.patch.object(kernel, "_exists", return_value=True):
+            with self.assertRaisesRegex(kernel.KernelError, "^no8 could not"):
+                kernel._join_ports({"05-fwcore-lag-lan.netdev"}, seconds=0)
+            kernel._join_ports({"05-fwcore-eth0.network"}, seconds=0)
+
+
 class TrafficLogTest(unittest.TestCase):
     def read(self, *messages, code=0):
         out = "".join(json.dumps({"MESSAGE": m, "__REALTIME_TIMESTAMP": "1800000000123456"}) + "\n" for m in messages)

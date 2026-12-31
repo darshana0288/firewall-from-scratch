@@ -545,10 +545,11 @@ def _free_ports(changed: set[str]) -> None:
 
 def _join_ports(changed: set[str], seconds: float = 15) -> None:
     """Wait until every port is in its group. networkd of Ubuntu 24.04 can try it before the group is there, and gives up."""
-    wanted = {}
-    for name in changed:
-        if name.startswith(PREFIX) and name.endswith(SUFFIX) and _place(name).exists() and _exists(port := name[len(PREFIX):-len(SUFFIX)]):
-            if group := re.search(r"^(?:Bridge|Bond)=(\S+)$", _place(name).read_text(encoding="utf-8"), re.M):
+    wanted, renewed = {}, addresses.created(changed)
+    for name, text in setting_files().items():
+        if name.endswith(SUFFIX) and _exists(port := name[len(PREFIX):-len(SUFFIX)]):
+            group = re.search(r"^(?:Bridge|Bond)=(\S+)$", text, re.M)
+            if group and (name in changed or group[1] in renewed):  # a group made anew has lost its ports, though their files are the same
                 wanted[port] = group[1]
     end, again = time.monotonic() + seconds, time.monotonic() + 2
     while missing := [port for port, group in sorted(wanted.items()) if (Path("/sys/class/net", port, "master").resolve().name if Path("/sys/class/net", port, "master").exists() else "") != group]:
