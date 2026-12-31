@@ -264,7 +264,7 @@ def shape(speeds: dict[str, tuple[float, float]]) -> bool:
         if not right(incoming, down):
             _tell("the line speed", "tc", "qdisc", "replace", "dev", incoming, "root", *_cake("down", down))
             changed = True
-        if not any(item.get("dev") == port and item.get("kind") == "clsact" for item in json.loads(_tell("the line speed", "tc", "-j", "qdisc", "show", "dev", port) or "[]")):
+        if not any(item.get("kind") == "clsact" for item in json.loads(_tell("the line speed", "tc", "-j", "qdisc", "show", "dev", port) or "[]")):
             _tell("the line speed", "tc", "qdisc", "add", "dev", port, "clsact")
         if incoming not in _tell("the line speed", "tc", "filter", "show", "dev", port, "ingress", "pref", str(_SHAPE)):
             subprocess.run(["tc", "filter", "delete", "dev", port, "ingress", "pref", str(_SHAPE)], capture_output=True, timeout=RELOAD_SECONDS)  # noqa: S607

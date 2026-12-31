@@ -32,7 +32,11 @@ SECOND_PC = "10.1.0.11"
 
 
 def run(*command, **options):
-    return subprocess.run(command, check=True, text=True, capture_output=True, **options)
+    done = subprocess.run(command, text=True, capture_output=True, **options)
+    if done.returncode:
+        print(done.stderr[-2000:], file=sys.stderr)
+    done.check_returncode()
+    return done
 
 
 def inside(ns, *command):

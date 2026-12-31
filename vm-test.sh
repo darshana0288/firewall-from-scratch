@@ -18,7 +18,7 @@ else
     run -3 $s.TemplateTest $s.ActivityTest &
     run -4 $s.FrictionTest $s.BlockPageTest &
     # shellcheck disable=SC2046
-    run "" $(ls tests/test_*.py | sed 's/\//./;s/\.py$//') tests.netns.test_traffic tests.netns.test_failover
+    run "" $(ls tests/test_*.py | sed 's/\//./;s/\.py$//') tests.netns.test_traffic tests.netns.test_failover tests.netns.test_edge
     wait
 fi
 state > /tmp/fw-after.txt
