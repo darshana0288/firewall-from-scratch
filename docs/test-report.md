@@ -225,6 +225,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 13. 1.3.0~rc9 shows the next steps for a new VPN and for a VPN service, with a button for each step that is missing. The whole flow was tested in a browser with a stand-in for the kernel, and 30 web and service tests passed. The VPN page and its menu entry also show green, yellow or red, and link to the connected devices; every state was tested in the same way. New too: light, dark or system look, and colors for the terminal. All 19 pages were looked at in the dark look. Only the web page changed, with one more file to serve.
 14. 1.3.0~rc10 offers known devices and whole groups when devices are added to the VPN, and makes a group from the same window. Tested in a browser against the real web service, with a list of sample devices: a group with a member that was never seen, two devices with the same name, a group that was added before, and wrong input. Only the web page changed.
 15. 1.3.0~rc11 manages the VPN by people: users with labelled keys, and user groups that say what they reach. 224 unit and web tests passed, a new network test sends real traffic of three users and a key without a user through the rules, and the whole flow was tested in a browser: adding, renaming, turning off and deleting users and groups, and giving an old key to a user.
+   No phone or laptop has connected with the key of a user yet.
+16. 2026-12-30, the first runs on GitHub, on clean Ubuntu 24.04 and 26.04. The archive for a new machine passed: its installer finds a machine ready, refuses damaged files and a machine with another firewall switched on,
+   installs, prints the link for the first admin, and the package then passes restart, update, removal and the upgrade from the MVP.
+   Three things were found. On Ubuntu 26.04, a change to the VPN makes connected users connect anew, because systemd-networkd sets all keys again; on 24.04 it does not. This is now in the guide. The tests of the page for blocked sites needed `curl`,
+   which was missing there. And the login prompt of the test machine cut off the last results of the package test, which now have a serial port of their own.
 
 ## Known limits
 
