@@ -273,6 +273,16 @@ button.name:hover { color: var(--act); background: none; }
 .badge.act { background: var(--act-bg); color: #0057cc; }
 .badge.wait { background: #ffefc2; color: #6b4a00; }
 .badge.stop { background: #fde7e6; color: #a5241f; }
+.badge.ok { background: var(--pass-bg); color: var(--pass); }
+
+/* What is still to do, with a button for each step */
+.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 1.7rem minmax(0, 1fr) auto; gap: .2rem .8rem; align-items: center; padding: .75rem 0; border-top: 1px solid var(--line); }
+.steps li:first-child { border-top: 0; }
+.steps li::before { content: counter(step); align-self: start; display: grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%; background: var(--field); color: var(--soft); font-weight: 600; }
+.steps li.done::before { content: "\2713"; background: var(--pass-bg); color: var(--pass); }
+.steps .badge { margin-left: .5rem; }
+@media (max-width: 700px) { .steps li { grid-template-columns: 1.7rem minmax(0, 1fr); } .steps li > button { grid-column: 2; justify-self: start; } }
 
 /* The panel of one device */
 .panel { position: sticky; top: 1rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; max-height: calc(100vh - 2rem); overflow: auto; padding: 1.25rem; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }

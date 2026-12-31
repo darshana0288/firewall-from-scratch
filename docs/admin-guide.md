@@ -209,6 +209,10 @@ To make a new certificate, run `sudo rm /var/lib/fwcore-page/ca.pem` and `sudo s
    If the firewall is behind another router, forward UDP port 51820 on that router.
 2. **Add device**, then open the settings in the WireGuard app: scan the code with a phone, or import the file on a laptop. It is shown only once and works like a key.
 3. Add a rule from VPN to LAN. Without one, a device connects but reaches nothing.
+4. Only if a device sends everything through the VPN: it also needs a rule from VPN to WAN and an outbound translation (NAT) for the VPN. One button adds both.
+5. **Review and apply**, then connect.
+
+The page shows these as **Next steps**, says which are done, and has a button for each one that is missing.
 
 If a phone or laptop is lost, delete the device on this page and apply.
 

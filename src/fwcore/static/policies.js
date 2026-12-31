@@ -314,7 +314,20 @@ function addVpnService() {
     draft.vpn_services.push(service);
     close();
     save();
+    goTo("VPN", `Next steps for ${service.name}`);
   }, close));
+}
+
+// What is still missing until a VPN service carries traffic.
+function serviceSteps(s) {
+  const templates = draft.network_templates.filter((t) => t.service === s.name), used = templates.some((t) => (t.networks || []).length || (t.devices || []).length), found = (vpn.services || []).find((other) => other.public_key === s.public_key);
+  const open = (name) => button("Open templates", () => goTo("Templates", "Network templates"), "", { ariaLabel: `Next step for ${s.name}: ${name}` });
+  return stepList(`Next steps for ${s.name}`, [
+    [templates.length ? "done" : "todo", "Choose it in a network template", templates.length ? `Chosen in ${templates.map((t) => t.name).join(", ")}.` : "In a template, choose it under “Send their internet traffic through”.", !templates.length && open("choose it in a template")],
+    [used ? "done" : "todo", "Give the template to devices or networks", "Only their internet traffic goes through the service. They still need a rule to WAN, as for the normal internet. The firewall does the translation (NAT) for the service itself.", templates.length > 0 && !used && open("give the template to devices")],
+    applyStep(),
+    [found && found.seen ? "done" : "todo", "Wait for “Connected”", "It appears in the table above a few seconds after you apply. If not, the file may be old: make a new one at the service."],
+  ]);
 }
 
 function servicePart() {
@@ -324,9 +337,9 @@ function servicePart() {
     return !found ? "Starting" : !found.seen ? h("span", { className: "deny" }, "No answer yet") : Date.now() / 1000 - found.seen < 200 ? [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${amount(found.received)} down, ${amount(found.sent)} up`)] : [h("span", { className: "deny" }, "No answer"), h("br", {}), h("small", {}, `since ${new Date(found.seen * 1000).toLocaleString()}`)];
   };
   const users = (s) => draft.network_templates.filter((t) => t.service === s.name).map((t) => t.name);
-  return part("VPN services", "Send the internet traffic of chosen devices through a service such as Proton VPN or Mullvad. The sites they visit see the address of the service.", button("Add a VPN service", addVpnService, draft.vpn_services.length ? "" : "main"),
+  return [part("VPN services", "Send the internet traffic of chosen devices through a service such as Proton VPN or Mullvad. The sites they visit see the address of the service.", button("Add a VPN service", addVpnService, draft.vpn_services.length ? "" : "main"),
     table("vpn_services", [["Name", (s) => s.name], ["Server", (s) => `${s.server}:${s.port}`], ["Status", state], ["Used by", (s) => users(s).length ? users(s).map((name) => `template ${name}`).join(", ") : button("Choose a template", () => goTo("Templates", "Network templates"), "plain reading")]], "None yet.", false, false),
-    draft.vpn_services.length > 0 && !draft.secure_dns && h("p", { className: "notice" }, "The names of the sites are still looked up through your normal connection. ", button("Turn on encrypted DNS", () => goTo("DHCP and DNS", "Where the firewall looks up names"), "plain"), "to hide them from your internet provider."));
+    draft.vpn_services.length > 0 && !draft.secure_dns && h("p", { className: "notice" }, "The names of the sites are still looked up through your normal connection. ", button("Turn on encrypted DNS", () => goTo("DHCP and DNS", "Where the firewall looks up names"), "plain"), "to hide them from your internet provider.")), ...draft.vpn_services.map(serviceSteps)];
 }
 
 /* ---------- terminal ---------- */

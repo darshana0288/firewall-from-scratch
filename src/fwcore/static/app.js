@@ -701,13 +701,54 @@ function editVpn() {
       "Your devices connect to it. If another router is in front of the firewall, enter the address of that router, and forward the port below from there"),
     field("UDP port", input("port", { value: old.port || 51820 })),
     field("Address of the firewall inside the VPN", input("address", { value: old.address || "10.8.0.1/24" }), "A network that you use nowhere else, also not at the places you connect from"),
+    !draft.vpn && h("p", { className: "notice" }, "This alone does not let anyone in yet. After you save, this page shows the next steps: add a device, allow what it may reach, and apply."),
   ], "Save to draft", async (data) => {
-    const before = clone(draft);
+    const before = clone(draft), isNew = !draft.vpn;
     draft.vpn = { enabled: data.has("enabled"), address: data.get("address").trim(), port: numberOr(data.get("port")), endpoint: data.get("endpoint").trim() };
     try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
     close();
     save();
+    if (isNew && vpnOn()) { goTo("VPN", "Next steps"); toast("The VPN is in your draft. Follow the next steps to make it work."); }
   }, close));
+}
+
+/* What is still missing until a VPN works. A step is [state, title, text, button]; the state is "done", "todo", "check" or "optional". */
+const STEP_STATES = { done: "Done", todo: "To do", check: "Check this", optional: "If you need it" };
+function stepList(title, steps) {
+  const left = steps.filter(([state]) => state === "todo" || state === "check").length;
+  const list = h("ol", { className: "steps" }, steps.map(([state, name, text, action]) => h("li", { className: state },
+    h("div", {}, h("strong", {}, name), h("span", { className: `badge ${{ done: "ok", todo: "wait", check: "wait" }[state] || ""}` }, STEP_STATES[state]), h("p", { className: "soft" }, text)), action)));
+  return part(title, left ? `The VPN works when these are done. ${left} ${left === 1 ? "step is" : "steps are"} left.` : null, null, left ? list : h("details", {}, h("summary", {}, "Everything is done. Show the steps"), list));
+}
+const applyStep = () => [isChanged() ? "todo" : "done", "Apply your changes", "Until then, everything here is only a draft.", isChanged() && button("Review and apply", review, "", { ariaLabel: "Review and apply the VPN" })];
+
+function vpnSteps() {
+  const allowed = draft.rules.filter((r) => r.src_zone === "VPN" && r.action === "allow" && r.enabled !== false), inside = ["LAN", "DMZ", "MGMT"].filter((z) => interfacesIn(z).length);
+  const own = allowed.filter((r) => r.dst_zone !== "WAN"), out = allowed.some((r) => r.dst_zone === "WAN"), shares = draft.outbound_nat.some((n) => n.src_zone === "VPN");
+  const freeName = (items, name) => { let n = 1, found = name; while (items.some((i) => i.name === found)) found = `${name}-${n += 1}`; return found; };
+  const newRule = (zone) => ({ name: freeName(draft.rules, `vpn-to-${zone.toLowerCase()}`), src_zone: "VPN", dst_zone: zone, action: "allow", enabled: true });
+  const allowInternet = () => {
+    if (!out) draft.rules.push({ ...newRule("WAN"), name: freeName(draft.rules, "vpn-to-internet") });
+    if (!shares) draft.outbound_nat.push({ name: freeName(draft.outbound_nat, "vpn-internet"), src_zone: "VPN" });
+    save();
+    toast("Added to your draft: a rule from VPN to WAN and an outbound translation for the VPN.");
+  };
+  const addresses = live.interfaces.filter((i) => draft.interfaces[i.name] === "WAN").flatMap((i) => i.addresses).map((a) => a.split("/")[0]);
+  const behind = addresses.length > 0 && addresses.every(privateNet), hidden = privateNet(draft.vpn.endpoint), connected = vpn.devices.filter((d) => d.seen);
+  return stepList("Next steps", [
+    (behind || hidden) && [connected.some((d) => d.from && !privateNet(d.from)) ? "done" : "check", "Make the firewall reachable from the internet",
+      [behind && `The internet port has the private address ${addresses[0]}, so another router is in front. On that router, forward UDP port ${draft.vpn.port} to ${addresses[0]}.`,
+        hidden && `Devices elsewhere cannot find ${draft.vpn.endpoint}, because it is a private address too. Enter the public address of that router or a dynamic DNS name, before you add devices.`].filter(Boolean).join(" "),
+      hidden && button("Change the address", editVpn, "", { ariaLabel: "Next step: change the address" })],
+    [draft.vpn_devices.length ? "done" : "todo", "Add your phone or laptop", "The firewall makes its settings. Scan or import them in the WireGuard app.", !draft.vpn_devices.length && button("Add a device", addVpnDevice, "", { ariaLabel: "Next step: add a device" })],
+    [own.length ? "done" : "todo", "Add a rule, so that it reaches your networks", own.length ? `Allowed by ${own.map((r) => `${r.name} (to ${r.dst_zone})`).join(", ")}.` : "Without a rule from VPN, a device connects but reaches nothing. NAT is not needed for this.",
+      !own.length && inside.length > 0 && button("Add the rule", () => edit("rules", null, newRule(inside[0])), "", { ariaLabel: "Next step: add the rule" })],
+    [out && shares ? "done" : out || shares ? "todo" : "optional", "Let it use the internet through this firewall",
+      out && shares ? "The rule and the outbound translation (NAT) are there." : out ? "The rule is there, but the outbound translation (NAT) is missing." : shares ? "The outbound translation (NAT) is there, but the rule from VPN to WAN is missing." : "Only for devices that send everything through the VPN. It takes a rule from VPN to WAN and an outbound translation (NAT).",
+      !(out && shares) && button(out || shares ? "Add what is missing" : "Add both", allowInternet, "", { ariaLabel: "Next step: allow the internet" })],
+    applyStep(),
+    [connected.length ? "done" : "todo", "Connect and try it", "Turn the VPN on in the WireGuard app, away from home, for example with WiFi off. The device then shows “Connected” below. A Windows PC does not answer pings from another network unless its own firewall allows it."],
+  ].filter(Boolean));
 }
 
 function addVpnDevice() {
@@ -1017,6 +1058,7 @@ const PAGES = {
       h("p", {}, !draft.vpn ? "The VPN is not set up yet." : !vpnOn() ? "The VPN is off. Its devices are kept." : `On at ${draft.vpn.endpoint}, UDP port ${draft.vpn.port}. The firewall is ${draft.vpn.address.split("/")[0]} inside the VPN.`,
         !same(draft.vpn, active().vpn) && [h("br", {}), h("small", {}, "not applied yet")]),
       vpnOn() && movedTo() && h("p", { className: "notice" }, `The internet address of the firewall is now ${movedTo()}, so devices do not find it at ${draft.vpn.endpoint}. Change it here and in the WireGuard app of each device. If it changes often, use a name from a dynamic DNS service instead.`)),
+    vpnOn() && vpnSteps(),
     draft.vpn && part("Devices", null, vpnOn() && button("Add device", addVpnDevice, "main"),
       table("vpn_devices", [["Name", (d) => d.name], ["Address", (d) => d.address], ["Last connected", lastSeen], ["Data", vpnData]], "No devices yet.")),
     vpnOn() && part("What the devices may reach", "Nothing, until a rule from VPN allows it. For the internet, they also need an outbound translation on the NAT page.", button("Add rule", () => edit("rules", null, { src_zone: "VPN", dst_zone: "LAN" })),
