@@ -330,6 +330,16 @@ class PortGroup:
 
 
 @dataclass(frozen=True)
+class PortLogin:
+    """A port where the provider or the switch asks who we are, before anything else goes through (802.1X)."""
+
+    port: str
+    method: str
+    user: str
+    secret: str
+
+
+@dataclass(frozen=True)
 class Placed:
     """A device that belongs in a VLAN, by its hardware address."""
 
@@ -746,6 +756,7 @@ class Config:
     ipsec_sites: tuple[IpsecSite, ...] = ()
     openvpn_sites: tuple[OpenvpnSite, ...] = ()
     port_groups: tuple[PortGroup, ...] = ()
+    port_logins: tuple[PortLogin, ...] = ()
     routing: Routing | None = None
     openvpn: OpenVpn | None = None
     ike: IkeVpn | None = None
@@ -1355,6 +1366,24 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
     return tuple(found)
 
 
+def _port_logins(items, groups: tuple[PortGroup, ...]) -> tuple[PortLogin, ...]:
+    if not isinstance(items, dict):
+        raise ConfigError("sign-in at a port: expected an object of port: settings")
+    found = []
+    for port, item in sorted(items.items()):
+        label = f"sign-in at {port}"
+        item = _fields(item, label, ("method", "user", "secret"), {})
+        if not _IFACE.fullmatch(port) or "." in port or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, *GROUP_KINDS.values())):
+            raise ConfigError(f"{label}: choose a real network port, not a VLAN or a group")
+        if group := next((group for group in groups if port in group.ports), None):
+            raise ConfigError(f"{label}: {port} belongs to {group.name}. A port in a group cannot sign in")
+        user, secret = _line(item["user"], f"{label}: user name"), _secret(item["secret"], label)
+        if not user.strip() or not secret:
+            raise ConfigError(f"{label}: enter the user name, and the password or the certificate")
+        found.append(PortLogin(port, _choice(item["method"], f"{label}: method", ("tls", "peap", "ttls", "md5")), user, secret))
+    return tuple(found)
+
+
 def _port_groups(items, interfaces: dict[str, str], top: dict) -> tuple[PortGroup, ...]:
     found: list[PortGroup] = []
     vlans = {f"{item.get('port')}.{item.get('id')}" for item in top["vlans"] if isinstance(item, dict)} if isinstance(top["vlans"], list) else set()
@@ -1668,7 +1697,7 @@ def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
 
 
 # What both firewalls would do at the same time, so it cannot be used with a pair yet.
-_NOT_WITH_A_PAIR = {"port_groups": "several ports as one", "ike": "the VPN that is built into devices", "ipsec_sites": "VPN with IPsec", "openvpn_sites": "VPN to other sites with OpenVPN", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
+_NOT_WITH_A_PAIR = {"port_groups": "several ports as one", "port_logins": "signing in at a port (802.1X)", "ike": "the VPN that is built into devices", "ipsec_sites": "VPN with IPsec", "openvpn_sites": "VPN to other sites with OpenVPN", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
 
 
 def _pair(top: dict, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Pair | None:
@@ -2306,6 +2335,7 @@ SECTIONS = {
     "vlans": [],
     "device_vlans": {},
     "port_groups": [],
+    "port_logins": {},
     "vlan_switches": [],
     "vlan_others": "main",
     "vpn": None,
@@ -2614,6 +2644,7 @@ def parse(data) -> Config:
         ipsec_sites=ipsec_sites,
         openvpn_sites=openvpn_sites,
         port_groups=port_groups,
+        port_logins=_port_logins(top["port_logins"], port_groups),
         pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
         openvpn=openvpn,

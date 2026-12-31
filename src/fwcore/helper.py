@@ -37,6 +37,7 @@ _ARGUMENTS = {
     "terminal": ("text", "admin", "who"),
     "dns_filter": (),
     "save_secret": ("value", "who"),
+    "save_port_login": ("method", "password", "certificates", "who"),
     "save_ovpn": ("file", "user", "password", "who"),
     "reports": ("test", "who"),
     "routing": (),

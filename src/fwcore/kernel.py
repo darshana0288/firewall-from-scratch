@@ -37,6 +37,8 @@ from .pair import PAIR_FILE
 from .pair import RUN as PAIR_RUN
 from .page import PAGE_FILE
 from .portal import ENDED_FILE, PORTAL_FILE, SESSIONS
+from .portlogin import LOGIN_FILE
+from .portlogin import RUN as LOGIN_RUN
 from .pppoe import PPPOE_FILE
 from .pppoe import RUN as PPPOE_RUN
 from .reporter import REPORT_FILE, SECRETS
@@ -61,7 +63,7 @@ _TIMES = Path("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", ovpnsites.OVPN_SITES_FILE: "fwcore-openvpn-sites.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service", openvpn.OPENVPN_FILE: "fwcore-openvpn.service", ovpnsites.OVPN_SITES_FILE: "fwcore-openvpn-sites.service", WEBSITES_FILE: "fwcore-websites.service", FLOWS_FILE: "fwcore-flows.service", LOGIN_FILE: "fwcore-port-login.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -551,16 +553,23 @@ def _join_ports(changed: set[str], seconds: float = 15) -> None:
             group = re.search(r"^(?:Bridge|Bond)=(\S+)$", text, re.M)
             if group and (name in changed or group[1] in renewed):  # a group made anew has lost its ports, though their files are the same
                 wanted[port] = group[1]
-    end, again = time.monotonic() + seconds, time.monotonic() + 2
-    while missing := [port for port, group in sorted(wanted.items()) if (Path("/sys/class/net", port, "master").resolve().name if Path("/sys/class/net", port, "master").exists() else "") != group]:
+    def outside() -> list[str]:
+        found = {port: Path("/sys/class/net", port, "master") for port in wanted}
+        return [port for port, group in sorted(wanted.items()) if (found[port].resolve().name if found[port].exists() else "") != group]
+    end, again, why = time.monotonic() + seconds, time.monotonic() + 2, ""
+    while missing := outside():
         if time.monotonic() > end:
-            raise KernelError(f"{', '.join(missing)} could not be put together with the other ports")
+            raise KernelError(f"{', '.join(missing)} could not be put together with the other ports{': ' if why else ''}{why}")
         if time.monotonic() > again and all(_exists(wanted[port]) for port in missing):
             for port in missing:
-                if wanted[port].startswith(GROUP_KINDS["lacp"]):
-                    _tell("the ports", "ip", "link", "set", "dev", port, "down")  # a line takes in only ports that are down
-                _tell("the ports", "networkctl", "reconfigure", port)
-            again = time.monotonic() + 4
+                if wanted[port].startswith(GROUP_KINDS["lacp"]):  # a line takes in only ports that are down, and networkd can bring them up too early, again and again
+                    subprocess.run(["ip", "link", "set", "dev", port, "down"], capture_output=True, timeout=5)
+                    done = subprocess.run(["ip", "link", "set", "dev", port, "master", wanted[port]], text=True, capture_output=True, timeout=5)
+                    why = done.stderr.strip()[:200]
+                    subprocess.run(["ip", "link", "set", "dev", port, "up"], capture_output=True, timeout=5)
+                else:
+                    _tell("the ports", "networkctl", "reconfigure", port)
+            again = time.monotonic() + (1 if why else 4)
         time.sleep(0.1)
 
 
@@ -828,6 +837,13 @@ def pppoe_status() -> dict:
         return json.loads((PPPOE_RUN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"state": "connecting", "address": None, "since": None, "problem": None}
+
+
+def port_logins() -> dict:
+    try:
+        return json.loads((LOGIN_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def ipsec_status() -> dict:

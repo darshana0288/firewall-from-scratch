@@ -12,7 +12,7 @@ const EMPTY = {
   version: 1, interfaces: {}, management: { zones: ["MGMT"], tcp_ports: [22, 443] }, addresses: [], address_groups: [],
   services: [], rules: [], outbound_nat: [], port_forwards: [], isolated: [],
   isolated_devices: [], friction: [], guest_networks: [], interface_addresses: {},
-  port_groups: [], vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, ike: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
+  port_groups: [], port_logins: {}, vlans: [], device_vlans: {}, vlan_switches: [], vlan_others: "main", vpn: null, vpn_users: [], vpn_groups: [], vpn_devices: [], openvpn: null, ike: null, vpn_sites: [], network_services: {}, reservations: [], dns_servers: [], routes: [], dns_filter: null, activity: null, countries: null, block_page: null, blocked: null, decoys: [], failover: null, wan_choices: [], limits: [], secure_dns: null, network_templates: [], vpn_services: [], device_info: [],
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], openvpn_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null,
 };
 const app = document.getElementById("app");
@@ -1052,6 +1052,7 @@ const PAGES = {
                 h("option", { value: "" }, "No zone"), PORT_ZONES.map((z) => h("option", { value: z, selected: draft.interfaces[name] === z }, z)))));
           }))))),
       portsPart(),
+      portLoginPart(),
       part("VLANs", "A VLAN is a separate network on the same cable. Choose its devices here, and the firewall puts them there. A switch or access point that sets the number itself works too. The firewall lets devices in different VLANs reach each other only if a rule allows it, also within one zone.",
         Object.keys(draft.interface_addresses).length > 0 && button("Add VLAN", addVlan),
         table("vlans", [["Name", (v) => v.name], ["Port", (v) => v.port], ["Number", (v) => v.id], ["Interface", vlanPort], ["Devices", vlanCell]],
@@ -1289,7 +1290,7 @@ function readOnly(main) {
 const SECTIONS = {
   interfaces: "Zone of", management: "Access to the firewall", addresses: "Address", address_groups: "Group", services: "Service", rules: "Rule",
   outbound_nat: "Outbound translation", port_forwards: "Port forward", isolated: "Isolated devices", isolated_devices: "Isolated device", friction: "Friction Mode", network_templates: "Network template", vpn_services: "VPN service", device_info: "Name and picture of", limits: "Speed limit", guest_networks: "Guest network",
-  interface_addresses: "Address of", port_groups: "Ports as one", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", ike: "VPN of iPhones, iPads and Macs", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
+  interface_addresses: "Address of", port_groups: "Ports as one", port_logins: "Sign-in at", vlans: "VLAN", device_vlans: "VLAN of", vlan_switches: "Switch or access point", vlan_others: "Devices without a VLAN", vpn: "VPN", vpn_users: "VPN user", vpn_groups: "VPN user group", vpn_devices: "VPN key", openvpn: "OpenVPN", ike: "VPN of iPhones, iPads and Macs", vpn_sites: "Site", network_services: "DHCP and DNS on", reservations: "Device with a fixed address",
   dns_servers: "DNS servers", secure_dns: "Encrypted DNS", routes: "Static route", dns_filter: "Ad blocking", activity: "Activity", countries: "Countries", block_page: "Page for blocked sites", blocked: "Records of what was blocked", decoys: "Decoy", failover: "Backup connection", wan_choices: "Traffic for an internet port",
   address_lists: "Address list", one_to_one: "1:1 NAT", nat_reflection: "Port forwards from inside", wan_guard: "Protection of the internet ports", line_speeds: "Speed of the line on", priorities: "Priority", dns_names: "Name", dnssec: "Check signed answers (DNSSEC)",
   time_server: "Time server", mdns: "Finding devices in other networks", dynamic_dns: "Dynamic DNS name", notices: "Notification", syslog: "Log server", ipv6: "IPv6", auto_backup: "Automatic backup", guest_portal: "Sign-in page for guests", ipsec_sites: "Site with IPsec", openvpn_sites: "Site with OpenVPN", routing: "Dynamic routing", intrusion: "Intrusion protection", pair: "Second firewall", websites: "Website", flow_export: "Records of connections", sign_in_server: "Server for logins",

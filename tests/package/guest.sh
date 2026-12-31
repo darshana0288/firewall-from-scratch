@@ -36,7 +36,7 @@ found = ask("dns_filter"); print(found); assert found["size"] > 100000 or found[
 asks() { PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c "from fwcore.helper import ask; $1"; }
 others() { # the services that use programs of other packages run inside their limits, and their stock services stay off
     local unit
-    for unit in portal ipsec routing pppoe intrusion websites flows openvpn openvpn-sites; do
+    for unit in portal ipsec routing pppoe port-login intrusion websites flows openvpn openvpn-sites; do
         systemctl is-active "fwcore-$unit" && [ "$(systemctl show -P NRestarts "fwcore-$unit")" = 0 ] || { journalctl -u "fwcore-$unit" --no-pager | tail -20; return 1; }
     done
     for unit in strongswan frr suricata keepalived conntrackd caddy; do ! systemctl is-active $unit || return 1; done
@@ -258,13 +258,15 @@ print(json.dumps({"name": "iphone", "address": "10.20.0.2", "networks": ["192.16
     office=$(asks 'from fwcore import openvpn
 key, cert, _ = openvpn.certificate("branch", True)
 print(ask("save_ovpn", file=f"client\ndev tun\nremote 203.0.113.8 1194 udp\n<ca>\n{cert}</ca>\n<cert>\n{cert}</cert>\n<key>\n{key}</key>\n", user="", password="", who={"user": "test"})["profile"])')
+    login=$(asks 'print(ask("save_port_login", method="peap", password="x", certificates="", who={"user": "test"})["secret"])')
     cat > others.json <<EOF
 {"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "WAN"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
  "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.1/24"}, "pp0": {"mode": "pppoe", "user": "me", "secret": "$key"}}, "network_services": {"dev0": {}}, "dns_servers": ["1.1.1.1"],
  "guest_portal": {"networks": ["dev0"], "title": "Hello guests"}, "ipsec_sites": [{"name": "branch", "networks": ["10.30.0.0/16"], "endpoint": "203.0.113.9", "ours": ["dev0"], "secret": "$key"}],
- "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
+ "routing": {"announce": ["dev0"], "ospf": {"networks": ["dev0"]}, "rip": {"networks": ["dev0"]}, "bgp": {"as": 65001, "neighbors": [{"name": "core", "address": "192.168.78.9", "as": 65002, "secret": "$key"}]}},
  "vpn": {"address": "10.18.0.1/24", "endpoint": "192.168.78.1"}, "openvpn": {"address": "10.19.0.1/24"}, "ike": {"address": "10.20.0.1/24"},
  "vpn_devices": [{"name": "laptop", "address": "10.19.0.2", "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "openvpn": "k0123456789abcdef"}, $phone],
+ "port_logins": {"pp0": {"method": "peap", "user": "me", "secret": "$login"}},
  "openvpn_sites": [{"name": "office", "networks": ["10.31.0.0/16"], "ours": ["dev0"], "profile": "$office"}],
  "websites": [{"name": "cloud", "host": "cloud.duckdns.org", "to_address": "192.168.78.10", "to_port": 8080}], "flow_export": {"server": "192.168.78.10", "networks": ["dev0"]}, "sign_in_server": {"server": "192.168.78.10", "secret": "$key"},
  "intrusion": {"networks": ["dev0"], "block": true}}
@@ -290,6 +292,7 @@ for _ in range(30):
 open("/run/fwcore-openvpn/status.json").read(); found = ask("vpn")["devices"]; print(len(found)); assert [d["online"] for d in found] == [False, False]'
     check "the page may read the states" sh -c 'stat -c %a /run/fwcore-openvpn/status.json /run/fwcore-websites/status.json | sort -u | grep -x 644'
     check "OpenVPN gives its certificate, and keeps its key" asks 'found = ask("openvpn"); assert "BEGIN CERTIFICATE" in found["cert"] and "PRIVATE" not in str(found)'
+    check "wpa_supplicant waits for the other side" sh -c 'sleep 2; cat /run/fwcore-port-login/status.json; grep "not asked" /run/fwcore-port-login/status.json && wpa_cli -p /run/fwcore-port-login/talk -i pp0 status'
     check "the way to a site with OpenVPN is there" sh -c "ip route get 10.31.0.1 | grep 'dev ovs-'"
     check "OpenVPN for sites runs without rights" sh -c 'for p in $(pgrep -u fwcore-openvpn -f openvpn-sites/ovs); do grep CapEff /proc/$p/status; done | grep -x "CapEff:.0000000000000000"'
     check "the site is asked" asks 'found = ask("vpn")["openvpn_sites"]; print(found); assert found["office"]["connected"] is False and "ready" not in str(found) and "missing" not in str(found)'
@@ -327,7 +330,7 @@ EOF
         check "both ports are in it, with its address and VLAN ($kind)" sh -c "[ \"\$(ls -d /sys/class/net/$group/lower_p1 /sys/class/net/$group/lower_p2 | wc -l)\" = 2 ] && ip -4 addr show $group | grep 192.168.81.1/24 && ip -4 addr show $group.8 | grep 192.168.82.1/24"
     done
     check "applies and keeps a configuration" keep config.json
-    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /sys/class/net/ike0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn "/sys/class/net/ovs-$(echo "$office" | cut -c2-9)" /etc/fwcore/openvpn-sites.json /sys/class/net/sw-box /sys/class/net/lag-box /sys/class/net/p1/master
+    check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /sys/class/net/ike0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json /run/fwcore-websites /etc/fwcore/flows.json /sys/class/net/ovpn0 /run/fwcore-openvpn "/sys/class/net/ovs-$(echo "$office" | cut -c2-9)" /etc/fwcore/openvpn-sites.json /etc/fwcore/port-logins.json /run/fwcore-port-login /sys/class/net/sw-box /sys/class/net/lag-box /sys/class/net/p1/master
     check "helper, web page, DHCP, DNS and its filter run" running
     check "the DNS filter has its lists" filtering
     check "the web app can read the measurements" measuring

@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, ovpnsites, page, pair, portal, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
+from . import addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, services, signin, terminal, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -37,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **ovpnsites.render(config), **flows.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config), **websites.render(config), **openvpn.render(config), **ovpnsites.render(config), **flows.render(config), **portlogin.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -519,6 +519,9 @@ class Engine:
             if port:  # the page shows the connection at its port
                 line = next((item for item in ports if item["name"] == PPPOE_INTERFACE), {"addresses": []})
                 ports = [{**item, "addresses": line["addresses"], "pppoe": self._kernel.pppoe_status()} if item["name"] == port else item for item in ports if item["name"] != PPPOE_INTERFACE]
+            if (config or {}).get("port_logins"):
+                signed = self._kernel.port_logins()
+                ports = [{**item, "login": signed.get(item["name"]) or {"open": False, "problem": None}} if item["name"] in config["port_logins"] else item for item in ports]
             return {**status, "config": config, "warnings": found, "interfaces": ports, "clock": time.strftime("%H:%M %Z", self._local())}
 
     def versions(self) -> list:
@@ -691,6 +694,16 @@ class Engine:
         self._note("file of a VPN site saved", who, f"{host}:{port}")
         return {"profile": name, "server": f"{host}:{port} ({kind.upper()})"}
 
+    def save_port_login(self, method: str, password: str, certificates: str, who: dict) -> dict:
+        """Keep the password, or the certificate and its key, for signing in at a port."""
+        try:
+            kept = portlogin.read_login(method, password, certificates)
+        except portlogin.LoginError as error:
+            raise ApplyError(str(error)) from None
+        name = self._kernel.save_secret(json.dumps(kept), "root")
+        self._note("password saved", who, "for signing in at a port")
+        return {"secret": name, "checks": "ca" in kept}
+
     def reports(self, test: bool = False, who: dict = CONSOLE) -> dict:
         """What the services for dynamic DNS and notifications did last. With test: send everything now."""
         if test is True:
@@ -761,6 +774,9 @@ class Engine:
         # What this version removes makes room for others.
         for name in addresses.created(self._kernel.setting_files()) - ours:
             present.pop(name, None)
+        for login in config.port_logins:
+            if login.port not in present:
+                raise ApplyError(f"{login.port} does not exist on this machine, so it cannot sign in")
         for group in config.port_groups:  # their ports give up what they have
             for port in group.ports:
                 if present.pop(port, None) is None:

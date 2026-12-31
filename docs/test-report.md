@@ -257,9 +257,12 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 23. 1.4.0~rc5, the same day: one rule for several zones, and the VPN that is built into iPhone, iPad and Mac. 338 unit and web tests passed.
    - **IKEv2 with a real strongSwan that plays the phone,** on Ubuntu 24.04 and 26.04: it asks for the same encryption as Apple's client, gets its own address, reaches the network of its user group and nothing else. It comes back from another internet address without having said goodbye. A certificate with the same name that the firewall did not make is refused. A user without a user group connects and reaches nothing.
    - The profile for Apple devices and the file for the strongSwan app were checked for their content. No real iPhone, Mac or Android phone has used them yet.
-24. 1.4.0~rc6, the same day: OpenVPN to other sites, and several ports as one. 349 unit and web tests passed.
+24. 1.4.0~rc6, the same day: OpenVPN to other sites, several ports as one, sign-in at a port, and RIP. 355 unit and web tests passed.
    - **OpenVPN with a real server** that has its own certificates, like the one of a pfSense: both sides reach each other. What the server tries to set (routes, DNS) is ignored, and the client runs without any rights.
    - **Ports with a real systemd-networkd:** two devices at two ports reach each other in a switch, and only the firewall when the ports are kept apart. One line with a spare and LACP take both ports in. Afterwards each port works on its own again. No switch of another maker was at the other end.
+   - **802.1X with a real hostapd** that plays the switch: a wrong password is refused, the right one and a certificate open the port. A switch with another certificate than the chosen one does not get the password.
+   - **RIP with a real FRRouting** on the other side: both learn the other's network. A wrong key brings nothing, and the page says so.
+   - On Ubuntu 24.04, ports did not go back into a line when only its kind changed, from a spare to LACP or back. The firewall now puts them in itself.
    - The network tests of rc5 on GitHub had one failure: a test had left a folder behind that the next one needed. The firewall itself was not affected, and the tests clean up now.
 
 ## Known limits

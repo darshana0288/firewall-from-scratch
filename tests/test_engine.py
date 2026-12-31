@@ -108,6 +108,9 @@ class FakeKernel:
     def ipsec_status(self):
         return {}
 
+    def port_logins(self):
+        return {"eth0": {"open": True, "problem": None}}
+
     def pppoe_status(self):
         return {"state": "connected", "address": "203.0.113.50", "since": 1, "problem": None}
 

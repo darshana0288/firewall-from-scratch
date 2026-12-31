@@ -97,7 +97,8 @@ All of it is off until you turn it on. What works and what is missing compared w
 - **Protection of the internet ports**: blocks senders with false addresses. Leave **private and reserved addresses** off if the firewall is behind another router or on a lab network.
 - **IPv6**: **Automatic** asks the provider for a prefix, and each network you tick gets a part of it. Devices then have addresses of their own on the internet, but nobody can start a connection to them. To reach a server, choose **Open a port** there.
   A device with rules, limits or a template of its own stays on IPv4, so nothing gets around them.
-- **Dynamic routing**: only with several routers that speak OSPF or BGP. Choose which of your networks they learn. Set a key, or any device there could send wrong ways.
+- **Sign-in at a port (802.1X)**: a few providers, and switches in some companies, let nothing through before a sign-in. Enter the user name, and the password or the certificate with its key, as they gave them to you. With a password, also choose the certificate of the other side. Without it, whoever is at the other end of the cable can ask for the password.
+- **Dynamic routing**: only with several routers that speak OSPF, BGP or RIP. RIP is old and slow; use it only if the other router has nothing else. Choose which of your networks they learn. Set a key, or any device there could send wrong ways.
 
 ### Several ports as one (page Network)
 

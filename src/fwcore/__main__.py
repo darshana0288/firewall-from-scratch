@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, openvpn, ovpnsites, page, pair, portal, pppoe, reporter, routing, securedns, vlanserver, websites
+from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, reporter, routing, securedns, vlanserver, websites
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     add("pair", "work together with a second firewall")
     add("intrusion", "look into the traffic for known attacks")
     add("portal", "show the sign-in page for guests")
+    add("port-login", "sign in at a network port")
     add("pppoe", "sign in at the internet provider")
     add("report", "keep public names on our address, and send notices")
     add("monitor", "run the measurements for the dashboard")
@@ -146,6 +147,8 @@ def run(args) -> None:
         portal.serve("/etc/fwcore/portal.json")
     elif args.command == "local":
         local.serve("/etc/fwcore/local.json")
+    elif args.command == "port-login":
+        portlogin.serve("/etc/fwcore/port-logins.json")
     elif args.command == "pppoe":
         pppoe.serve("/etc/fwcore/pppoe.json")
     elif args.command == "report":

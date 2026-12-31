@@ -27,7 +27,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | NAT64 and DNS64 | No | Only for networks without any IPv4 |
 | Filtering inside one network (layer 2) | Partly | The ports of a switch made here can be kept apart, all or none. A single device can be moved into a VLAN of its own |
 | VLAN priority tags at the provider | Yes, new | A priority from 0 to 7 for each VLAN |
-| 802.1X at the provider | No | Few providers need it |
+| 802.1X at the provider | Yes, new | With a certificate or a password. The firewall signs in itself. It does not pass on the sign-in of a box from the provider |
 
 ## Routing and the internet line
 
@@ -40,7 +40,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Traffic through a chosen line | Yes | |
 | Watching the lines | Yes | Every 5 seconds, with a history |
 | Static routes | Yes | |
-| Dynamic routing | Yes, new | OSPF and BGP for IPv4, with FRRouting. No RIP |
+| Dynamic routing | Yes, new | OSPF, BGP and RIP for IPv4, with FRRouting |
 | PPPoE | Yes, new | |
 | Short waiting times under load (bufferbloat), priorities | Yes, new | CAKE. Calls and games first |
 | Speed limits | Yes | For devices, groups and networks |

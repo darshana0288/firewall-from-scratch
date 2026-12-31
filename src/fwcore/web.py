@@ -490,6 +490,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._ask("vpn_key", private=private, preshared=preshared, who=self._who())
         self._json(200, {"service": service})
 
+    def port_login(self, data):
+        """How a port signs in. The password or key goes to the privileged service, and nowhere else."""
+        self._json(200, self._ask("save_port_login", method=data.get("method"), password=data.get("password") or "", certificates=data.get("certificates") or "", who=self._who()))
+
     def vpn_openvpn_site(self, data):
         """The file of another site. It holds keys, so it goes to the privileged service, and nowhere else."""
         self._json(200, self._ask("save_ovpn", file=data.get("file"), user=data.get("user") or "", password=data.get("password") or "", who=self._who()))
@@ -650,6 +654,7 @@ _ROUTES = {
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
     ("POST", "/api/vpn/site"): (_Handler.vpn_site, "Operator"),
+    ("POST", "/api/port-login"): (_Handler.port_login, "Operator"),
     ("POST", "/api/vpn/openvpn-site"): (_Handler.vpn_openvpn_site, "Operator"),
     ("POST", "/api/vpn/service"): (_Handler.vpn_service, "Operator"),
     ("POST", "/api/terminal"): (_Handler.terminal, "Operator"),

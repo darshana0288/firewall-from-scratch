@@ -75,7 +75,7 @@ All times are 2026.
 | 31 Dec | Third part: OpenVPN, websites on own servers with free certificates, sign-in through RADIUS, records of connections (NetFlow, IPFIX), speed test inside the network | 1.4.0~rc3 |
 | 31 Dec | Rules for single networks and internet ports, sign-in through LDAP, priority of a VLAN | 1.4.0~rc4 |
 | 31 Dec | One rule for several zones, the VPN that is built into iPhone, iPad and Mac (IKEv2) | 1.4.0~rc5 |
-| 31 Dec | OpenVPN to other sites, several ports as one switch or one line | 1.4.0~rc6 |
+| 31 Dec | OpenVPN to other sites, several ports as one switch or one line, sign-in at a port (802.1X), RIP | 1.4.0~rc6 |
 
 ## Decisions, and why
 
@@ -92,7 +92,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **349 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **355 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -113,7 +113,7 @@ Be careful with these until somebody did:
 - a real switch or access point that asks for VLANs,
 - a real VPN service, and VPN users on real phones,
 - a certificate from the real Let's Encrypt, the OpenVPN app on real phones, and the VPN built into a real iPhone or Mac,
-- PPPoE, IPv6 and dynamic DNS at a real provider, IPsec with a device of another brand, and OSPF or BGP with a router of another maker,
+- PPPoE, 802.1X, IPv6 and dynamic DNS at a real provider, IPsec with a device of another brand, and OSPF or BGP with a router of another maker,
 - intrusion prevention for some weeks in a real network, and a pair of two real machines,
 - speed limits and a second internet line on real connections,
 - many devices with much traffic, and speed on small hardware,
@@ -123,7 +123,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** RIP, NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

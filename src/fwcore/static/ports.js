@@ -78,3 +78,52 @@ const portsPart = () => (draft.port_groups.length > 0 || realPorts().length > 1)
   table("port_groups", [["Name", (g) => [g.name, h("br", {}), h("small", {}, groupPort(g))]], ["Works as", (g) => [GROUP_KIND[g.kind], g.apart && [h("br", {}), h("small", {}, "ports kept apart")]]], ["Ports", portState],
     ["", (g) => [!active().port_groups.some((other) => same(other, g)) && h("small", {}, "not applied yet "), canChange() && button("Change", () => editPortGroup(draft.port_groups.indexOf(g)), "plain", { ariaLabel: `Change the ports of ${g.name}` })]]],
   "Each port works on its own.", false, false));
+
+/* ---------- signing in at a port ---------- */
+
+const LOGIN_METHODS = { tls: "Certificate (EAP-TLS)", peap: "Password (PEAP)", ttls: "Password (EAP-TTLS)", md5: "Password (MD5, old)" };
+
+function loginState(port) {
+  if (!same(draft.port_logins[port], (active().port_logins || {})[port])) return h("span", { className: "soft" }, "Not applied yet");
+  const found = (live.interfaces.find((i) => i.name === port) || {}).login;
+  return found && found.open ? h("span", { className: "allow" }, "Signed in") : h("span", { className: "deny" }, (found && found.problem) || "Signing in…");
+}
+
+function editPortLogin(port = null) {
+  const old = port ? draft.port_logins[port] : null, choices = realPorts().filter((name) => !groupOf(name) && !draft.port_logins[name]);
+  if (!old && !choices.length) return toast("There is no port left that could sign in.");
+  const password = field("Password", input("password", { type: "password", autocomplete: "new-password", placeholder: old && old.method !== "tls" ? "Saved. Type here only to change it" : "" }));
+  const files = h("input", { type: "file", multiple: true, accept: ".pem,.crt,.cer,.key,.txt" });
+  const filesTitle = document.createTextNode(""), filesField = field(filesTitle, files, " ");
+  const show = (method) => {
+    password.hidden = method === "tls";
+    filesField.hidden = method === "md5";
+    filesField.lastChild.textContent = method === "tls" ? "Our certificate, its private key, and the certificate of the other side, as text files (PEM). They can also be in one file" : "Without it, whoever is at the other end of the cable can ask for the password. Your provider or your company has this file";
+    filesTitle.textContent = method === "tls" ? "Certificates and key" : "Certificate of the other side";
+  };
+  show(old ? old.method : "tls");
+  dialog(old ? `Sign-in at ${port}` : "Sign in at a port", (close) => form([
+    !old && field("Port", h("select", { name: "port" }, choices.map((name) => h("option", { value: name, selected: draft.interfaces[name] === "WAN" }, name + (draft.interfaces[name] ? ` (${draft.interfaces[name]})` : ""))))),
+    field("How", h("select", { name: "method", onchange: (e) => show(e.target.value) }, Object.entries(LOGIN_METHODS).map(([value, text]) => h("option", { value, selected: Boolean(old) && old.method === value }, text))), "Your provider or the administrator of the other side tells you"),
+    field("User name", input("user", { value: old ? old.user : "", autocomplete: "off" }), "With a certificate, often the name in it, or a hardware address"),
+    password, filesField,
+    h("p", { className: "hint" }, "Passwords and keys are saved on the firewall only. They are not in backups."),
+  ].filter(Boolean), "Save to draft", async (data) => {
+    const method = data.get("method"), name = port || data.get("port"), user = data.get("user").trim();
+    if (!user) throw new Error("Enter the user name.");
+    const texts = method === "md5" ? [] : await Promise.all([...files.files].map((file) => file.text()));
+    const typed = method !== "tls" && data.get("password"), keep = old && old.method === method && !typed && !texts.length;
+    if (method !== "tls" && !typed && !keep) throw new Error(texts.length ? "Type the password again, because it is saved together with the certificate." : "Enter the password.");
+    const secret = keep ? old.secret : (await call("/api/port-login", { method, password: typed || "", certificates: texts.join("\n") })).secret;
+    const before = clone(draft);
+    draft.port_logins = { ...draft.port_logins, [name]: { method, user, secret } };
+    try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
+    close();
+    save();
+  }, close));
+}
+
+const portLoginPart = () => part("Sign-in at a port (802.1X)", "Only if your provider, or the switch that the firewall is connected to, lets nothing through before a sign-in. Most do not ask for this.",
+  canChange() && button("Set up a sign-in", () => editPortLogin()),
+  Object.keys(draft.port_logins).length > 0 && simpleTable(["Port", "User name", "How", "Status", ""], Object.entries(draft.port_logins).sort().map(([port, item]) => [port, item.user, LOGIN_METHODS[item.method], loginState(port),
+    canChange() && [button("Change", () => editPortLogin(port), "plain", { ariaLabel: `Change the sign-in at ${port}` }), button("Turn off", () => { const { [port]: gone, ...rest } = draft.port_logins; draft.port_logins = rest; save(); }, "plain danger", { ariaLabel: `Turn off the sign-in at ${port}` })]])));

@@ -242,7 +242,7 @@ address of the other port. If neither works, or nobody measures, the route stays
 
 ## Services that use other programs
 
-`fwcore-pppoe` (pppd), `fwcore-ipsec` (strongSwan), `fwcore-routing` (FRRouting) and `fwcore-intrusion` (Suricata) work alike: the helper writes one JSON file to `/etc/fwcore`, the unit
+`fwcore-pppoe` (pppd), `fwcore-port-login` (wpa_supplicant), `fwcore-ipsec` (strongSwan), `fwcore-routing` (FRRouting) and `fwcore-intrusion` (Suricata) work alike: the helper writes one JSON file to `/etc/fwcore`, the unit
 starts only if the file is there, and our program writes the settings of the other one, starts it, watches it, and writes `status.json` for the page. The services that come with those packages are switched off.
 IPsec goes through an interface, `ipsec0` (xfrm), so the rules see it like any port, and a route to the other site never leads into the open. Learned routes have a lower rank than those of a WAN port.
 Suricata sits behind the rules: nftables queues the packets that were already allowed (`queue ... bypass`), and only while a connection has moved less than 2 MB. Names that devices look up go through it on the way in.

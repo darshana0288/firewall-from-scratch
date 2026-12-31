@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fwcore import ike, intrusion, kernel, openvpn, ovpnsites, pppoe
+from fwcore import ike, intrusion, kernel, openvpn, ovpnsites, portlogin, pppoe
 from fwcore.audit import Audit
 from fwcore.engine import ApplyError, Engine
 from fwcore.store import State, Store
@@ -763,6 +763,68 @@ disable-dco
         self.until("our network there", lambda: "10.10.10.0/24 via 192.168.50.1" in ways(*net), 40)
         stop()
         self.assertNotIn("192.168.7", ways())
+
+    @unittest.skipUnless(shutil.which("hostapd") and shutil.which("wpa_supplicant"), "this machine has no hostapd")
+    def test_port_login(self):
+        """A switch that lets a port in only after a sign-in: with a password, and with a certificate. A wrong one is refused."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        other = subprocess.Popen(["unshare", "--net", "sleep", "200"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.until("the other side", lambda: os.readlink(f"/proc/{other.pid}/ns/net") != os.readlink("/proc/self/ns/net"))
+        run("ip", "link", "set", "far0", "netns", str(other.pid))
+        there = ["nsenter", "-t", str(other.pid), "-n"]
+        self.addCleanup(run, "ip", "link", "set", "far0", "up")
+        self.addCleanup(run, *there, "ip", "link", "set", "far0", "netns", str(os.getpid()))
+        run(*there, "ip", "link", "set", "far0", "up")
+        folder = Path("/run/switch")
+        folder.mkdir()
+        switch_key, switch_cert, _ = openvpn.certificate("switch", True)
+        our_key, our_cert, _ = openvpn.certificate("us", False)
+        (folder / "key").write_text(switch_key)
+        (folder / "cert").write_text(switch_cert)
+        (folder / "ca").write_text(switch_cert + our_cert)
+        (folder / "users").write_text('"dana" PEAP\n"us" TLS\n"dana" MSCHAPV2 "right one" [2]\n')
+        (folder / "conf").write_text(f"interface=far0\ndriver=wired\nlogger_stdout=-1\nlogger_stdout_level=1\nieee8021x=1\neap_reauth_period=0\nuse_pae_group_addr=1\neap_server=1\neap_user_file={folder}/users\nca_cert={folder}/ca\nserver_cert={folder}/cert\nprivate_key={folder}/key\n")
+        switch = subprocess.Popen([*there, "hostapd", str(folder / "conf")], stdout=self.enterContext(open("/run/switch/log", "w")), stderr=subprocess.STDOUT)
+        self.addCleanup(switch.wait)
+        self.addCleanup(switch.terminate)
+        kernel.SECRETS.mkdir(exist_ok=True)
+        portlogin.RUN.mkdir(exist_ok=True)
+        running = []
+
+        def stop():
+            for process in running:
+                process.terminate()
+                process.wait()
+            running.clear()
+        self.addCleanup(stop)
+
+        def use(method, user, password="", certificates=""):
+            stop()
+            (portlogin.RUN / "status.json").unlink(missing_ok=True)
+            secret = self.engine.save_port_login(method, password, certificates, {"user": "test"})["secret"]
+            self.keep(more={"port_logins": {"eth0": {"method": method, "user": user, "secret": secret}}}, eth0={"mode": "dhcp"}, eth2="192.168.50.1/24")
+            running.append(subprocess.Popen([sys.executable, "-m", "fwcore", "port-login"], stdout=subprocess.DEVNULL))
+
+        def login():
+            return next(item for item in self.engine.overview()["interfaces"] if item["name"] == "eth0")["login"]
+
+        def said():
+            return (login(), Path("/run/switch/log").read_text()[-2500:])
+        use("peap", "dana", "wrong", switch_cert)
+        self.until("the refusal", lambda: "did not accept" in (login()["problem"] or ""), 30, said)
+        use("peap", "dana", "right one", our_cert)  # not the certificate of this switch, so it does not get the password
+        self.until("the refusal", lambda: "did not accept" in (login()["problem"] or ""), 30, said)
+        use("peap", "dana", "right one", switch_cert)
+        self.until("the sign-in with a password", lambda: login()["open"], 40, said)
+        use("tls", "us", certificates=our_key + our_cert + switch_cert)
+        self.until("the sign-in with a certificate", lambda: login()["open"], 40, said)
+        for name in ("eth0.key", "eth0.conf"):
+            self.assertEqual((portlogin.RUN / name).stat().st_mode & 0o777, 0o600)
+        stop()
+        self.keep(more={}, eth0="203.0.113.1/24", eth2="192.168.50.1/24")
 
     def test_vpn_service(self):
         """One device goes out through a VPN service, the other one does not, and nothing leaves next to it."""

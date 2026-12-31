@@ -1,0 +1,36 @@
+[Unit]
+Description=Firewall: sign in at a network port (802.1X)
+After=network.target
+ConditionPathExists=/etc/fwcore/port-logins.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl port-login
+KillMode=mixed
+TimeoutStopSec=10
+Restart=always
+RestartSec=5
+RuntimeDirectory=fwcore-port-login
+RuntimeDirectoryMode=0755
+UMask=0077
+# wpa_supplicant talks to the port below any address, so it stays root, with little else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+MemoryMax=64M
+TasksMax=30
+
+[Install]
+WantedBy=multi-user.target
