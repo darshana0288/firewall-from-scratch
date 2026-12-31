@@ -42,6 +42,14 @@ def config(vlans=(), more=None, **addresses):
     })
 
 
+def everybody_may_use_tun() -> None:
+    """As udev leaves it on a real machine."""
+    if not os.path.exists("/run/tun"):
+        os.mknod("/run/tun", stat.S_IFCHR | 0o666, os.makedev(10, 200))
+        os.chmod("/run/tun", 0o666)
+        run("mount", "--bind", "/run/tun", "/dev/net/tun")
+
+
 class NetworkdTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -537,9 +545,7 @@ class NetworkdTest(unittest.TestCase):
         """The other side is an OpenVPN server, as on a pfSense. We only have the file that it gives."""
         tell = kernel._tell
         self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
-        os.mknod("/run/tun", stat.S_IFCHR | 0o666, os.makedev(10, 200))
-        os.chmod("/run/tun", 0o666)  # as udev leaves it on a real machine
-        run("mount", "--bind", "/run/tun", "/dev/net/tun")
+        everybody_may_use_tun()
         router, lan, seen_as = self.two_sites()
         folder = Path("/run/server")
         (folder / "clients").mkdir(parents=True)
@@ -1032,10 +1038,7 @@ disable-dco
         """A device that has only IPv6 asks for a name, and opens the page of a server that has only IPv4."""
         tell = kernel._tell
         self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
-        if not os.path.exists("/run/tun"):
-            os.mknod("/run/tun", stat.S_IFCHR | 0o666, os.makedev(10, 200))
-            os.chmod("/run/tun", 0o666)  # as udev leaves it on a real machine
-        run("mount", "--bind", "/run/tun", "/dev/net/tun")
+        everybody_may_use_tun()
         self.addCleanup(run, "ip", "link", "set", "far0", "up")
         others = []
         for port in ("far0", "far2"):
