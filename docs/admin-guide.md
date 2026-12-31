@@ -250,6 +250,8 @@ Below are the devices that are online, the kinds of devices, the latest alerts, 
 is a guess, from the name of the device, its maker, and what it says when it asks for an address. If **Activity** is on, you also see its speed at this moment and its
 data in the last 24 hours. The labels on the right show what is set for it.
 
+**Map**, at the top right, shows the same as a picture: the internet ports, the firewall, every network with its devices, and the places and people that are connected by VPN.
+
 Choose a device to open its panel. It shows every setting that counts for this device, where it comes from (the device itself, a group, or its network), and next to it
 the button that changes it or takes it back: block, fixed IP address, Friction Mode, speed limit, network template, ad blocking, allowed sites and groups.
 **Name and picture** gives it a name of your own, and another picture if the guess is wrong.

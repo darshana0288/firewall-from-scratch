@@ -8,7 +8,7 @@ const FINDABLE = {
     "Internet": "speed test bandwidth upload download latency ping provider isp cpu processor memory ram temperature graph", "Warnings": "problems", "Kinds of devices": "phones laptops", "Latest alerts": "",
     "Devices using the most data": "top usage bandwidth", "Top apps": "usage", "Top sites": "usage websites", "Ads and trackers blocked today": "", "Blocked by the rules": "denied dropped" }],
   Activity: ["websites sites apps usage history traffic tracking monitor", { "Apps": "usage", "Sites": "websites visited", "Traffic": "chart data", "Networks": "turn on record days keep" }],
-  Devices: ["clients computers phones online offline name picture", {}],
+  Devices: ["clients computers phones online offline name picture map topology network plan", {}],
   Blocked: ["denied refused websites reason", { "Most blocked sites": "", "What was blocked": "reason why", "Records": "turn on keep days", "Page for blocked sites": "message contact admin https certificate" }],
   "Intrusion prevention": ["ips ids suricata snort attack malware threat security virus", { "Protection": "turn on emerging threats rules", "What was found": "attacks malware alerts", "Ignored": "false positive suppress" }],
   Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Notifications": "email mail smtp telegram pushover slack discord webhook tell message", "Send the log to another machine": "syslog remote server siem", "Send records of connections to another machine": "netflow ipfix ntopng grafana flows sflow", "Decoy addresses": "honeypot trap intruder" }],

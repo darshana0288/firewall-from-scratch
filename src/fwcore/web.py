@@ -45,6 +45,7 @@ FILES = {
     "/devices.js": ("devices.js", "text/javascript; charset=utf-8"),
     "/ports.js": ("ports.js", "text/javascript; charset=utf-8"),
     "/others.js": ("others.js", "text/javascript; charset=utf-8"),
+    "/map.js": ("map.js", "text/javascript; charset=utf-8"),
     "/pair.js": ("pair.js", "text/javascript; charset=utf-8"),
     "/intrusion.js": ("intrusion.js", "text/javascript; charset=utf-8"),
     "/extras.js": ("extras.js", "text/javascript; charset=utf-8"),

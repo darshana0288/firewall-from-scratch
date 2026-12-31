@@ -279,9 +279,10 @@ function devicesPage() {
       h("td", { className: "set" }, h("div", { className: "badges" }, badges.length ? badges : h("span", { className: "soft" }, "Standard"))));
   };
   return [
-    h("div", { className: "head" }, h("h1", {}, "Devices"), h("p", { className: "soft", role: "status" }, `${online} online, ${all.length - online} offline`)),
+    h("div", { className: "head" }, h("h1", {}, "Devices"), h("p", { className: "soft", role: "status" }, `${online} online, ${all.length - online} offline`),
+      choice("Show as", [["list", "List"], ["map", "Map"]], filter.shape, (value) => { filter.shape = value; render(); })),
     h("div", { className: opened ? "split" : "split alone" },
-      h("section", { className: "list" },
+      filter.shape === "map" ? h("section", {}, networkMap()) : h("section", { className: "list" },
         h("div", { className: "toolbar reading" }, h("div", { className: "find" }, deviceSearch("Devices", "Search by name, address or maker")),
           choice("Status", [["", "All"], ["online", "Online"], ["offline", "Offline"]], filter.online, (value) => { filter.online = value; render(); }),
           networks.length > 1 && h("select", { ariaLabel: "Network", onchange: (e) => { filter.network = e.target.value; render(); } }, h("option", { value: "" }, "All networks"), networks.map((name) => h("option", { value: name, selected: name === filter.network }, networkName(name))))),

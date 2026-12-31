@@ -341,6 +341,23 @@ button.small.danger { border-color: var(--stop-line); }
 .kinds label:has(:checked), .picks label:has(:checked) { border-color: var(--act); background: var(--act-bg); box-shadow: 0 0 0 1px var(--act); }
 .kinds label:has(:focus-visible), .picks label:has(:focus-visible) { outline: 2px solid var(--act); outline-offset: 2px; }
 
+/* The map of the network */
+.map { display: grid; justify-items: center; gap: .75rem; }
+.map h2 { font-size: 1rem; color: var(--soft); font-weight: 500; }
+.map-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: .9rem; width: 100%; }
+.map-box { display: grid; gap: .15rem; align-content: start; min-width: min(15rem, 100%); max-width: 100%; padding: .8rem 1rem; border: 1px solid var(--line); border-top: 3px solid var(--act-line); border-radius: 6px; background: var(--over); }
+.map-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; }
+.map-self { justify-items: center; border: 1px solid var(--act); background: var(--act-bg); }
+.map-line { width: 2px; height: 1.4rem; background: var(--act-line); }
+.map-devices { display: grid; gap: .1rem; margin: .5rem 0 0; padding: .5rem 0 0; border-top: 1px solid var(--line); list-style: none; }
+.map-devices.two { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); width: 27rem; max-width: 100%; }
+.map-devices.wide { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); width: 100%; border: 0; }
+.map-device { display: flex; align-items: center; gap: .7rem; width: 100%; padding: .25rem .3rem; border: 0; background: none; color: var(--ink); text-align: left; }
+.map-device:hover { background: var(--act-bg); }
+.map-device small { display: block; }
+.map-device.away .device-art { filter: grayscale(1); opacity: .5; }
+.map-device > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+
 /* Network templates */
 .cards.wide { grid-template-columns: repeat(auto-fill, minmax(min(25rem, 100%), 1fr)); }
 .card { display: grid; align-content: start; gap: .8rem; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 6px; }

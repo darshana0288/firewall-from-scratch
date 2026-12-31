@@ -293,6 +293,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **In a browser:** a change that arrives keeps what you are just changing yourself.
    - Found on the way: the page kept the old settings in the draft when somebody else changed them, so the next apply would have undone that. This is fixed, also for two people at work and for a pair of firewalls.
 
+31. 1.4.0~rc13, the same day: a map of the network on the page Devices. Tested in a browser with 19 devices in three networks, a VPN site and a small screen.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.
