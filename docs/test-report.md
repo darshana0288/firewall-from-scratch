@@ -214,6 +214,9 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    (`radclient`) and hostapd (`eapol_test`): PAP, CHAP and EAP-MD5, wrong secrets, unsigned questions and unknown switches.
    214 unit and web tests, 73 network tests on the lab VM, the whole flow in a browser, and the package on clean Ubuntu 24.04 and 26.04, where it also moved a device and answered a switch, all passed.
    Not tried: a real switch or access point, and many devices with much traffic.
+   On the lab VM, Darshana moved a real virtual machine from the main network into two VLANs one after the other. It got the addresses of these VLANs without any change in Hyper-V.
+11. 1.3.0~rc7: devices in new VLANs were missing under Activity, because only chosen networks are recorded. The form for a new VLAN now suggests recording and ad blocking when its port has them, and Activity names the networks
+   that are not recorded. The page also warns about addresses of the public internet. 214 unit and web tests and a browser test passed. The package tests were not run again, because only the web page changed since rc6.
 
 ## Known limits
 

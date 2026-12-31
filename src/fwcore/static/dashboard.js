@@ -355,9 +355,12 @@ function activityPage() {
   const loading = h("section", {}, h("p", { className: "soft" }, offline ? "The firewall does not answer." : "Loading"));
   const hours = [];
   for (const [hour, site, down, up] of activity && activity.hours || []) hours.push([new Date(hour * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric" }), siteName(site), amount(down), amount(up)]);
+  const missing = names.filter((name) => name !== VPN && !now.networks.includes(name));
   return [
     h("div", { className: "head" }, h("h1", {}, activityDevice && on ? nameOf(activityDevice) : "Activity"), on && period),
     on && activityDevice && h("div", { className: "choices" }, button("Back to all devices", () => pick(null)), h("p", { className: "soft" }, [activityDevice, known && known.mac, known && known.maker, known && networkName(known.interface)].filter(Boolean).join(", "))),
+    on && !activityDevice && missing.length > 0 && h("div", { className: "notice" }, h("p", {}, `Not recorded: ${missing.map(networkName).join(", ")}. Devices there do not appear on this page.`),
+      button(missing.length === 1 ? "Record it too" : "Record them too", () => setWatched({ networks: [...new Set([...watched().networks, ...missing])] }))),
     on && (!activity ? loading : [
       !activityDevice && part("Devices", "Choose a device to see its sites hour by hour.", null, activity.devices.length ? simpleTable(["Device", "Address", "Download", "Upload", "Last active"], activity.devices.map(([address, down, up, , last]) => [
         button(nameOf(address), () => pick(address), "plain reading"), address, amount(down), amount(up), Date.now() / 1000 - last < 7200 ? "Less than 2 hours ago" : new Date(last * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric" })])) : h("p", { className: "soft" }, "Nothing recorded yet. The first entries appear about two minutes after a device uses the internet.")),

@@ -63,7 +63,7 @@ lookups. **Always this address** next to a device reserves its address, which yo
 
 ## More networks
 
-- **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS.
+- **VLANs** (Network, **Add VLAN**): several separate networks on one cable. One form asks for the name, number, port, zone and address, and can turn on DHCP and DNS. If ad blocking or Activity is on for the port, the form suggests it for the VLAN too.
 - **Which device is in which VLAN**: choose it in the panel of the device (Devices, **VLAN**), or many at once with **Choose devices** next to the VLAN (Network). The firewall remembers the device by its hardware address. The
   device gets its new address when it connects again: turn its network off and on, or restart it. **Take out** brings it back. There are two ways it gets there; see "VLANs for devices" below.
 - **Deleting** something that other settings need, such as a VLAN, the VPN or a group: one window lists everything that changes with it, and one click does it. A rule that was only for the deleted thing is deleted too,
@@ -181,7 +181,7 @@ names are not looked up at all until it works again or you turn it off here: the
 
 ## Activity of devices
 
-On **Activity**, an admin can turn on, for each network, a record of which sites each device uses, when, and how much data. It is off until you turn it on.
+On **Activity**, an admin can turn on, for each network, a record of which sites each device uses, when, and how much data. It is off until you turn it on. If a network is missing, the page says so and offers to record it too.
 Tell the people who use the network; in many places you must. Records are deleted after 1, 7 or 30 days, as you choose, and only admins see them.
 
 - It shows sites, not pages, searches or messages, because those are encrypted. Apps are guessed from the sites they use.

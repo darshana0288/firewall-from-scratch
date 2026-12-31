@@ -466,9 +466,14 @@ function editAddress(name) {
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
       close();
       save();
+      if (mode === "static" && draft.interfaces[name] !== "WAN") warnPublic(text("address"));
     }, close);
   });
 }
+
+// Networks at home and at work use addresses that nobody on the internet has. Others work too, but hide real sites.
+const privateNet = (text) => /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/.test(text);
+const warnPublic = (text) => { if (text && !privateNet(text)) toast(`${text} belongs to the public internet. Sites with such addresses do not open any more. Better use one that starts with 192.168. or 10.`); };
 
 // Everything that a new VLAN needs, in one form. Each part can be changed later in its own place.
 function addVlan() {
@@ -491,11 +496,16 @@ function addVlan() {
     suggest(to, base ? `${base[1]}.199` : "");
   };
   address.addEventListener("input", suggestRange);
-  const range = h("div", { className: "stack" }, field("First address to give out", from), field("Last address to give out", to));
+  // What is on for the port is suggested for its VLAN too, otherwise its devices would be missing there.
+  const extras = Object.entries({ dns_filter: "Ad blocking, as on the page Ad blocking", activity: "Record activity: the sites and data of each device" }).filter(([key]) => draft[key] && draft[key].networks.length)
+    .map(([key, text]) => [key, input(key, { type: "checkbox" }), text]);
+  const follow = (port) => { for (const [key, box] of extras) box.checked = draft[key].networks.includes(port); };
+  follow(choices[0]);
+  const range = h("div", { className: "stack" }, field("First address to give out", from), field("Last address to give out", to), extras.map(([, box, text]) => h("label", { className: "check" }, box, text)));
   dialog("Add VLAN", (close) => form([
     field("Name", input("name"), "For example guests or cameras"),
     field("VLAN number", input("id", { inputMode: "numeric", oninput: (e) => { suggest(address, networkFor(Number(e.target.value))); suggestRange(); } }), "1 to 4094. Afterwards you choose its devices here, or your switch or WiFi uses the same number"),
-    field("On port", h("select", { name: "port" }, choices.map((port) => h("option", { value: port }, draft.interfaces[port] ? `${port} (${draft.interfaces[port]})` : port)))),
+    field("On port", h("select", { name: "port", onchange: (e) => follow(e.target.value) }, choices.map((port) => h("option", { value: port }, draft.interfaces[port] ? `${port} (${draft.interfaces[port]})` : port)))),
     field("Zone", h("select", { name: "zone" }, ["LAN", "DMZ", "MGMT"].map((zone) => h("option", { value: zone }, `${zone}: ${ZONE_HELP[zone]}`))), "The rules of this zone count for the VLAN"),
     field("Address of the firewall in this VLAN", address, "Every VLAN needs its own network. The suggestion is free"),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "dhcp", checked: true, onchange: (e) => { range.hidden = !e.target.checked; } }), "Give devices an address and answer name lookups (DHCP and DNS)"),
@@ -508,10 +518,14 @@ function addVlan() {
     draft.vlans.push(item);
     draft.interfaces[name] = text("zone");
     draft.interface_addresses[name] = { mode: "static", address: text("address") };
-    if (data.has("dhcp")) draft.network_services[name] = { dhcp: { from: text("from"), to: text("to") } };
+    if (data.has("dhcp")) {
+      draft.network_services[name] = { dhcp: { from: text("from"), to: text("to") } };
+      for (const [key] of extras) if (data.has(key)) draft[key] = { ...draft[key], networks: [...draft[key].networks, name].sort() };
+    }
     try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
     close();
     save();
+    warnPublic(text("address"));
   }, close));
 }
 
@@ -1366,7 +1380,7 @@ addEventListener("scroll", () => { toTop.hidden = scrollY < 600; }, { passive: t
 function toast(text) {
   const box = h("div", { className: "toast", role: "status" }, text);
   document.body.append(box);
-  setTimeout(() => box.remove(), 4000);
+  setTimeout(() => box.remove(), Math.max(4000, text.length * 70));
 }
 
 let shownView = [];  // what the page shows: its name, the device, and the draft behind the buttons

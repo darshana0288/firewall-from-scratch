@@ -60,7 +60,7 @@ class ServerTest(unittest.TestCase):
     """The service, with this machine as the switch."""
 
     def start(self, others="main", unsigned=False):
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # the server thread may still write in it
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         made = config(vlan_switches=[{"name": "here", "address": "10.1.0.5", "unsigned": unsigned}], vlan_others=others,

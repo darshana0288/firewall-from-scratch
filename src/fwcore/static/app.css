@@ -51,6 +51,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 legend { padding: 0; }
 .stack { display: grid; gap: 1rem; }
 .notice { padding: .65rem .85rem; border-radius: 4px; border: 1px solid var(--wait-line); background: var(--wait); }
+.notice button { margin-top: .5rem; }
 .hint, label.field > .hint { font-size: .93rem; color: var(--soft); }
 input:not([type=checkbox]), select { font: inherit; color: var(--ink); background: var(--field); border: 1px solid transparent; border-radius: 4px; padding: .42rem .65rem; width: 100%; min-height: 2.3rem; }
 input:not([type=checkbox]):hover, select:hover { border-color: var(--line); }
