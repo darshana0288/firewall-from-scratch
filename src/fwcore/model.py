@@ -23,6 +23,8 @@ ZONES = (*PORT_ZONES, "VPN")
 INSIDE, ANYWHERE = "INSIDE", "ANY"  # in a rule: every zone but WAN, and every zone
 SERVICE_PREFIX = "vpnout-"  # for the VPN services that we use
 PPPOE_INTERFACE = "pppoe0"  # the internet behind a port where the provider asks for a user name
+GROUP_KINDS = {"switch": "sw-", "lacp": "lag-", "backup": "lag-"}  # several ports used as one, and the start of their common name
+OPENVPN_SITE = "ovs-"  # and the start of its file: a site that we reach with OpenVPN
 IPSEC_INTERFACE = "ipsec0"  # to the firewalls of other brands
 OPENVPN_INTERFACE = "ovpn0"  # the devices with the OpenVPN app; in the settings, vpn0 means all three
 IKE_INTERFACE = "ike0"  # the devices that use what they have built in (IKEv2)
@@ -314,6 +316,20 @@ class Vlan:
 
 
 @dataclass(frozen=True)
+class PortGroup:
+    """Several ports that work as one: like a switch, or as one faster or safer line (LACP, or one that waits)."""
+
+    name: str
+    kind: str
+    ports: tuple[str, ...]
+    apart: bool = False  # devices at different ports of the switch reach only the firewall
+
+    @property
+    def interface(self) -> str:
+        return GROUP_KINDS[self.kind] + self.name
+
+
+@dataclass(frozen=True)
 class Placed:
     """A device that belongs in a VLAN, by its hardware address."""
 
@@ -396,6 +412,22 @@ class IpsecSite:
     version: int  # of IKE
     our_id: str
     their_id: str
+
+
+@dataclass(frozen=True)
+class OpenvpnSite:
+    """The same with OpenVPN. We are the client, with a file from the other side."""
+
+    name: str
+    networks: tuple[ipaddress.IPv4Network, ...]
+    ours: tuple[str, ...]
+    start: str
+    services: tuple[Service, ...]
+    profile: str  # the secret file that holds what was in the file
+
+    @property
+    def interface(self) -> str:
+        return OPENVPN_SITE + self.profile[1:9]
 
 
 @dataclass(frozen=True)
@@ -710,6 +742,8 @@ class Config:
     auto_backup: AutoBackup | None = None
     guest_portal: GuestPortal | None = None
     ipsec_sites: tuple[IpsecSite, ...] = ()
+    openvpn_sites: tuple[OpenvpnSite, ...] = ()
+    port_groups: tuple[PortGroup, ...] = ()
     routing: Routing | None = None
     openvpn: OpenVpn | None = None
     ike: IkeVpn | None = None
@@ -1319,6 +1353,34 @@ def _vlans(items, ports: dict[str, InterfaceAddress]) -> tuple[Vlan, ...]:
     return tuple(found)
 
 
+def _port_groups(items, interfaces: dict[str, str], top: dict) -> tuple[PortGroup, ...]:
+    found: list[PortGroup] = []
+    vlans = {f"{item.get('port')}.{item.get('id')}" for item in top["vlans"] if isinstance(item, dict)} if isinstance(top["vlans"], list) else set()
+    parents = {item.get("port") for item in top["vlans"] if isinstance(item, dict) and isinstance(item.get("port"), str)} if isinstance(top["vlans"], list) else set()
+    for name, item, label in _named(items, "port groups"):
+        item = _fields(item, label, ("name", "kind", "ports"), {"apart": False})
+        kind, ports = _choice(item["kind"], f"{label}: kind", tuple(GROUP_KINDS)), _list(item["ports"], f"{label}: ports")
+        if len(name) > 10:
+            raise ConfigError(f"{label}: use at most 10 characters for the name")
+        if len(ports) < 2 or len(ports) > 16 or not all(isinstance(port, str) for port in ports) or len(set(ports)) != len(ports):
+            raise ConfigError(f"{label}: choose 2 to 16 different ports")
+        for port in ports:
+            if not _IFACE.fullmatch(port) or port in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or port in vlans or port.startswith((SERVICE_PREFIX, OPENVPN_SITE, *GROUP_KINDS.values())):
+                raise ConfigError(f"{label}: {port!r} is not a network port")
+            if port in interfaces or isinstance(top["interface_addresses"], dict) and port in top["interface_addresses"] or port in parents:
+                raise ConfigError(f"{label}: {port} still has a zone, an address or a VLAN of its own. They belong to the group now")
+            if any(port in other.ports for other in found):
+                raise ConfigError(f"{label}: {port} is in another group already")
+        apart = _bool(item["apart"], f"{label}: apart")
+        if apart and kind != "switch":
+            raise ConfigError(f"{label}: only the ports of a switch can be kept apart")
+        entry = PortGroup(name, kind, tuple(sorted(ports)), apart)
+        if any(entry.interface == other.interface for other in found):
+            raise ConfigError(f"{label}: another group has this name already")
+        found.append(entry)
+    return tuple(found)
+
+
 def _placed(items, vlans: tuple[Vlan, ...], interfaces: dict[str, str], switches: tuple[Switch, ...]) -> tuple[Placed, ...]:
     if not isinstance(items, dict):
         raise ConfigError("device_vlans: expected an object of hardware address: settings")
@@ -1335,6 +1397,8 @@ def _placed(items, vlans: tuple[Vlan, ...], interfaces: dict[str, str], switches
         vlan, by_switch = known[item["vlan"]], _choice(item["by"], where, ("firewall", "switch")) == "switch"
         if interfaces.get(vlan.interface) in (None, "WAN"):
             raise ConfigError(f"{where}: put {vlan.interface} in LAN, DMZ or MGMT first")
+        if not by_switch and vlan.port.startswith(tuple(GROUP_KINDS.values())):
+            raise ConfigError(f"{where}: {vlan.port} is a group of ports. There, only a switch or access point that asks the firewall can do this")
         if by_switch and not switches:
             raise ConfigError(f"{where}: add the switch or access point first, or let the firewall move the device")
         if not by_switch and interfaces.get(vlan.port) == "WAN":
@@ -1507,6 +1571,30 @@ def _ipsec_sites(items, vpn: Vpn | None, ports: dict[str, InterfaceAddress], rou
     return tuple(found)
 
 
+def _openvpn_sites(items, vpn: Vpn | None, openvpn: OpenVpn | None, ike: IkeVpn | None, others: tuple[IpsecSite, ...], ports: dict[str, InterfaceAddress], routes: tuple[Route, ...], services: dict, zones: dict[str, str]) -> tuple[OpenvpnSite, ...]:
+    found: list[OpenvpnSite] = []
+    taken = [(f"the network of {name}", port.address.network) for name, port in ports.items() if port.address]
+    taken += [(f"the static route {route.name!r}", route.destination) for route in routes]
+    taken += [("the network of a VPN", other.address.network) for other in (vpn, openvpn, ike) if other]
+    taken += [(f"a network of {site.name!r}", network) for site in (*(vpn.sites if vpn else ()), *others) for network in site.networks]
+    for name, item, label in _named(items, "OpenVPN sites"):
+        item = _fields(item, label, ("name", "networks", "ours", "profile"), {"server": "", "start": "both", "services": [], "enabled": True})
+        networks, ours = _networks_there(item["networks"], label, name, taken), _networks_here(item["ours"], label, zones)
+        if not ours:
+            raise ConfigError(f"{label}: choose at least one of your networks")
+        if not _secret(item["profile"], label):
+            raise ConfigError(f"{label}: add the file of the other side")
+        _line(item["server"], f"{label}: server")
+        site = OpenvpnSite(name, networks, ours, _choice(item["start"], f"{label}: who may start connections", ("both", "here", "there")), _resolve(item["services"], services, f"{label}: services"), item["profile"])
+        if any(site.interface == other.interface for other in found):
+            raise ConfigError(f"{label}: another site uses the same file. Add the file again")
+        if _bool(item["enabled"], f"{label}: enabled"):
+            found.append(site)
+    if len(found) > 20:
+        raise ConfigError("at most 20 sites with OpenVPN")
+    return tuple(found)
+
+
 def _routing(item, ports: dict[str, InterfaceAddress], vpn: Vpn | None, zones: dict[str, str]) -> Routing | None:
     if item is None:
         return None
@@ -1573,7 +1661,7 @@ def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
 
 
 # What both firewalls would do at the same time, so it cannot be used with a pair yet.
-_NOT_WITH_A_PAIR = {"ike": "the VPN that is built into devices", "ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
+_NOT_WITH_A_PAIR = {"port_groups": "several ports as one", "ike": "the VPN that is built into devices", "ipsec_sites": "VPN with IPsec", "openvpn_sites": "VPN to other sites with OpenVPN", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "websites": "websites", "device_vlans": "choosing the VLAN of a device here"}
 
 
 def _pair(top: dict, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Pair | None:
@@ -2210,6 +2298,7 @@ SECTIONS = {
     "interface_addresses": {},
     "vlans": [],
     "device_vlans": {},
+    "port_groups": [],
     "vlan_switches": [],
     "vlan_others": "main",
     "vpn": None,
@@ -2243,6 +2332,7 @@ SECTIONS = {
     "auto_backup": None,
     "guest_portal": None,
     "ipsec_sites": [],
+    "openvpn_sites": [],
     "routing": None,
     "intrusion": None,
     "pair": None,
@@ -2267,9 +2357,10 @@ def parse(data) -> Config:
         raise ConfigError("interfaces: expected an object of interface: zone")
     interfaces = {}
     for iface, zone in top["interfaces"].items():
-        if not _IFACE.fullmatch(iface) or iface in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith(SERVICE_PREFIX):
+        if not _IFACE.fullmatch(iface) or iface in ("lo", *VPN_INTERFACES, PPPOE_INTERFACE, IPSEC_INTERFACE) or iface.startswith((SERVICE_PREFIX, OPENVPN_SITE)):
             raise ConfigError(f"interfaces: {iface!r} cannot be assigned to a zone")
         interfaces[iface] = _choice(zone, f"interfaces {iface!r}", PORT_ZONES)
+    port_groups = _port_groups(top["port_groups"], interfaces, top)
 
     management = _fields(
         top["management"], "management", (), {"zones": ["MGMT"], "tcp_ports": [443]}
@@ -2448,6 +2539,9 @@ def parse(data) -> Config:
     ipsec_sites = _ipsec_sites(top["ipsec_sites"], vpn, ports, _routes(top["routes"], ports), services, interfaces)
     if ipsec_sites:
         interfaces[IPSEC_INTERFACE] = "VPN"
+    openvpn_sites = _openvpn_sites(top["openvpn_sites"], vpn, openvpn, ike, ipsec_sites, ports, _routes(top["routes"], ports), services, interfaces)
+    for site in openvpn_sites:
+        interfaces[site.interface] = "VPN"
     vpn_services = _vpn_services(top["vpn_services"])
     templates = _templates(top["network_templates"], addresses, single, interfaces, network_services, vpn_services)
     vlans, switches = _vlans(top["vlans"], ports), _switches(top["vlan_switches"])
@@ -2511,6 +2605,8 @@ def parse(data) -> Config:
         syslog=_syslog(top["syslog"]),
         auto_backup=_auto_backup(top["auto_backup"], notices),
         ipsec_sites=ipsec_sites,
+        openvpn_sites=openvpn_sites,
+        port_groups=port_groups,
         pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
         openvpn=openvpn,

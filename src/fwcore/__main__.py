@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, openvpn, page, pair, portal, pppoe, reporter, routing, securedns, vlanserver, websites
+from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, openvpn, ovpnsites, page, pair, portal, pppoe, reporter, routing, securedns, vlanserver, websites
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -52,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     add("routing", "talk with other routers about networks")
     add("websites", "pass websites on to servers inside")
     add("openvpn", "let devices with the OpenVPN app in")
+    add("openvpn-sites", "connect with other sites through OpenVPN")
     add("flows", "send records of connections to another machine")
     add("pair", "work together with a second firewall")
     add("intrusion", "look into the traffic for known attacks")
@@ -133,6 +134,8 @@ def run(args) -> None:
         websites.serve("/etc/fwcore/websites.json")
     elif args.command == "openvpn":
         openvpn.serve("/etc/fwcore/openvpn.json")
+    elif args.command == "openvpn-sites":
+        ovpnsites.serve("/etc/fwcore/openvpn-sites.json")
     elif args.command == "flows":
         flows.serve("/etc/fwcore/flows.json")
     elif args.command == "pair":
@@ -173,7 +176,7 @@ def _management_ports(text: str):
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = _parser().parse_args()
-    if args.command not in ("preview", "web", "filter", "page", "portal", "intrusion", "secure-dns", "vlans", "monitor", "local", "report", "websites", "flows", "openvpn") and os.geteuid() != 0:
+    if args.command not in ("preview", "web", "filter", "page", "portal", "intrusion", "secure-dns", "vlans", "monitor", "local", "report", "websites", "flows", "openvpn", "openvpn-sites") and os.geteuid() != 0:
         print("error: run this with sudo", file=sys.stderr)
         return 1
     try:

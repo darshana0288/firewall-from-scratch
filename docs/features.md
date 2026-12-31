@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc5, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc6, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -25,7 +25,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Rules at set times | Yes | |
 | Opening ports with IPv6 | Yes, new | Follows the device when the provider changes the prefix |
 | NAT64 and DNS64 | No | Only for networks without any IPv4 |
-| Filtering inside one network (layer 2) | No | A device can be moved into a VLAN of its own instead |
+| Filtering inside one network (layer 2) | Partly | The ports of a switch made here can be kept apart, all or none. A single device can be moved into a VLAN of its own |
 | VLAN priority tags at the provider | Yes, new | A priority from 0 to 7 for each VLAN |
 | 802.1X at the provider | No | Few providers need it |
 
@@ -34,6 +34,8 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | pfSense | Here | Notes |
 | --- | --- | --- |
 | VLANs | Yes | Also choosing the VLAN of each device on the firewall |
+| Several ports as one network (bridge) | Yes, new | With protection against a cable that makes a circle (STP) |
+| Several cables as one line (LAGG) | Yes, new | LACP, or one cable and a spare. Tested with the bonding of the Linux kernel, not yet with a switch of another maker |
 | Backup line, load balancing | Yes | Load balancing is new. Two lines at most |
 | Traffic through a chosen line | Yes | |
 | Watching the lines | Yes | Every 5 seconds, with a history |
@@ -52,7 +54,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | IPsec between sites | Yes, new | IKEv2 and IKEv1 with a shared key, for other brands and clouds |
 | IPsec for phones and laptops | Yes, new | IKEv2 with a certificate for each key. iPhone, iPad and Mac need no app, Android uses the strongSwan app. Not for the VPN that is built into Windows: use WireGuard there |
 | OpenVPN for phones and laptops | Yes, new | UDP or TCP, with the same users and user groups as WireGuard. A certificate for each key, no user name and password on top |
-| OpenVPN between sites | No | Use WireGuard or IPsec |
+| OpenVPN between sites | Yes, new | This firewall is the client, with the file that the other side exports. It cannot be the server for another site: use WireGuard or IPsec for that |
 | Traffic through a VPN service | Yes | Proton VPN, Mullvad and others with WireGuard |
 | Encryption by the processor | Yes | The kernel does it by itself |
 

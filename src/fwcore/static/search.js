@@ -14,7 +14,7 @@ const FINDABLE = {
   Alerts: ["notifications warnings", { "What happened": "new devices outage events", "Notifications": "email mail smtp telegram pushover slack discord webhook tell message", "Send the log to another machine": "syslog remote server siem", "Send records of connections to another machine": "netflow ipfix ntopng grafana flows sflow", "Decoy addresses": "honeypot trap intruder" }],
   Network: ["ports ethernet", {
     "Internet (WAN)": "main primary backup failover outage provider isp load balancing multi wan", "Traffic for a chosen internet port": "second wan policy routing load", "Speed of the internet line": "qos bufferbloat shaping traffic cake latency lag", "What goes first": "priority qos voip calls gaming traffic", "Protection of the internet ports": "bogon spoofing private anti", "IPv6": "internet protocol 6 prefix delegation dhcpv6 slaac ra", "Who can reach what": "zones matrix access",
-    "Interfaces": "ports ethernet zone wan lan dmz mgmt ip address dhcp static gateway", "VLANs": "virtual lan tag trunk network number", "Switches and WiFi": "radius access point ap ssid managed vlan",
+    "Interfaces": "ports ethernet zone wan lan dmz mgmt ip address dhcp static gateway", "Several ports as one": "switch bridge bond lag lacp aggregation link failover trunk ethernet", "VLANs": "virtual lan tag trunk network number", "Switches and WiFi": "radius access point ap ssid managed vlan",
     "Dynamic routing": "ospf bgp frr neighbor autonomous system learned routes", "Static routes": "gateway router next hop", "Two firewalls": "high availability ha carp vrrp failover redundancy cluster pair standby second machine", "Access to the firewall itself": "management ssh cockpit open ports https login page" }],
   Rules: ["firewall policy policies allow block deny accept order priority schedule zones", {}],
   NAT: ["address translation", { "Websites": "reverse proxy haproxy caddy acme lets encrypt certificate https host name virtual server publish nginx", "Port forwards": "open port inbound server game destination dnat reflection hairpin loopback inside", "1:1 NAT": "one to one public address binat", "Outbound translation": "masquerade snat source internet address" }],
@@ -30,7 +30,7 @@ const FINDABLE = {
   Countries: ["geo geoip region block country", { "Blocked countries": "geo geoip region" }],
   VPN: ["wireguard remote access tunnel road warrior", {
     "Reach your networks from elsewhere": "wireguard remote access server set up endpoint", "Users": "people connect", "User groups": "access rights networks", "Keys": "wireguard qr code phone laptop file configuration",
-    "OpenVPN": "ovpn openvpn connect tcp 443 hotel", "Built into iPhone, iPad and Mac": "ikev2 ipsec native apple ios macos android strongswan profile without app", "Other sites": "site to site branch office remote network tunnel", "Firewalls of other brands (IPsec)": "ikev2 ipsec site to site fortinet cisco sonicwall pfsense azure aws strongswan tunnel", "VPN services": "proton mullvad nord provider send traffic client" }],
+    "OpenVPN": "ovpn openvpn connect tcp 443 hotel", "Built into iPhone, iPad and Mac": "ikev2 ipsec native apple ios macos android strongswan profile without app", "Other sites": "site to site branch office remote network tunnel", "Firewalls of other brands (IPsec)": "ikev2 ipsec site to site fortinet cisco sonicwall pfsense azure aws strongswan tunnel", "Firewalls that only know OpenVPN": "openvpn site to site ovpn file client pfsense opnsense peer branch office", "VPN services": "proton mullvad nord provider send traffic client" }],
   Templates: ["profiles policy", {
     "Network templates": "profile policy group network", "Isolate a device": "quarantine cut off block", "Friction Mode": "interrupt slow kids games videos", "Speed limits": "bandwidth qos throttle shaping mbit", "Guest: internet only": "visitors wifi" }],
   Log: ["firewall traffic denied allowed packets connections", {}],
@@ -40,14 +40,15 @@ const FINDABLE = {
   Users: ["accounts admins password role", { "Passwords on another server": "radius ldap active directory windows nps freeradius single sign-on domain", "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };
 const MADE = {  // the page of everything that has a name of its own
-  rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
+  rules: "Rules", port_forwards: "NAT", outbound_nat: "NAT", wan_choices: "Network", port_groups: "Network", vlans: "Network", routes: "Network", vlan_switches: "Network", addresses: "Objects", address_groups: "Objects", services: "Objects",
   reservations: "DHCP and DNS", network_templates: "Templates", isolated_devices: "Templates", friction: "Templates", limits: "Templates", guest_networks: "Templates",
-  vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
+  vpn_users: "VPN", vpn_groups: "VPN", vpn_devices: "VPN", vpn_sites: "VPN", ipsec_sites: "VPN", openvpn_sites: "VPN", vpn_services: "VPN", decoys: "Alerts",
   priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts",
 };
 const MAKE = [  // what can be started from here
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
   ["Network", "Add VLAN", "new network", () => addVlan(), () => Object.keys(draft.interface_addresses).length > 0], ["Network", "Add static route", "new", () => edit("routes")],
+  ["Network", "Put ports together", "new switch bridge lag lacp bond", () => editPortGroup(), () => realPorts().length > 1],
   ["Objects", "Add group", "new devices", () => edit("address_groups")], ["Objects", "Add address", "new name", () => edit("addresses")], ["Objects", "Add service", "new port", () => edit("services")],
   ["DHCP and DNS", "Add device with a fixed address", "new reservation static", () => edit("reservations")], ["Templates", "Add speed limit", "new bandwidth", () => edit("limits")],
   ["Templates", "Add Friction Mode", "new interrupt", () => edit("friction")], ["Templates", "Add guest network", "new wifi", () => edit("guest_networks")], ["Alerts", "Add decoy", "new honeypot", () => edit("decoys")],

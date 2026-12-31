@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc5. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc6. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -75,6 +75,7 @@ All times are 2026.
 | 31 Dec | Third part: OpenVPN, websites on own servers with free certificates, sign-in through RADIUS, records of connections (NetFlow, IPFIX), speed test inside the network | 1.4.0~rc3 |
 | 31 Dec | Rules for single networks and internet ports, sign-in through LDAP, priority of a VLAN | 1.4.0~rc4 |
 | 31 Dec | One rule for several zones, the VPN that is built into iPhone, iPad and Mac (IKEv2) | 1.4.0~rc5 |
+| 31 Dec | OpenVPN to other sites, several ports as one switch or one line | 1.4.0~rc6 |
 
 ## Decisions, and why
 
@@ -122,7 +123,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** OpenVPN between sites, RIP, NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** RIP, NAT64, many firewalls on one page, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

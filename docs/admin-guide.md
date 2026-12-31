@@ -99,6 +99,20 @@ All of it is off until you turn it on. What works and what is missing compared w
   A device with rules, limits or a template of its own stays on IPv4, so nothing gets around them.
 - **Dynamic routing**: only with several routers that speak OSPF or BGP. Choose which of your networks they learn. Set a key, or any device there could send wrong ways.
 
+### Several ports as one (page Network)
+
+A firewall box often has four or more network ports. **Put ports together** makes one interface of 2 to 16 of them:
+
+- **A switch** (`sw-` and the name): devices at every port are in one network, with one address of the firewall and one DHCP range. The firewall does not check traffic between two of these ports. **Keep the
+  ports apart** stops it completely: then the devices reach only the firewall and what the rules allow behind it. It holds for the whole group, not for single devices.
+- **One faster line** (LACP, `lag-` and the name): two or more cables to the same switch. Set up LACP on the same ports there too; UniFi calls it aggregation. One download still uses one cable.
+- **One line with a spare cable** (`lag-` and the name): one cable works, and the next one takes over when it fails. The other side needs no setting.
+
+If one of the ports is in use, its zone, address, DHCP, VLANs and rules move to the group. When you delete the group, they go to its first port. A port in a group has no zone of its own, and VLANs can sit on the group.
+On a group, only a switch or access point can put a single device into a VLAN, not the firewall itself. A pair of firewalls does not work with it.
+
+For virtual machines: a switch passes on the hardware addresses of other devices, and Hyper-V blocks that until you allow **MAC address spoofing** in the advanced settings of each of these network adapters. A real firewall box needs no such step.
+
 ### Two firewalls (page Network)
 
 If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.
@@ -117,6 +131,8 @@ Some things do not work together with a pair yet; the page says which when you a
 - **Other sites**: a second firewall of this kind, or anything with WireGuard. The page gives you the settings for the other side.
 - **Firewalls of other brands (IPsec)**: enter the internet address of the other side, its networks, yours, and one shared key. Both sides must name the same networks. The page says what is wrong if they do not agree, for example a different key.
 
+- **Firewalls that only know OpenVPN**: the other firewall must be the OpenVPN server, with certificates. Make a client for this firewall there and export its file with everything inside (`.ovpn`, often called inline). Choose **Add site**, add the file, then enter the networks there and yours.
+  The other side must know which networks are here. On pfSense, that is **VPN**, **OpenVPN**, **Client Specific Overrides**, **IPv4 Remote Networks**. If it does not connect, the page says why, for example a wrong password. Where you can choose, take WireGuard or IPsec: both are faster.
 - **Built into iPhone, iPad and Mac**: these devices connect without an app (IKEv2). Choose **Set up**. Then add a user or a key as always, and choose **Nothing to install: iPhone, iPad or Mac**. Download the file and bring it to the device, for example with AirDrop.
   On an iPhone or iPad, open the file, then **Settings**, **Profile Downloaded**, **Install**. On a Mac, open it, then **System Settings**, **General**, **Device Management**. The device says that the profile is not signed; that is normal for a file you made yourself. After that, the VPN is in the settings under **VPN**.
   On an Android phone, install the free strongSwan app, open the file with it, and enter the password that the page shows. On Windows, use WireGuard.

@@ -125,7 +125,10 @@ class FakeKernel:
     def dns_works(self, port):
         return self.answers
 
-    def save_secret(self, value):
+    def openvpn_sites(self):
+        return {}
+
+    def save_secret(self, value, reader="fwcore-report"):
         self.secret = value
         return "s" + "1" * 24
 

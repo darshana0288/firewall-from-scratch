@@ -1,0 +1,42 @@
+[Unit]
+Description=Firewall: VPN to other sites with OpenVPN
+After=network.target
+ConditionPathExists=/etc/fwcore/openvpn-sites.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl openvpn-sites
+User=fwcore-openvpn
+RuntimeDirectory=fwcore-openvpn-sites
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
+UMask=0022
+KillMode=mixed
+TimeoutStopSec=8
+Restart=always
+RestartSec=3
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_NETLINK AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+InaccessiblePaths=-/var/lib/fwcore-monitor -/run/fwcore-monitor -/var/lib/fwcore-filter -/run/fwcore-filter
+MemoryMax=384M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

@@ -59,6 +59,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - An OpenVPN file works like a WireGuard key: whoever has it gets in as its user. The server stays silent for everybody without the key that is in every file, and takes only certificates whose fingerprint it knows.
 - The file for an iPhone, iPad or Mac holds its key and the password for it, so it works like a WireGuard key. Delete it after you installed it. The firewall takes only the certificates it knows, each with its own address.
   The authority that signs the certificate of the firewall is in `/etc/fwcore/ike.key`, only for root. Whoever steals it could pretend to be your firewall towards these devices, but could not get in. The device trusts it as long as the profile is installed.
+- The file of another site with OpenVPN can contain orders to run programs or to change the ways to the internet. The firewall takes over only the settings it knows, refuses the rest, and runs OpenVPN for sites without any rights. The other side reaches only the networks you choose, and cannot take your internet traffic.
 - Records of connections go out without encryption, as NetFlow always does. Send them only inside your own network.
 - Intrusion prevention looks at the first 2 MB of each connection. If Suricata stops, traffic passes without it, and all other rules still count. It cannot look into encrypted traffic.
 - The sign-in page for guests goes by the hardware address of a device. Somebody close by can copy the one of a guest who signed in.
