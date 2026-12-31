@@ -31,6 +31,7 @@ MAX_LEASES = 1000  # dnsmasq does not hand out more
 FILTER_PORT = 5300  # where the DNS filter listens; nftables sends the lookups there
 PAGE_PORT = 5380  # where the page for blocked sites listens; nftables sends the visits there
 PAGE_TLS_PORT = 5381  # the same page over https, with a certificate made here
+PAIR_PORT, CONNECTIONS_PORT = 5391, 3780  # where the second firewall gets the settings, and (UDP) the open connections
 PORTAL_PORT = 5390  # where guests sign in; nftables sends the first page they open there
 INSPECT_QUEUE = 10  # where Suricata takes the packets
 PAGE_ADDRESS = "192.0.2.1"  # the answer for a blocked name. It belongs to nobody; nftables catches it
@@ -381,6 +382,26 @@ class Intrusion:
 
 
 @dataclass(frozen=True)
+class Shared:
+    """An address that belongs to both firewalls of a pair. The one that works has it."""
+
+    port: str
+    shared: ipaddress.IPv4Address
+    other: ipaddress.IPv4Address  # the own address of the other firewall there
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Another firewall that takes over when this one is gone."""
+
+    second: bool  # it gets its settings from the first one
+    port: str  # the cable between the two
+    peer: ipaddress.IPv4Address
+    secret: str
+    addresses: tuple[Shared, ...]
+
+
+@dataclass(frozen=True)
 class Vpn:
     """A WireGuard server for devices that are somewhere else."""
 
@@ -626,6 +647,7 @@ class Config:
     ipsec_sites: tuple[IpsecSite, ...] = ()
     routing: Routing | None = None
     intrusion: Intrusion | None = None
+    pair: Pair | None = None
     ipv6: Ipv6 | None = None
 
     @property
@@ -1415,6 +1437,60 @@ def _intrusion(item, zones: dict[str, str]) -> Intrusion | None:
     return Intrusion(tuple(sorted(set(networks))), _bool(item["block"], f"{where}: block"), tuple(group for group in INTRUSION_GROUPS if group in groups), tuple(sorted(ignore.items())))
 
 
+# What both firewalls would do at the same time, so it cannot be used with a pair yet.
+_NOT_WITH_A_PAIR = {"ipsec_sites": "VPN with IPsec", "vpn_sites": "VPN to other sites", "vpn_services": "VPN services", "routing": "dynamic routing", "ipv6": "IPv6", "one_to_one": "1:1 NAT", "decoys": "decoy addresses", "device_vlans": "choosing the VLAN of a device here"}
+
+
+def _pair(top: dict, zones: dict[str, str], ports: dict[str, InterfaceAddress]) -> Pair | None:
+    if top["pair"] is None:
+        return None
+    where = "second firewall"
+    item = _fields(top["pair"], where, ("port", "peer", "secret"), {"second": False, "addresses": {}})
+    second = _bool(item["second"], f"{where}: second")
+
+    def fixed(name, label: str) -> ipaddress.IPv4Interface:
+        if not isinstance(name, str) or name not in ports or not ports[name].address:
+            raise ConfigError(f"{label}: give {name} a fixed address on the page Network first")
+        return ports[name].address
+
+    def there(value, own: ipaddress.IPv4Interface, label: str) -> ipaddress.IPv4Address:
+        found = ipaddress.IPv4Address(_host(value, label))
+        if found not in own.network or found in (own.ip, own.network.network_address, own.network.broadcast_address):
+            raise ConfigError(f"{label}: {found} must be another address in {own.network}")
+        return found
+    cable = item["port"]
+    own = fixed(cable, where)
+    if zones.get(cable) == "WAN" or cable == VPN_INTERFACE:
+        raise ConfigError(f"{where}: the cable between the two cannot be on an internet port")
+    peer = there(item["peer"], own, f"{where}: address of the other firewall")
+    if not isinstance(item["addresses"], dict):
+        raise ConfigError(f"{where}: addresses must be an object")
+    found = []
+    for name, entry in sorted(item["addresses"].items()):
+        label = f"{where}: {name}"
+        entry, here = _fields(entry, label, ("shared", "other"), {}), fixed(name, label)
+        if name == cable:
+            raise ConfigError(f"{label}: this is the cable between the two, it needs no shared address")
+        shared, other = there(entry["shared"], here, f"{label}, shared address"), there(entry["other"], here, f"{label}, address of the other firewall")
+        if shared == other:
+            raise ConfigError(f"{label}: the shared address and the one of the other firewall must differ")
+        found.append(Shared(name, shared, other))
+    if not second or found:
+        missing = sorted(name for name, port in ports.items() if port.address and name != cable and name not in item["addresses"] and name in zones)
+        if missing:
+            raise ConfigError(f"{where}: {missing[0]} needs a shared address, and one for the other firewall")
+        if not found:
+            raise ConfigError(f"{where}: at least one network needs a shared address")
+        for section, what in _NOT_WITH_A_PAIR.items():
+            if top[section]:
+                raise ConfigError(f"{where}: {what} cannot be used with two firewalls yet")
+        if any(port.user for port in ports.values()):
+            raise ConfigError(f"{where}: an internet port with a user name (PPPoE) cannot be used with two firewalls yet")
+    if not item["secret"]:
+        raise ConfigError(f"{where}: type the secret that both firewalls know")
+    return Pair(second, cable, peer, _secret(item["secret"], f"{where}: secret"), tuple(found))
+
+
 def _is_address(text: str) -> bool:
     try:
         return bool(ipaddress.IPv4Address(text))
@@ -1921,6 +1997,7 @@ SECTIONS = {
     "ipsec_sites": [],
     "routing": None,
     "intrusion": None,
+    "pair": None,
 }
 
 
@@ -2169,6 +2246,7 @@ def parse(data) -> Config:
         syslog=_syslog(top["syslog"]),
         auto_backup=_auto_backup(top["auto_backup"], notices),
         ipsec_sites=ipsec_sites,
+        pair=_pair(top, interfaces, ports),
         intrusion=_intrusion(top["intrusion"], interfaces),
         routing=_routing(top["routing"], ports, vpn, interfaces),
         guest_portal=_guest_portal(top["guest_portal"], addresses, network_services),

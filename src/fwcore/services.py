@@ -45,6 +45,7 @@ def render(config: Config) -> dict[str, str]:
         lines += ["no-resolv", *(f"server={server}" for server in config.dns_servers)]
     else:
         lines.append("resolv-file=/run/systemd/resolve/resolv.conf")  # what the internet side gave to Ubuntu
+    shares = {entry.port: entry.shared for entry in config.pair.addresses if entry.port in config.network_services} if config.pair else {}
     ranges = [s for _, s in sorted(config.network_services.items()) if s.first]
     if ranges:
         lines += [
@@ -57,7 +58,8 @@ def render(config: Config) -> dict[str, str]:
             "dhcp-name-match=set:no-name,wpad",
             "dhcp-ignore-names=tag:no-name",
             *(f"dhcp-range={s.first},{s.last},{s.address.netmask},{LEASE_TIME}" for s in ranges),
-            *(f"dhcp-option=tag:{name},option:ntp-server,0.0.0.0" for name in config.time_networks),  # this means the firewall itself
+            *(line for name, shared in shares.items() for line in (f"dhcp-option=tag:{name},option:router,{shared}", f"dhcp-option=tag:{name},option:dns-server,{shared}")),
+            *(f"dhcp-option=tag:{name},option:ntp-server,{shares.get(name, '0.0.0.0')}" for name in config.time_networks),  # this means the firewall itself
             *(f"dhcp-host={r.mac},{r.address},{r.name}" for r in config.reservations),
         ]
     return {DNS_FILE: "\n".join(lines) + "\n"}

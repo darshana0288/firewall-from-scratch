@@ -81,7 +81,7 @@ outputs:
             metadata: no
             tagged-packets: no
 logging:
-  default-log-level: notice
+  default-log-level: error
   outputs:
     - console:
         enabled: yes

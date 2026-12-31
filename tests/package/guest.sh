@@ -38,7 +38,14 @@ others() { # the services that use programs of other packages run inside their l
     for unit in portal ipsec routing pppoe intrusion; do
         systemctl is-active "fwcore-$unit" && [ "$(systemctl show -P NRestarts "fwcore-$unit")" = 0 ] || { journalctl -u "fwcore-$unit" --no-pager | tail -20; return 1; }
     done
-    for unit in strongswan frr suricata; do ! systemctl is-active $unit || return 1; done
+    for unit in strongswan frr suricata keepalived conntrackd; do ! systemctl is-active $unit || return 1; done
+}
+shares() { # this firewall works, because the other one is silent
+    for _ in $(seq 40); do
+        ip -4 addr show dev0 | grep "192.168.78.1/24" && nft list set inet fwcore pair_active | grep 67 && asks 'found = ask("pair"); print(found); assert found["active"] and "does not answer" in found["problem"]' && return
+        sleep 1
+    done
+    journalctl -u fwcore-pair --no-pager | tail -20; return 1
 }
 signs_in() { ip netns exec pc curl -sS --max-time 5 -L http://1.1.1.1/ | grep "Hello guests"; }
 inspects() { # with the real rules from the internet. Without internet it says so
@@ -258,6 +265,17 @@ EOF
     check "the routers are asked" asks 'found = ask("routing"); print(found); assert not found["problem"] and [n["name"] for n in found["neighbors"]] == ["core"]'
     check "the other firewall is asked" asks 'found = ask("vpn"); print(found["ipsec"]); assert "branch" in str(found["ipsec"])'
     check "Suricata works with the public rules" inspects; cat check.log | cut -c1-600 | tail -20
+    cat > pair.json <<EOF
+{"version": 1, "interfaces": {"$wan": "WAN", "$lan": "MGMT", "dev0": "LAN", "pp0": "DMZ"}, "management": {"zones": ["MGMT"], "tcp_ports": [22, 443]},
+ "interface_addresses": {"dev0": {"mode": "static", "address": "192.168.78.2/24"}, "pp0": {"mode": "static", "address": "10.9.0.1/30"}}, "network_services": {"dev0": {"dhcp": {"from": "192.168.78.100", "to": "192.168.78.120"}}}, "dns_servers": ["1.1.1.1"],
+ "pair": {"port": "pp0", "peer": "10.9.0.2", "secret": "$key", "addresses": {"dev0": {"shared": "192.168.78.1", "other": "192.168.78.3"}}}}
+EOF
+    check "applies a second firewall" keep pair.json
+    check "this one has the shared address" shares
+    sed 's/"192.168.78.120"/"192.168.78.130"/; s/"dns_servers"/"vlans": [{"name": "more", "port": "dev0", "id": 31}], "dns_servers"/; s/"dev0": "LAN"/"dev0": "LAN", "dev0.31": "LAN"/; s/"interface_addresses": {/"interface_addresses": {"dev0.31": {"mode": "static", "address": "192.168.80.2\/24"}, /; s/"addresses": {/"addresses": {"dev0.31": {"shared": "192.168.80.1", "other": "192.168.80.3"}, /' pair.json > pair2.json
+    check "applies one more network" keep pair2.json
+    check "it still has the shared address" shares
+    check "the services for the pair were not restarted by themselves" is "$(systemctl show -P NRestarts fwcore-pair)" 0
     ip netns delete pc; rm -r /etc/netns/pc
     check "applies and keeps a configuration" keep config.json
     check "nothing is left of the others" gone /run/fwcore-portal /run/fwcore-routing/status.json /run/fwcore-intrusion /sys/class/net/ipsec0 /etc/fwcore/routing.json /etc/fwcore/intrusion.json

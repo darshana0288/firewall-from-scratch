@@ -97,6 +97,19 @@ All of it is off until you turn it on. What works and what is missing compared w
   A device with rules, limits or a template of its own stays on IPv4, so nothing gets around them.
 - **Dynamic routing**: only with several routers that speak OSPF or BGP. Choose which of your networks they learn. Set a key, or any device there could send wrong ways.
 
+### Two firewalls (page Network)
+
+If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.
+
+1. Install the firewall on the second machine. On both, give the port for the cable the zone MGMT and an address: `10.9.0.1/30` on the first one, `10.9.0.2/30` on the second one.
+2. On the second one: **Two firewalls**, **This is the second one**. Enter `10.9.0.1` and a secret, and apply.
+3. On the first one: **This is the first one**. The page suggests the addresses: devices keep using the present one, which now belongs to both, and each machine gets one of its own. Enter the same secret, and apply.
+4. Connect the ports of the second one to the same networks. The page shows **The second one is there and has the same settings**.
+5. Try it: turn the first one off while a video call runs.
+
+Change settings only on the first one. The second one gets them within seconds. Users who sign in to the web page are separate on both. When the first one is back, it waits, so nothing moves twice. If the one that works loses a cable, the other one takes over.
+Some things do not work together with a pair yet; the page says which when you apply.
+
 ### VPN to other places (page VPN)
 
 - **Other sites**: a second firewall of this kind, or anything with WireGuard. The page gives you the settings for the other side.
@@ -104,7 +117,7 @@ All of it is off until you turn it on. What works and what is missing compared w
 
 ### Intrusion prevention
 
-It compares the traffic with a public list of known attacks and malware. Give the machine 2 GB of memory or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.
+It compares the traffic with a public list of known attacks and malware. It needs about 500 MB of memory, so give the machine 1.5 GB or more. Choose the networks, start with **Only tell me**, and look after a week what it found. **Ignore** turns off a rule that is wrong for you.
 Then choose **Block serious threats**. It reads what is not encrypted, the names that devices look up, and who talks to whom.
 
 ### Network services

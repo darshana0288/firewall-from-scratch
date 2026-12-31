@@ -31,6 +31,7 @@ from .store import write_file
 
 REPORT_FILE = "report.json"
 SECRETS = Path("/etc/fwcore/secrets")
+STANDBY = Path("/run/fwcore-pair/standby")  # see pair.py
 RUN = Path("/run/fwcore-report")
 STATE = Path("/var/lib/fwcore-report")
 EVENTS = Path("/var/lib/fwcore-monitor/monitor.db")
@@ -146,6 +147,8 @@ class Names:
         self._done, self._tried = {}, {}
 
     def once(self, now: float) -> None:
+        if STANDBY.exists():
+            return  # the other firewall works now, and its address counts
         try:
             address = public_address(self._call)
         except ValueError as error:

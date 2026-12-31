@@ -246,6 +246,10 @@ address of the other port. If neither works, or nobody measures, the route stays
 starts only if the file is there, and our program writes the settings of the other one, starts it, watches it, and writes `status.json` for the page. The services that come with those packages are switched off.
 IPsec goes through an interface, `ipsec0` (xfrm), so the rules see it like any port, and a route to the other site never leads into the open. Learned routes have a lower rank than those of a WAN port.
 Suricata sits behind the rules: nftables queues the packets that were already allowed (`queue ... bypass`), and only while a connection has moved less than 2 MB. Names that devices look up go through it on the way in.
+Two firewalls: `fwcore-pair` runs keepalived with one heartbeat (VRRP) on every shared network and one on the cable. All are in one group, so the second one takes over only when it hears nothing anywhere, or when it has more working ports.
+conntrackd copies the open connections. Every 3 seconds the first one sends its confirmed settings, made for the second one (`pair.for_second`), with the passwords they need, locked with the common secret (Fernet, and a number that works once).
+The second one applies them like any change: if the first one does not reach it again over a new connection within 90 seconds, they go back. The one that waits does not answer DHCP or mDNS; it holds the list of addresses that the other one gave out.
+
 IPv6 has two chains of its own, `ipv6_input` and `ipv6_forward`. A device gets in there by port and hardware address, only if the firewall knows it from IPv4 and nothing is set for it alone (`ipv6.py`).
 
 ## Package

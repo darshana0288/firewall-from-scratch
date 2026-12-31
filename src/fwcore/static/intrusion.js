@@ -19,7 +19,7 @@ function intrusionPage() {
   return [
     h("div", { className: "head" }, h("h1", {}, "Intrusion prevention")),
     part("Protection", about, null,
-      threats.memory && threats.memory < 1900 && h("p", { className: "notice" }, `This needs about 1 GB of free memory, and the firewall has ${(threats.memory / 1024).toFixed(1)} GB in all. Give it 2 GB or more first. If memory runs out, this protection stops and everything else goes on.`),
+      threats.memory && threats.memory < 1300 && h("p", { className: "notice" }, `This needs about 500 MB of memory, and the firewall has ${(threats.memory / 1024).toFixed(1)} GB in all. Give it 1.5 GB or more first. If memory runs out, this protection stops and everything else goes on.`),
       now ? simpleTable(["Networks", "Looks for", "What happens", "Status", ""], [[now.networks.map(networkName).join(", "), (now.groups || Object.keys(THREATS)).map((key) => THREATS[key][0]).join(", "), now.block ? "Serious threats are blocked" : "You are told, nothing is blocked",
         same(now, used) ? intrusionState() : unapplied("intrusion"),
         [button("Change", editIntrusion, "plain", { ariaLabel: "Change intrusion protection" }), button("Turn off", () => { draft.intrusion = null; save(); }, "plain danger", { ariaLabel: "Turn off intrusion protection" })]]])

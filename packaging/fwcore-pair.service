@@ -1,0 +1,36 @@
+[Unit]
+Description=Firewall: the second firewall of a pair
+After=network.target systemd-resolved.service keepalived.service conntrackd.service fwcore-helper.service
+Conflicts=keepalived.service conntrackd.service
+ConditionPathExists=/etc/fwcore/pair.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/fwctl pair
+KillMode=mixed
+TimeoutStopSec=20
+Restart=always
+RestartSec=5
+RuntimeDirectory=fwcore-pair
+RuntimeDirectoryMode=0755
+# keepalived moves the shared addresses, conntrackd reads and writes the open connections. Both stay root, with little else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BROADCAST CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/fwcore-dns
+ProtectHome=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+ProtectHostname=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+MemoryMax=384M
+TasksMax=60
+
+[Install]
+WantedBy=multi-user.target

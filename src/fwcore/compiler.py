@@ -4,7 +4,7 @@ import itertools
 from dataclasses import dataclass, field
 
 from . import ipv6
-from .model import FILTER_PORT, INSPECT_QUEUE, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
+from .model import FILTER_PORT, INSPECT_QUEUE, CONNECTIONS_PORT, MAX_IP, PAGE_ADDRESS, PAGE_PORT, PAGE_TLS_PORT, PAIR_PORT, PORTAL_PORT, PPPOE_INTERFACE, IPSEC_INTERFACE, VLAN_PORT, VPN_INTERFACE, WATCH_PORT, Config, Guest, PortForward, Range, Rule, Service, Template, merge
 from .schedule import is_on
 
 TABLE = "fwcore"
@@ -556,7 +556,16 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         inbound += [f'{to_decoy} {_LOG_LIMIT} log prefix "{TABLE} deny *decoy: "', f'{to_decoy} icmp type echo-request counter accept comment "decoy ping"',
                     f'{to_decoy} counter drop comment "decoy"']
     portal_sets, portal_chains, portal_in, portal_through, portal_visit = _portal(config)
+    pair_sets = []
+    if config.pair:
+        pair_sets = ["\tset pair_active {", "\t\ttype inet_service", "\t}"]  # fwcore-pair fills it while this firewall works
+        if config.pair.addresses:
+            inbound.append(f'iifname {_names([entry.port for entry in config.pair.addresses])} meta l4proto udp udp dport {{ 67, 5353 }} udp dport != @pair_active counter drop comment "the other firewall answers"')
     inbound += stateful + _guard(config) + portal_in
+    if config.pair:
+        cable = f'iifname "{config.pair.port}" ip saddr {config.pair.peer}'
+        inbound += [f'{cable} ip protocol vrrp counter accept comment "pair"', f'{cable} udp dport {CONNECTIONS_PORT} counter accept comment "pair"', f'{cable} tcp dport {PAIR_PORT} counter accept comment "pair"',
+                    *(f'iifname "{entry.port}" ip saddr {entry.other} ip protocol vrrp counter accept comment "pair"' for entry in config.pair.addresses)]
     inside = [name for zone in ("LAN", "DMZ", "MGMT", "VPN") for name in config.zone_interfaces(zone)] if config.block_page else []
     pages = {port: (to, _to_page(config, now, port, to)) for port, to in ((80, PAGE_PORT), (443, PAGE_TLS_PORT)) if inside and (port == 80 or config.block_page.https)}
     if inside:
@@ -700,24 +709,22 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         dnat += [f'iifname "{item.port}" ip daddr {item.public} dnat ip to {item.address} comment "1:1 {item.name}"' for item in config.one_to_one]
         if config.vpn_services:
             snat.append(f'oifname {_names(sorted(service_marks(config)))} masquerade comment "vpn services"')  # they know only the address they gave us
+        # Behind a pair, connections go out with the shared address, so that they go on with the other firewall.
+        both = {entry.port: f"snat ip to {entry.shared}" for entry in config.pair.addresses if entry.port in wan} if config.pair else {}
+        alone = [name for name in wan if name not in both]
+        hidden = [*([(alone, "masquerade")] if alone else []), *(([name], target) for name, target in both.items())]
         for item in config.outbound_nat:
             inside = config.zone_interfaces(item.src_zone)
             if inside:
-                target = "masquerade" if item.snat_to is None else f"snat ip to {_ip(item.snat_to)}"
-                snat.append(
-                    f"meta nfproto ipv4 iifname {_names(inside)} oifname {_names(wan)} "
-                    f'{target} comment "nat {item.name}"'
-                )
+                for names, target in hidden if item.snat_to is None else [(wan, f"snat ip to {_ip(item.snat_to)}")]:
+                    snat.append(f'meta nfproto ipv4 iifname {_names(inside)} oifname {_names(names)} {target} comment "nat {item.name}"')
         for access in config.vpn_access:
             if access.internet and config.vpn:
-                snat.append(f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }} oifname {_names(wan)} masquerade comment "vpn group {access.name}"')
+                snat += [f'iifname "{VPN_INTERFACE}" ip saddr {{ {_elements(access.source, _ip)} }} oifname {_names(names)} {target} comment "vpn group {access.name}"' for names, target in hidden]
         for guest in config.guests:
             inside = config.zone_interfaces(guest.zone)
             if inside:
-                snat.append(
-                    f"iifname {_names(inside)} ip saddr {{ {_elements((guest.addresses,), _ip)} }} "
-                    f'oifname {_names(wan)} masquerade comment "guest {guest.name}"'
-                )
+                snat += [f'iifname {_names(inside)} ip saddr {{ {_elements((guest.addresses,), _ip)} }} oifname {_names(names)} {target} comment "guest {guest.name}"' for names, target in hidden]
 
     isolated = ["\tset isolated {", "\t\ttype ipv4_addr", "\t\tflags interval"]
     if config.isolated:
@@ -732,7 +739,7 @@ def compile_config(config: Config, now=None, countries: tuple[Range, ...] = (), 
         isolated += ["\tset friction {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t}", "\tset friction_macs {", "\t\ttype ether_addr", "\t}",
                      "\tset friction_sites {", "\t\ttype ipv4_addr . ipv4_addr", "\t}"]
 
-    isolated += limit_parts + template_parts + six_parts + portal_sets
+    isolated += limit_parts + template_parts + six_parts + portal_sets + pair_sets
     inspect = []
     if config.intrusion:
         # The beginning of a connection says what it is; big downloads after that keep their speed. Without Suricata, "bypass" lets it pass.

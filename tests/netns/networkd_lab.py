@@ -597,6 +597,41 @@ class NetworkdTest(unittest.TestCase):
         self.assertEqual([name for name in self.now() if name.startswith("vpnout-")], [])
         self.assertNotIn("fwmark", run("ip", "rule").stdout)
 
+    @unittest.skipUnless(shutil.which("keepalived") and shutil.which("conntrackd"), "this machine has no keepalived or conntrackd")
+    def test_shared_address(self):
+        """The address that belongs to two firewalls stays when networkd changes something, or comes back at once."""
+        tell = kernel._tell
+        self.enterContext(mock.patch.object(kernel, "_tell", lambda what, *command: "" if command[0] == "systemctl" else tell(what, *command)))
+        self.addCleanup(run, "ip", "link", "set", "far2", "down")
+        run("ip", "link", "set", "far2", "up")
+        name = "s" + "3" * 24
+        Path("/etc/fwcore/secrets").mkdir(exist_ok=True)
+        (Path("/etc/fwcore/secrets") / name).write_text("a long secret\n")
+        Path("/run/fwcore-pair").mkdir(exist_ok=True)
+
+        def use(last, **more):
+            pair = {"port": "eth1", "peer": "10.10.10.51", "secret": name, "addresses": {"eth2": {"shared": "192.168.50.1", "other": "192.168.50.3"}}}
+            self.keep(more={"pair": pair, "network_services": {"eth2": {"dhcp": {"from": "192.168.50.100", "to": last}}}, **more}, eth1="10.10.10.50/24", eth2="192.168.50.2/24")
+        use("192.168.50.120")
+        code = "from fwcore import pair; pair.serve('/etc/fwcore/pair.json', lambda *a, **b: {'settings': None, 'files': {}})"
+        service = subprocess.Popen([sys.executable, "-c", code])
+        self.addCleanup(service.wait)
+        self.addCleanup(service.terminate)
+        both = ["192.168.50.1/24", "192.168.50.2/24"]
+        self.until("the shared address", lambda: sorted(self.now()["eth2"]) == both and kernel.pair_status().get("active"), 15)
+        self.assertIn("does not answer", kernel.pair_status()["problem"])
+        use("192.168.50.130", dns_servers=["9.9.9.9"])
+        run("networkctl", "reload")
+        run("networkctl", "reconfigure", "eth2")
+        time.sleep(1)
+        self.until("the shared address again", lambda: sorted(self.now()["eth2"]) == both, 12)
+        time.sleep(4)
+        self.assertEqual(sorted(self.now()["eth2"]), both)
+        self.assertIn("67", run("nft", "list", "set", "inet", "fwcore", "pair_active").stdout.split("inet_service")[1])
+        service.terminate()
+        service.wait()
+        self.until("no shared address", lambda: self.now()["eth2"] == ["192.168.50.2/24"], 5)
+
     @unittest.skipUnless(os.path.exists("/usr/bin/suricata"), "this machine has no Suricata")
     def test_intrusion_protection(self):
         """Suricata sees an attack on the way through, tells it, and stops it if it may. Without it, the traffic passes."""

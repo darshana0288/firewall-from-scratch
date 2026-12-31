@@ -7,7 +7,7 @@ State: 31 December 2026, version 1.4.0~rc2. This page collects the whole project
 
 Firewall From Scratch turns a dedicated Ubuntu machine into a network firewall that is managed on a web page, similar in feel to the
 products of Ubiquiti. It is not a skin over another firewall product: the rules, the safe way to apply them, the web app and the services around them were
-written for this project. It stands on parts of Linux that are proven: nftables for the rules, systemd-networkd for the ports, dnsmasq for DHCP and DNS, and WireGuard for the VPN. IPsec, dynamic routing, PPPoE and intrusion prevention use strongSwan, FRRouting, pppd and Suricata, which run only when they are set up.
+written for this project. It stands on parts of Linux that are proven: nftables for the rules, systemd-networkd for the ports, dnsmasq for DHCP and DNS, and WireGuard for the VPN. IPsec, dynamic routing, PPPoE and intrusion prevention use strongSwan, FRRouting, pppd and Suricata, and two firewalls as a pair use keepalived and conntrackd, which run only when they are set up.
 
 The owner, Darshana, decided what it should do and tried it on a Hyper-V lab with a real Windows client. Claude, an AI developer, wrote the code, the tests and these pages.
 
@@ -25,6 +25,7 @@ The owner, Darshana, decided what it should do and tried it on a Hyper-V lab wit
 | **VPN** | Users with labelled keys, and user groups that say what they reach. Also the other way round: chosen devices go out through a VPN service such as Proton VPN or Mullvad. |
 | **Other sites** | Networks in other places with WireGuard, or with IPsec if the other side is of another brand. |
 | **Attacks** | Intrusion prevention with Suricata, protection against false senders, lists of bad addresses from the internet. |
+| **Two firewalls** | A second machine gets the same settings and takes over within seconds. Open connections go on. |
 | **Guests** | A sign-in page with a button or codes. |
 | **Filtering** | Ads and trackers, categories, apps, countries, safe search. A site can be allowed for some devices only. A page tells people why a site is blocked and whom to ask. |
 | **Devices** | Every device with a picture, its maker and everything that is set for it, in one panel. Isolate a device with one click, also its open connections. |
@@ -70,7 +71,7 @@ All times are 2026.
 | 30 Dec | Steps and live status for the VPN, dark look, terminal colors, VPN users with keys and user groups | 1.3.0~rc9 to rc11 |
 | 30 Dec | Search with suggestions above the menu, a VPN status that notices within about a minute that somebody left | 1.3.0~rc12 |
 | 31 Dec | Compared with pfSense, first part: 1:1 NAT, reflection, address lists, load balancing, line speed and priorities, own names, DNSSEC, time server, mDNS, dynamic DNS, notifications, log server, packet capture | 1.4.0~rc1 |
-| 31 Dec | Second part: IPv6, PPPoE, VPN between sites (WireGuard, IPsec), OSPF and BGP, intrusion prevention, sign-in page for guests, encrypted backups, logins that end | 1.4.0~rc2 |
+| 31 Dec | Second part: IPv6, PPPoE, VPN between sites (WireGuard, IPsec), OSPF and BGP, intrusion prevention, sign-in page for guests, encrypted backups, logins that end, two firewalls as a pair | 1.4.0~rc2 |
 
 ## Decisions, and why
 
@@ -87,7 +88,7 @@ All times are 2026.
 
 ## How it was tested
 
-- **299 unit and web tests** check the model, the compiler, sign-in, roles and every request.
+- **315 unit and web tests** check the model, the compiler, sign-in, roles and every request.
 - **Network tests** build small networks inside one machine and send real traffic through the real rules. They cover rules, NAT, DHCP, DNS, VLANs, the VPN, failover, limits and lockouts. The last full run on the lab VM, with rc8, passed 78 of 78.
 - **Package tests** install, use, restart, update and remove the package on clean copies of Ubuntu 24.04 and 26.04.
 - **Every change on GitHub** runs the unit, network and package tests again, on both versions of Ubuntu.
@@ -108,7 +109,7 @@ Be careful with these until somebody did:
 - a real switch or access point that asks for VLANs,
 - a real VPN service, and VPN users on real phones,
 - PPPoE, IPv6 and dynamic DNS at a real provider, IPsec with a device of another brand, and OSPF or BGP with a router of another maker,
-- intrusion prevention for some weeks in a real network,
+- intrusion prevention for some weeks in a real network, and a pair of two real machines,
 - speed limits and a second internet line on real connections,
 - many devices with much traffic, and speed on small hardware,
 - a physical computer instead of a virtual machine,
@@ -117,7 +118,7 @@ Be careful with these until somebody did:
 ## What is left
 
 - **Before it replaces a real firewall:** run it for some weeks next to the present one, on the hardware it will use, with the list above.
-- **Known gaps:** two firewalls as a pair, OpenVPN, sign-in through LDAP or RADIUS, a reverse proxy with certificates, NetFlow, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
+- **Known gaps:** OpenVPN, sign-in through LDAP or RADIUS, a reverse proxy with certificates, NetFlow, signed packages, a map of the network. The [comparison with pfSense](features.md) has the full list.
 - **Wanted later:** a light Linux with 512 MB of memory, a Raspberry Pi, and small routers.
 - **Open decisions of the owner:** the licence, and whether the repository becomes public.
 

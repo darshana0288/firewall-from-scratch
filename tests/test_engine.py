@@ -89,6 +89,15 @@ class FakeKernel:
     def routing_status(self):
         return {"neighbors": [], "routes": [], "problem": None}
 
+    def pair_status(self):
+        return {}
+
+    def pair_files(self, text):
+        return {}
+
+    def take_pair_files(self, files):
+        return False
+
     def threats(self):
         return {"status": {"state": "off", "rules": 0, "updated": None, "problem": None}, "events": []}
 

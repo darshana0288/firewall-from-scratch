@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, helper, intrusion, ipsec, kernel, local, monitor, page, portal, pppoe, reporter, routing, securedns, vlanserver
+from . import __version__, filter, helper, intrusion, ipsec, kernel, local, monitor, page, pair, portal, pppoe, reporter, routing, securedns, vlanserver
 from .audit import Audit
 from .compiler import compile_config
 from .engine import DEFAULT_SECONDS, ApplyError, Engine
@@ -50,6 +50,7 @@ def _parser() -> argparse.ArgumentParser:
     add("local", "answer questions for the time, and pass on the announcements of devices")
     add("ipsec", "connect the sites with IPsec")
     add("routing", "talk with other routers about networks")
+    add("pair", "work together with a second firewall")
     add("intrusion", "look into the traffic for known attacks")
     add("portal", "show the sign-in page for guests")
     add("pppoe", "sign in at the internet provider")
@@ -125,6 +126,8 @@ def run(args) -> None:
         ipsec.serve("/etc/fwcore/ipsec.json")
     elif args.command == "routing":
         routing.serve("/etc/fwcore/routing.json")
+    elif args.command == "pair":
+        pair.serve("/etc/fwcore/pair.json")
     elif args.command == "intrusion":
         intrusion.serve("/etc/fwcore/intrusion.json")
     elif args.command == "portal":

@@ -40,6 +40,9 @@ _ARGUMENTS = {
     "reports": ("test", "who"),
     "routing": (),
     "threats": (),
+    "pair": (),
+    "pair_give": (),
+    "pair_take": ("text", "files", "opened_at"),
     "guests": (),
     "end_guest": ("network", "mac", "who"),
     "wake": ("mac", "who"),
@@ -47,6 +50,7 @@ _ARGUMENTS = {
     "audit_read": ("limit",),
     "audit_add": ("event", "who", "detail"),
 }
+_ROOT_ONLY = {"pair_give", "pair_take"}  # passwords; only fwcore-pair asks for them
 log = logging.getLogger("fwcore")
 
 
@@ -57,6 +61,8 @@ def answer(engine: Engine, uid: int, line: bytes) -> dict:
             raise ApplyError("bad request")
         action = request.pop("do")
         if action not in _ARGUMENTS or set(request) - set(_ARGUMENTS[action]):
+            raise ApplyError("unknown request")
+        if uid != 0 and action in _ROOT_ONLY:
             raise ApplyError("unknown request")
         if uid != 0 and "who" in _ARGUMENTS[action] and request.get("who", {}).get("user") in (None, "console", "firewall"):
             raise ApplyError("the web app must say which user it acts for")

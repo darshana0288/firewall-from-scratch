@@ -3,6 +3,7 @@
 The confirm must arrive over a connection opened after the rules changed,
 because an older connection keeps working even when new ones are blocked.
 """
+import contextlib
 import hmac
 import ipaddress
 import json
@@ -13,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import addresses, backup, blocked, countries, diff, filter, intrusion, ipsec, ipv6, lists, local, monitor, page, portal, pppoe, reporter, routing, securedns, services, terminal, vlanserver
+from . import addresses, backup, blocked, countries, diff, filter, intrusion, ipsec, ipv6, lists, local, monitor, page, pair, portal, pppoe, reporter, routing, securedns, services, terminal, vlanserver
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, loads, merge
@@ -36,7 +37,7 @@ class ApplyError(RuntimeError):
 
 def _settings(config: Config) -> dict[str, str]:
     """The files that go with a version, next to its rules."""
-    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config)}
+    return {**addresses.render(config), **services.render(config), **securedns.render(config), **filter.render(config), **monitor.render(config), **countries.render(config), **page.render(config), **blocked.render(config), **vlanserver.render(config), **lists.render(config), **local.render(config), **reporter.render(config), **pppoe.render(config), **portal.render(config), **ipsec.render(config), **routing.render(config), **intrusion.render(config), **pair.render(config)}
 
 
 def _changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
@@ -80,6 +81,7 @@ class Engine:
         self._audit = audit
         self._store, self._kernel, self._clock = store, kernel, clock
         self._mutex = threading.RLock()
+        self._pair_failed: tuple[dict, float] | None = None  # settings of the first firewall that were tried here
         self._pending: _Pending | None = None
 
     # --- service life cycle ---
@@ -567,6 +569,47 @@ class Engine:
                 self._heard[device["public_key"]] = (device["received"], heard)
                 device["online"] = bool(device["seen"]) and self._wall() - device["seen"] < VPN_PROOF and now - heard < VPN_QUIET
         return {"public_key": self._kernel.vpn_public_key(), "devices": devices, "services": self._kernel.vpn_services(), "ipsec": self._kernel.ipsec_status()}
+
+    def pair(self) -> dict:
+        return self._kernel.pair_status()
+
+    def pair_give(self) -> dict:
+        """What the second firewall needs: the confirmed settings, made for it, and their passwords."""
+        with self._mutex, self._store.lock():
+            state = self._store.state()
+            if state.confirmed is None or state.pending is not None:
+                return {"settings": None, "files": {}}
+            text = self._store.read(state.confirmed)
+        settings = json.loads(text)
+        if not settings.get("pair") or settings["pair"].get("second"):
+            return {"settings": None, "files": {}}
+        return {"settings": pair.for_second(settings), "files": self._kernel.pair_files(text)}
+
+    def pair_take(self, text: str, files: dict, opened_at: float) -> dict:
+        """The first firewall sent its settings. That it reaches us again over a new connection after a change confirms the change."""
+        who = {"user": "first firewall", "source": "pair"}
+        wanted, config = json.loads(text), loads(text)
+        with self._mutex, self._store.lock():
+            state = self._store.state()
+            now = json.loads(self._store.read(state.pending or state.confirmed)) if state.pending or state.confirmed else {}
+        if not (now.get("pair") or {}).get("second") or not config.pair or not config.pair.second:
+            raise ApplyError("this firewall is not set up as the second one")
+        if state.pending is not None:
+            if now == wanted and self._pending:
+                with contextlib.suppress(ApplyError):  # too early
+                    self.confirm(self._pending.token, opened_at, who)
+                    return {"same": True}
+            return {"same": False}
+        fresh = self._kernel.take_pair_files(files)
+        if now == wanted and not fresh:
+            return {"same": True}
+        if now == wanted:
+            return {"same": False}
+        if self._pair_failed and self._pair_failed[0] == wanted and self._clock() - self._pair_failed[1] < 600:
+            raise ApplyError("these settings did not work here, so the old ones are back. The next try is in a few minutes")
+        self._pair_failed = (wanted, self._clock())  # until they are confirmed, or change
+        self.apply(text, DEFAULT_SECONDS, who=who)
+        return {"same": False}
 
     def threats(self) -> dict:
         return self._kernel.threats()

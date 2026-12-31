@@ -33,6 +33,8 @@ from .local import LOCAL_FILE
 from .model import IPSEC_INTERFACE, SERVICE_PREFIX, VPN_INTERFACE
 from .monitor import ACTIVITY_FILE, FAILOVER_FILE
 from .monitor import RUN as MONITOR_RUN
+from .pair import PAIR_FILE
+from .pair import RUN as PAIR_RUN
 from .page import PAGE_FILE
 from .portal import ENDED_FILE, PORTAL_FILE, SESSIONS
 from .pppoe import PPPOE_FILE
@@ -54,7 +56,7 @@ _COUNT = Path("/proc/sys/net/netfilter/nf_conntrack_acct")
 NETWORK_FILES = Path("/etc/systemd/network")
 DNS_FILES = Path("/etc/fwcore")
 # The service that each file belongs to. The filter asks the first one, so it comes second. The monitor sees a change by itself.
-UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service"}
+UNITS = {SECURE_DNS_FILE: "fwcore-secure-dns.service", DNS_FILE: "fwcore-dns.service", FILTER_FILE: "fwcore-filter.service", ACTIVITY_FILE: None, COUNTRIES_FILE: None, FAILOVER_FILE: None, BLOCKED_FILE: None, PAGE_FILE: "fwcore-page.service", VLANS_FILE: "fwcore-vlans.service", LISTS_FILE: None, LOCAL_FILE: "fwcore-local.service", REPORT_FILE: "fwcore-report.service", PPPOE_FILE: "fwcore-pppoe.service", PORTAL_FILE: "fwcore-portal.service", IPSEC_FILE: "fwcore-ipsec.service", ROUTING_FILE: "fwcore-routing.service", INTRUSION_FILE: "fwcore-intrusion.service", PAIR_FILE: "fwcore-pair.service"}
 FILTER_STATUS = "/run/fwcore-filter/status.json"
 FILTER_SITES = "/run/fwcore-filter/sites.json"
 _NETWORKD_RUNS = Path("/run/systemd/netif/state")
@@ -640,6 +642,47 @@ def save_secret(value: str) -> str:
     except (OSError, KeyError) as error:
         raise KernelError(f"could not save the password: {error}") from None
     return name
+
+
+_SECRET_FILE = re.compile(r"secrets/s[0-9a-f]{24}|vpn\.key|vlans\.key")
+
+
+def pair_files(text: str) -> dict[str, str]:
+    """The passwords and keys that belong to these settings, for the second firewall."""
+    names = {f"secrets/{name}" for name in re.findall(r"\bs[0-9a-f]{24}\b", text)} | {"vpn.key", "vlans.key"}
+    return {name: (DNS_FILES / name).read_text(encoding="utf-8") for name in sorted(names) if (DNS_FILES / name).exists()}
+
+
+def take_pair_files(files: dict[str, str]) -> bool:
+    """Keep what the first firewall sent. True: something was new."""
+    new = False
+    try:
+        for name, text in files.items():
+            if not _SECRET_FILE.fullmatch(name) or not isinstance(text, str) or len(text) > 2000:
+                raise KernelError("the first firewall sent something unknown")
+            path = DNS_FILES / name
+            if path.exists() and path.read_text(encoding="utf-8") == text:
+                continue
+            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            write_file(path, text, 0o600)
+            if name.startswith("secrets/"):
+                os.chown(path, 0, grp.getgrnam("fwcore-report").gr_gid)
+                path.chmod(0o640)
+            new = True
+        if new and "vpn.key" in files:
+            vpn_public_key()  # sets who may read it
+        if new and "vlans.key" in files:
+            _vlans_key()
+    except (OSError, KeyError, UnicodeDecodeError) as error:
+        raise KernelError(f"could not save the keys: {error}") from None
+    return new
+
+
+def pair_status() -> dict:
+    try:
+        return json.loads((PAIR_RUN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def read_secret(name: str) -> str:

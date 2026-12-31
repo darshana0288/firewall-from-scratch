@@ -72,7 +72,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 
 | pfSense | Here | Notes |
 | --- | --- | --- |
-| Two firewalls as a pair (CARP, pfsync) | No | The largest thing that is missing |
+| Two firewalls as a pair (CARP, pfsync, settings) | Yes, new | keepalived and conntrackd. The second one takes over in 3 to 4 seconds, open connections go on. Not together with IPv6, PPPoE, IPsec, VPN between sites, VPN services, dynamic routing, 1:1 NAT, decoys, or choosing the VLAN of a device here |
 | Automatic encrypted backups | Yes, new | To a folder on a NAS or in a cloud (WebDAV), or by email |
 | Older versions of the settings | Yes | The last 50, with a comparison |
 | Older versions of the whole system | No | A snapshot of a virtual machine does this |
@@ -97,7 +97,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 
 | pfSense | Here | Notes |
 | --- | --- | --- |
-| Suricata, Snort | Yes, new | Suricata with the free rules of Emerging Threats. Needs 2 GB of memory |
+| Suricata, Snort | Yes, new | Suricata with the free rules of Emerging Threats. Needs about 500 MB of memory |
 | pfBlockerNG | Yes | Ads, trackers, countries, address lists, apps |
 | ntopng, darkstat | Partly | Activity: sites, apps and data for each device |
 | Avahi | Yes, new | |

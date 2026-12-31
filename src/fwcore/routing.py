@@ -108,6 +108,7 @@ def serve(path: str) -> None:
     if (PROGRAMS / "mgmtd").exists():  # newer versions need it
         files = {"mgmtd": "", **files}
     stopping, running = [], {}
+    subprocess.run(["install", "-d", "-o", "frr", "-g", "frr", "/run/frr"], check=True, capture_output=True, timeout=5)  # where they meet; systemd makes it for root
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     for name, text in files.items():
         file = RUN / f"{name}.conf"
