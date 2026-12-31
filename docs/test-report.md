@@ -5,8 +5,7 @@ Lab: Ubuntu Server 24.04 on Hyper-V with three adapters (WAN, MGMT, LAN) and a W
 ## Automated tests
 
 `sudo sh vm-test.sh` on the lab VM, 2026-12-29: 102 of 102 passed, and the VM's own network was unchanged. The tests
-build separate networks inside the VM and send real traffic through the real rules. The CI workflow has not run yet,
-because the project is not on GitHub.
+build separate networks inside the VM and send real traffic through the real rules.
 
 2026-12-30, with the addresses of the network ports: 112 of 112 passed, and the VM's own network was unchanged.
 

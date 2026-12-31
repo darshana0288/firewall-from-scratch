@@ -13,9 +13,11 @@ come back. IPv6 is blocked.
 Version 1.1 adds a live dashboard, a page for every device, ad, app and country blocking, an optional record of the sites and apps that devices use, rules at set
 times, decoy addresses, alerts, and a second internet connection as a backup.
 
-Version 1.3 adds network templates for networks, groups and devices, traffic through a VPN service, speed limits for networks, a new devices page and a small terminal.
+Version 1.3 adds network templates for networks, groups and devices, traffic through a VPN service, speed limits for networks, a new devices page and a small terminal. The VPN is managed by people: users with their own keys, and user groups that say what they reach.
 
 ![The dashboard, with sample data](docs/images/dashboard.png)
+
+**Start here:** [install it on a new machine](docs/install-from-scratch.md) and [the whole project on one page](docs/project.md).
 
 More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgrading.md), [architecture](docs/architecture.md), [security design and threat model](docs/security.md),
 [smoke tests for Hyper-V](docs/smoke-tests.md), [test report](docs/test-report.md),
@@ -23,12 +25,13 @@ More: [admin guide](docs/admin-guide.md), [upgrading and removing](docs/upgradin
 
 ## Install it
 
-On a dedicated machine with Ubuntu Server 24.04 or 26.04:
+On a dedicated machine with Ubuntu Server 24.04 or 26.04, with the archive from the page **Releases**:
 
-    sh build-deb.sh                               # makes dist/the .deb file         
-    sudo apt install ./dist/fwcore_*_all.deb      # install or update; does not change the active rules
+    tar xf fwcore-*.tar.gz && cd fwcore-*/
+    sudo sh install.sh      # checks the machine, then installs or updates; does not change the active rules
 
-It prints a one-time link to create your admin login. The [admin guide](docs/admin-guide.md) goes on from there, and
+It prints a one-time link to create your admin login. The [installation guide](docs/install-from-scratch.md) goes from an empty computer to a working network. To build the archive
+yourself, run `sh build-release.sh`. The [admin guide](docs/admin-guide.md) covers daily use, and
 [upgrading and removing](docs/upgrading.md) covers updates, the way back, and a clean uninstall.
 
 ## From the command line

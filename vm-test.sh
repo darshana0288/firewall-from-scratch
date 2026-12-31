@@ -11,11 +11,13 @@ run() { file=$1; shift; python3 -m unittest -v "$@" > "/tmp/fw-result$file.txt" 
 s=tests.netns.test_services
 rm -f /tmp/fw-result*.txt
 if [ -s tests/only.txt ]; then
+    # shellcheck disable=SC2046
     run "" $(cat tests/only.txt)
 else
     run -2 tests.netns.test_safe_apply tests.netns.test_addresses $s.ServiceTest $s.FilterTest &
     run -3 $s.TemplateTest $s.ActivityTest &
     run -4 $s.FrictionTest $s.BlockPageTest &
+    # shellcheck disable=SC2046
     run "" $(ls tests/test_*.py | sed 's/\//./;s/\.py$//') tests.netns.test_traffic tests.netns.test_failover
     wait
 fi

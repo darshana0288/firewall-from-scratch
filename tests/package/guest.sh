@@ -7,6 +7,7 @@ stage=$(cat stage 2>/dev/null || echo 1)
 check() { local what=$1; shift; if "$@" > check.log 2>&1; then echo "OK    $what"; else echo "FAIL  $what"; head -c 1000 check.log; echo; echo "[...]"; tail -c 1500 check.log; echo x >> failed; fi; }
 same() { diff "$1" "$2"; }
 is() { [ "$1" = "$2" ] || { echo "got: $1, expected: $2"; return 1; }; }
+refuses() { local why=$1; shift; if "$@" > refused.log 2>&1; then cat refused.log; return 1; fi; grep "$why" refused.log; }
 gone() { for path in "$@"; do [ ! -e "$path" ] || { echo "$path is there"; return 1; }; done; }
 rules() { nft -s list ruleset 2>/dev/null; }
 forwarding() { cat /proc/sys/net/ipv4/ip_forward; }
@@ -130,8 +131,19 @@ case $stage in
     ip link set "$lan" up
     apt-get update -q > apt.log 2>&1
     state > before.txt
-    check "installs on a clean system" apt-get install -yq --no-install-recommends ./fwcore.deb
-    grep -A12 "The active rules" check.log
+    mkdir release; tar xf fwcore.tar.gz -C release --strip-components=1
+    check "the installer finds the machine ready" sh release/install.sh --check
+    check "the check changes nothing" is "$(dpkg-query -W -f x fwcore 2>/dev/null)" ""
+    echo >> release/INSTALL.md
+    check "the installer refuses damaged files" refuses "damaged" sh release/install.sh --yes
+    truncate -s -1 release/INSTALL.md
+    install -d /etc/ufw; [ -e /etc/ufw/ufw.conf ] && cp /etc/ufw/ufw.conf ufw.before; echo ENABLED=yes > /etc/ufw/ufw.conf
+    check "the installer refuses next to another firewall" refuses "ufw is on" sh release/install.sh --yes
+    if [ -e ufw.before ]; then cp ufw.before /etc/ufw/ufw.conf; else rm -r /etc/ufw; fi
+    check "installs on a clean system" sh release/install.sh --yes
+    cp check.log installed.log
+    check "a link for the first admin" grep -q "https://.*/#setup=" installed.log
+    grep -A3 "The active rules" installed.log
     check "services run" wait_for_page
     check "installing changes no rules" is "$(rules)" ""
     check "installing leaves routing alone" is "$(forwarding)" 1
