@@ -18,7 +18,7 @@ from pathlib import Path
 
 import segno
 
-from . import __version__, countries, lists, others, page, speedtest, terminal
+from . import __version__, countries, lists, others, page, pagecert, speedtest, terminal
 from .auth import ROLES, Auth, AuthError, Ignored, Locked
 from .backup import BackupError, unseal
 from .compiler import compile_config
@@ -320,7 +320,32 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {})
 
     def overview(self, _):
-        self._json(200, self._ask("overview"))
+        found, days = self._ask("overview"), pagecert.show(self.server.folder)["days"]
+        if days < pagecert.SOON:
+            found["warnings"].append(f"the certificate of this page {'has ended' if days < 0 else f'ends in {days} days'}. See Network, Certificate of this page")
+        self._json(200, found)
+
+    def certificate(self, _):
+        self._json(200, pagecert.show(self.server.folder))
+
+    def change_certificate(self, data):
+        way = data.get("way")
+        try:
+            if way == "bring":
+                text = pagecert.read(data.get("certificate"), data.get("key"))
+            elif way == "make":
+                addresses = [address.split("/")[0] for item in self._ask("overview")["interfaces"] for address in item["addresses"]]
+                name = socket.gethostname()
+                text = pagecert.make([*([name] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", name) else []), *(address for address in addresses if ":" not in address)])
+            elif way == "first":
+                text = None
+            else:
+                raise _Refused(400, "Bad request")
+            pagecert.keep(self.server.tls, self.server.folder, text)
+        except pagecert.CertificateError as error:
+            raise _Refused(400, str(error)) from None
+        self._record("certificate of the page", detail={"bring": "a new one was brought", "make": "a new one was made", "first": "the first one is back"}[way])
+        self._json(200, pagecert.show(self.server.folder))
 
     def audit(self, _):
         self._json(200, self._ask("audit_read", limit=300))
@@ -407,7 +432,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, self._ask("others"))
 
     def watch_code(self, _):
-        code, keep = others.make_code((self.server.folder / "cert.pem").read_text(encoding="ascii"), self.server.server_address[1])
+        code, keep = others.make_code(pagecert.current(self.server.folder), self.server.server_address[1])
         self._record("watch code made", detail="for another firewall that watches this one")
         self._json(200, {"code": code, "keep": keep})
 
@@ -681,6 +706,8 @@ _ROUTES = {
     ("GET", "/api/traffic/all"): (_Handler.all_traffic, "Auditor"),
     ("GET", "/api/audit/all"): (_Handler.all_audit, "Auditor"),
     ("GET", "/api/versions"): (_Handler.versions, "Auditor"),
+    ("GET", "/api/certificate"): (_Handler.certificate, "Auditor"),
+    ("POST", "/api/certificate"): (_Handler.change_certificate, "Admin"),
     ("GET", "/api/programs"): (_Handler.programs, "Auditor"),
     ("POST", "/api/programs/go-back"): (_Handler.go_back, "Admin"),
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
@@ -753,7 +780,7 @@ def make_server(directory: str | Path, port: int, helper: str = SOCKET, host: st
     folder = Path(directory)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    pagecert.use(tls, folder)
     server = _Server((host, port), _Handler)
     server.tls, server.helper, server.sessions = tls, helper, Sessions()
     server.auth = Auth(folder, elsewhere=lambda user, password: ask("check_password", helper, user=user, password=password)["good"])

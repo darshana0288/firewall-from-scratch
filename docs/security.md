@@ -21,7 +21,7 @@ The rules on the machine, the logins, and access from one zone to another.
 | Someone uses the terminal on the page to take over the machine | A fixed list of commands, no shell, words checked against a pattern. Commands that interrupt something need Admin, the password and phone code again, and a yes. Wrong tries lock the user like at the sign-in. The history shows it | The admin commands stay open for 5 minutes in that browser. Whoever takes over the web app can run them without the password |
 | A bad rule locks the admin out | Automatic rollback in the privileged service | The page confirms by itself when it still reaches the firewall. A rule that cuts off only other admins is therefore kept |
 | Another firewall on the machine drops allowed traffic | Detected and shown as a warning, never changed | The admin has to resolve it |
-| Reading the traffic to the page | TLS 1.2 or newer | The certificate is self-signed. Check it on the first visit, or replace `cert.pem` and `key.pem` in `/var/lib/fwcore-web`. |
+| Reading the traffic to the page | TLS 1.2 or newer | The certificate is self-signed. Check it on the first visit, or use your own (page Network, Certificate of this page). Only an Admin can change it, and the history shows it. |
 
 ## Limits by design
 

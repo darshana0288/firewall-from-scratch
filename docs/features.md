@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc10, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc11, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -91,7 +91,7 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Sign-in through LDAP | Yes, new | A Windows domain, OpenLDAP or another directory checks the password, always encrypted (LDAPS). Groups there are not used |
 | Console and SSH | Yes | `fwctl` |
 | Many firewalls on one page | Partly, new | One firewall shows if the others work, their version, internet, load and number of devices, and tells you when one does not answer. Their settings are changed on their own pages |
-| Certificates | Partly | From Let's Encrypt for your websites, by itself. For the page of the firewall and for OpenVPN, it makes its own. There is no page to manage others |
+| Certificates | Partly | From Let's Encrypt for your websites, by itself. For the page of the firewall, your own or one it makes (page Network). For OpenVPN and IPsec, it makes its own. There is no authority for other uses |
 | Graphs | Yes | Internet, response time, processor, memory, temperature |
 | Capturing packets, ping, trace, lookups, connections | Yes | Terminal. Capturing is new |
 | Log to another machine | Yes, new | Syslog |

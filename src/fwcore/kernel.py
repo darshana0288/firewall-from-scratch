@@ -1066,7 +1066,7 @@ def warnings(interfaces) -> list[str]:
         found.append(f"interface {name} does not exist on this machine")
     for item in json.loads(_nft("-j", "list", "chains"))["nftables"]:
         chain = item.get("chain", {})
-        ours = (chain.get("family"), chain.get("table")) == ("inet", TABLE)
+        ours = chain.get("table") == TABLE
         if not ours and chain.get("type") == "filter" and chain.get("hook") in ("input", "forward"):
             found.append(
                 f"another firewall also filters traffic: chain {chain['name']} in table "

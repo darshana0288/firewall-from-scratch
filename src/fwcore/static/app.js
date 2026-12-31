@@ -16,7 +16,7 @@ const EMPTY = {
   address_lists: [], one_to_one: [], nat_reflection: false, wan_guard: null, line_speeds: {}, priorities: [], dns_names: [], dnssec: false, time_server: null, mdns: null, dynamic_dns: [], notices: [], syslog: null, ipv6: null, auto_backup: null, guest_portal: null, ipsec_sites: [], openvpn_sites: [], routing: null, intrusion: null, pair: null, websites: [], flow_export: null, sign_in_server: null, other_firewalls: [], watched_by: null,
 };
 const app = document.getElementById("app");
-let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], older = null, blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", Threats: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
+let session = null, live = null, draft = null, audit = [], traffic = [], leases = [], users = [], versions = [], older = null, pageCertificate = null, blocked = null, refused = null, places = null, lookAt = null, everything = { Log: null, History: null }, vpn = { devices: [], services: [] }, filter = { zone: "", action: "", Log: "", History: "", Devices: "", Blocked: "", Threats: "", why: "", network: "", online: "", family: "" }, page = "Dashboard", deadline = 0, pendingSeen = null, offline = false, renew = false, moreVersions = false;
 
 /* ---------- small helpers ---------- */
 
@@ -1081,6 +1081,7 @@ const PAGES = {
         h("div", { className: "choices" }, ["LAN", "MGMT"].map((z) => h("label", { className: "check" },
           h("input", { type: "checkbox", checked: draft.management.zones.includes(z), onchange: (e) => setManaged(z, e.target.checked) }), `Allow from ${z}`))),
         field("Open ports", input("ports", { value: draft.management.tcp_ports.join(", "), onchange: (e) => { draft.management.tcp_ports = ports(e.target.value); save(); } }))),
+      certificatePart(),
     ];
   },
   Rules: () => [
@@ -1376,6 +1377,42 @@ function goBack(program) {
     async () => { await call("/api/programs/go-back", { version: program.version }); close(); toast("Going back. Sign in again in about two minutes."); }, close));
 }
 
+/* ---------- the certificate of this page ---------- */
+
+const PAGE_CERTIFICATE = {
+  bring: ["Use my own", "From the authority of your company, or one that you bought. Two files in the PEM format: the certificate (with those above it, if there are any) and its private key."],
+  make: ["Make a new one", "The firewall makes a new certificate with its name and present addresses. It is signed by nobody, so browsers warn until someone trusts it."],
+  first: ["Back to the first one", "The one that the firewall made when it was installed."],
+};
+
+const certificatePart = () => pageCertificate && part("Certificate of this page", "It proves to the browser that this really is the firewall.", session.role === "Admin" && button("Change", changeCertificate, "", { ariaLabel: "Change the certificate of this page" }),
+  h("div", { className: "scroll" }, h("table", {}, h("tbody", {}, [
+    ["For", pageCertificate.names.join(", ") || "No names, so every browser warns"],
+    ["Signed by", pageCertificate.own ? "Nobody else. Browsers warn until someone trusts it" : pageCertificate.issuer],
+    ["Ends", `${new Date(pageCertificate.until * 1000).toLocaleDateString()} (${pageCertificate.days < 0 ? "over" : `${pageCertificate.days} days`})`],
+    ["Fingerprint (SHA-256)", h("code", {}, pageCertificate.print.toUpperCase().match(/../g).join(":"))],
+  ].map(([name, value]) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, value)))))));
+
+function changeCertificate() {
+  const files = h("div", {}, field("Certificate", h("input", { type: "file", name: "certificate", accept: ".pem,.crt,.cer,.txt" })),
+    field("Private key", h("input", { type: "file", name: "key", accept: ".pem,.key,.txt" }), "Leave this empty if the key is in the first file. A key with a password does not work"));
+  const hint = h("p", { className: "hint" });
+  const show = (way) => { files.hidden = way !== "bring"; hint.textContent = PAGE_CERTIFICATE[way][1]; };
+  const ways = Object.keys(PAGE_CERTIFICATE).filter((way) => way !== "first" || !pageCertificate.first);
+  show(ways[0]);
+  dialog("Certificate of this page", (close) => form([
+    field("What to do", h("select", { name: "way", onchange: (e) => show(e.target.value) }, ways.map((way) => h("option", { value: way }, PAGE_CERTIFICATE[way][0])))), hint, files,
+    h("p", {}, "It is used at once, and the page loads again. If a certificate cannot be loaded later, the first one is used, so you are not locked out."),
+    h("p", {}, "Firewalls that watch this one need a new code (Other firewalls, Make a code)."),
+  ], "Use it", async (data) => {
+    const way = data.get("way"), text = (name) => files.querySelector(`[name=${name}]`).files[0]?.text() ?? "";
+    if (way === "bring" && !files.querySelector("[name=certificate]").files.length) throw new Error("Choose the file with the certificate.");
+    await call("/api/certificate", { way, ...(way === "bring" ? { certificate: await text("certificate"), key: await text("key") } : {}) });
+    close();
+    location.reload();
+  }, close));
+}
+
 /* ---------- searching the logs ---------- */
 
 // Every word must be in the line as it is shown.
@@ -1649,6 +1686,7 @@ async function refresh(background = false) {
   if (canChange() || ["Dashboard", "Devices"].includes(page)) network = await call("/api/devices", undefined, background).catch(() => network);
   if (["Network services", "Alerts", "Backup"].includes(page)) reports = await call("/api/reports", undefined, background).catch(() => reports);
   if (page === "Network services" && active().guest_portal) guests = await call("/api/guests", undefined, background).catch(() => guests);
+  if (page === "Network") pageCertificate = await call("/api/certificate", undefined, background).catch(() => pageCertificate);
   if (page === "Network" && active().routing) learned = await call("/api/routing", undefined, background).catch(() => learned);
   if (page === "NAT" && active().websites.length) certificates = await call("/api/websites", undefined, background).catch(() => certificates);
   if (active().pair) partner = await call("/api/pair", undefined, background).catch(() => partner);

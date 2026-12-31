@@ -1,4 +1,5 @@
 """The web app over real HTTPS, with the real service logic and a fake kernel."""
+import hashlib
 import http.client
 import json
 import shutil
@@ -12,7 +13,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from fwcore import backup, helper, monitor, web
+from fwcore import backup, helper, monitor, pagecert, web
 from fwcore.audit import Audit
 from fwcore.auth import MAX_FROM_ONE as MAX_FAILED
 from fwcore.auth import totp
@@ -181,6 +182,43 @@ class WebTest(unittest.TestCase):
         self.assertNotIn(made["code"], str(self.events()))
         self.assertEqual(self.request("GET", "/api/others"), (200, {}))
 
+    def test_the_certificate_of_the_page(self):
+        def shown():
+            connection = self.connect()
+            connection.connect()
+            return hashlib.sha256(connection.sock.getpeercert(True)).hexdigest()
+        self.sign_in()
+        first = shown()
+        status, found = self.request("GET", "/api/certificate")
+        self.assertEqual((status, found["print"], found["own"], found["first"]), (200, first, True, True))
+        status, made = self.post("/api/certificate", {"way": "make"})
+        self.assertEqual((status, made["print"], made["first"]), (200, shown(), False), made)
+        self.assertNotEqual(made["print"], first)
+        self.assertIn("172.19.0.5", made["names"])
+        self.assertGreater(made["days"], 800)
+        # One from an authority, with the one above it first and its key.
+        key, cert = pagecert.make(["fw.simpleit.nyc"]).split("-----BEGIN PRIVATE KEY-----")[::-1]
+        other = pagecert.make(["other.simpleit.nyc"]).split("-----BEGIN PRIVATE KEY-----")[0]
+        key = "-----BEGIN PRIVATE KEY-----" + key
+        for certificate, private, message in ((other, key, "does not belong"), ("x", key, "not a certificate"), (cert, "x", "not a private key"), (None, None, "choose")):
+            status, answer = self.post("/api/certificate", {"way": "bring", "certificate": certificate, "key": private})
+            self.assertEqual(status, 400)
+            self.assertIn(message, answer["error"])
+        self.assertEqual(shown(), made["print"])
+        status, brought = self.post("/api/certificate", {"way": "bring", "certificate": other + cert, "key": key})
+        self.assertEqual((status, brought["names"], brought["print"]), (200, ["fw.simpleit.nyc"], shown()), brought)
+        folder = self.server.folder
+        self.assertEqual((folder / "page.pem").stat().st_mode & 0o777, 0o600)
+        # A broken file does not lock anyone out.
+        (folder / "page.pem").write_text("broken")
+        pagecert.use(self.server.tls, folder)
+        self.assertEqual((shown(), pagecert.show(folder)["print"]), (first, first))
+        self.assertEqual(self.post("/api/certificate", {"way": "first"})[1]["first"], True)
+        self.assertEqual(self.events()[0], "certificate of the page")
+        # One that ends soon is a warning on the dashboard.
+        (folder / "page.pem").write_text(pagecert.make(["fw.simpleit.nyc"], 10))
+        self.assertIn("ends in 9 days", str(self.request("GET", "/api/overview")[1]["warnings"]))
+
     def test_login_and_logout(self):
         self.sign_in()
         self.assertEqual(self.post("/api/logout")[0], 200)
@@ -294,10 +332,10 @@ class WebTest(unittest.TestCase):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 25)
+        self.assertEqual(len(reads), 26)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (18, 9))
+        self.assertEqual((len(changes), len(managing)), (18, 10))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)

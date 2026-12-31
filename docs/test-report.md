@@ -283,6 +283,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **With real traffic between three devices at one switch, and one at a port of its own:** one device does not reach another, but still the third one and the firewall. With "only known devices", an unknown one gets no answer at all, not even to ARP. Rules for a VLAN count only there, also when both networks use the same cable.
    - Found while testing the page: in dialogs with a list of devices, the first click on "Save to draft" was lost, because closing the list moved the button. This is fixed for all dialogs.
 
+29. 1.4.0~rc11, the same day: the certificate of the firewall's page.
+   - **In the web tests:** a new one, one with a chain in the wrong order, a key that does not fit, files that are no certificate, and the way back. New connections get the new certificate at once. With a broken file, the page starts with the first one.
+   - **In a browser:** bring one, look at it, and go back.
+   - Found on the way: with rules inside a network, the dashboard took the firewall's own table for another firewall. This is fixed.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

@@ -126,6 +126,16 @@ Normal rules decide what goes from one zone to another. **Rules inside a network
 
 A device can fake its hardware address, and phones use a random one. So this keeps devices in order, but it does not stop an attacker.
 
+### The certificate of the firewall's page (page Network)
+
+The firewall makes a certificate for its page when it is installed. Nobody signed it, so the browser warns. In the part **Certificate of this page**, **Change** offers:
+
+- **Use my own**: the certificate from the authority of your company, or one that you bought, with its private key. Two files in the PEM format. Then open the page by a name that is in the certificate, and the warning is gone.
+- **Make a new one**: a new one of the firewall itself, for its name and its present addresses.
+- **Back to the first one**: the one from the installation.
+
+It is used at once. The dashboard warns 30 days before it ends. The private key stays on the firewall and is not in backups. Firewalls that watch this one need a new code afterwards.
+
 ### Two firewalls (page Network)
 
 If the first firewall breaks, the second one takes over after 3 to 4 seconds. Downloads and calls go on. You need a second machine with the same number of ports and the same port names, a switch for each network, and a cable directly between the two.

@@ -281,6 +281,10 @@ Settings live in `/var/lib/fwcore`, users in `/var/lib/fwcore-web`; only `apt pu
 IPv6 (rules of its own, or blocked), isolated devices, decoys, Friction Mode, speed limits, open connections, blocked countries, DHCP and DNS of the firewall, guest networks, your rules from top to bottom, port forwards,
 then block and log. Isolation comes before open connections, so it cuts a running download.
 
+## The certificate of the web page
+
+`pagecert.py` belongs to the web app and needs no rights. `cert.pem` and `key.pem` in `/var/lib/fwcore-web` are from the installation and always stay. Another one is in `page.pem`, certificate and key in one file, so that they always fit together. It is tried before it replaces anything. If it cannot be loaded at a start, the first one is used and the journal says so.
+
 ## Older versions of the program
 
 Before an update, `packaging/preinst` makes a package again from the installed files and puts it into `/var/lib/fwcore/programs`, with a copy of the settings in use.
