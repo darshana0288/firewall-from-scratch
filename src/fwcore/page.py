@@ -29,7 +29,7 @@ MOST_AT_ONCE, SECONDS = 64, 10
 _CHECKS = {"www.msftconnecttest.com", "ipv6.msftconnecttest.com", "www.msftncsi.com", "captive.apple.com", "connectivitycheck.gstatic.com",
            "connectivitycheck.android.com", "clients3.google.com", "detectportal.firefox.com", "nmcheck.gnome.org", "connectivity-check.ubuntu.com"}
 _PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Blocked by the firewall</title>
-<style>body{{margin:0;background:#f6f7f9;color:#212327;font:16px/1.5 system-ui,sans-serif}}main{{max-width:34rem;margin:15vh auto 0;padding:2rem;box-sizing:border-box;background:#fff;border:1px solid #dcdee3;border-radius:6px}}
+<style>html{{scrollbar-width:none}}body{{margin:0;background:#f6f7f9;color:#212327;font:16px/1.5 system-ui,sans-serif}}main{{max-width:34rem;margin:15vh auto 0;padding:2rem;box-sizing:border-box;background:#fff;border:1px solid #dcdee3;border-radius:6px}}
 h1{{margin:0 0 1rem;font-size:1.4rem}}p{{margin:0 0 1rem;overflow-wrap:anywhere}}small{{color:#5c616b}}</style></head>
 <body><main><h1>This site is blocked</h1><p><strong>{host}</strong> is blocked by the firewall of this network.</p>
 <p>If you think this is a mistake, contact {contact}.</p><small>Your device: {device}</small></main></body></html>

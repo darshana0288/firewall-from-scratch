@@ -1594,6 +1594,7 @@ const ICONS = {
   Updates: "M20 12a8 8 0 1 1-2.5-5.8M18 2.5v4h-4M12 8v5l3 2",
   Users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3.5 2.6 3.5 5.5",
 };
+ICONS.Settings = "M4 7h9M17 7h3M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M4 17h3M11 17h9M9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5";
 ICONS.Power = "M12 3v9M7 6a8 8 0 1 0 10 0";  // not a page
 
 function icon(name) {
@@ -1648,6 +1649,33 @@ function toast(text) {
   setTimeout(() => box.remove(), Math.max(4000, text.length * 70));
 }
 
+/* ---------- the icon bar, and the menu of the settings ---------- */
+
+const MAIN = ["Dashboard", "Devices", "Activity", "Blocked", "Log", "Alerts"], TOOLS = ["Terminal"];
+const SETTINGS = {
+  Connection: ["Network", "DHCP and DNS", "Network services", "VPN"],
+  Security: ["Rules", "NAT", "Objects", "Templates", "Ad blocking", "Countries", "Intrusion prevention"],
+  System: ["Users", "Backup", "Updates", "History", "Other firewalls"],
+};
+const inSettings = (name) => Object.values(SETTINGS).flat().includes(name);
+const current = (is) => is ? { "aria-current": "page" } : {};
+let lastSetting = "Network";
+
+function rail() {
+  const open = pages(), to = (name) => h("button", { type: "button", onclick: () => go(name), ...current(name === page) }, icon(name), h("span", {}, name));
+  if (inSettings(page)) lastSetting = page;
+  return h("nav", { className: "rail", ariaLabel: "Pages" }, MAIN.filter((name) => open.includes(name)).map(to),
+    h("div", { className: "tools" }, h("button", { type: "button", onclick: () => go(lastSetting), ...current(inSettings(page)) }, icon("Settings"), h("span", {}, "Settings"), !inSettings(page) && vpnMark()), TOOLS.filter((name) => open.includes(name)).map(to)));
+}
+
+function settingsMenu() {
+  const open = pages(), groups = Object.entries(SETTINGS).map(([title, names]) => [title, names.filter((name) => open.includes(name))]);
+  return h("nav", { className: "menu", ariaLabel: "Settings" },
+    groups.map(([title, names]) => h("div", {}, h("h2", {}, title), names.map((name) => h("button", { type: "button", onclick: () => go(name), ...current(name === page) }, icon(name), name, name === "VPN" && vpnMark())))),
+    // On a phone, one field in place of the list.
+    h("select", { ariaLabel: "Settings page", onchange: (e) => go(e.target.value) }, groups.map(([title, names]) => h("optgroup", { label: title }, names.map((name) => h("option", { value: name, selected: name === page }, name))))));
+}
+
 let shownView = [];  // what the page shows: its name, the device, and the draft behind the buttons
 
 function render() {
@@ -1655,9 +1683,9 @@ function render() {
   if (!pages().includes(page)) page = "Dashboard";
   const main = h("main", { className: page === "Devices" && oneDevice ? "with-panel" : "" }, bar(), ...PAGES[page]().filter(Boolean));
   const frame = h("div", { className: "frame" },
-    h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
+    h("header", {}, h("strong", {}, "Firewall"), searchField(), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
       button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"), lookButton(), session.role === "Admin" && powerButton()),
-    h("div", { className: "side" }, h("div", { className: "rail" }, searchField(), h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))))),
+    rail(), inSettings(page) && settingsMenu(),
     canChange() ? main : readOnly(main));
   app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));
   const old = app.firstElementChild, view = [page, activityDevice, draft];

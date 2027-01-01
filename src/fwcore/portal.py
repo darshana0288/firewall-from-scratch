@@ -25,7 +25,7 @@ WRONG, WRONG_NETWORK, WRONG_SECONDS = 10, 200, 600  # wrong codes of one device,
 MOST_SESSIONS, MOST_BODY = 20000, 2000
 log = logging.getLogger("fwcore")
 _PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>:root{{color-scheme:light dark}}body{{margin:0;background:#f6f7f9;color:#212327;font:16px/1.5 system-ui,sans-serif}}main{{max-width:26rem;margin:12vh auto 0;padding:2rem;box-sizing:border-box;background:#fff;border:1px solid #dcdee3;border-radius:6px}}
+<style>:root{{color-scheme:light dark;scrollbar-width:none}}body{{margin:0;background:#f6f7f9;color:#212327;font:16px/1.5 system-ui,sans-serif}}main{{max-width:26rem;margin:12vh auto 0;padding:2rem;box-sizing:border-box;background:#fff;border:1px solid #dcdee3;border-radius:6px}}
 h1{{margin:0 0 1rem;font-size:1.4rem}}p{{margin:0 0 1rem;overflow-wrap:anywhere;white-space:pre-line}}label{{display:block;margin:0 0 1rem}}input{{display:block;width:100%;box-sizing:border-box;margin-top:.25rem;padding:.7rem;font:inherit;border:1px solid #868d9a;border-radius:4px;background:transparent;color:inherit}}
 button{{width:100%;padding:.8rem;font:inherit;border:0;border-radius:4px;background:#006fff;color:#fff}}.bad{{color:#c0342b}}
 @media(prefers-color-scheme:dark){{body{{background:#131416;color:#dee0e3}}main{{background:#1c1e21;border-color:#33363b}}.bad{{color:#ff8a80}}}}</style></head>

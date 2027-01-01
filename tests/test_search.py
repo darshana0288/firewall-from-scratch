@@ -2,7 +2,7 @@ import re
 import unittest
 from pathlib import Path
 
-from fwcore import web
+from fwcore import model, web
 
 STATIC = Path(web.__file__).parent / "static"
 
@@ -20,6 +20,18 @@ class SearchTest(unittest.TestCase):
         icons = re.search(r"const ICONS = \{(.*?)\n\};", code["app.js"], re.S)[1]
         self.assertEqual({quoted or bare for quoted, bare in re.findall(r'^  (?:"([^"]+)"|(\w+)): \[', found, re.M)},
                          {quoted or bare for quoted, bare in re.findall(r'(?:"([\w ]+)"|(\w+)): "M', icons)})
+
+    def test_the_search_reads_lists_only(self):
+        """A section that is not a list stopped every search, from rc12 to rc18."""
+        made = (STATIC / "search.js").read_text(encoding="utf-8").split("const MADE = {")[1].split("\n};")[0]
+        for kind in re.findall(r'(\w+): "', made):
+            self.assertEqual(model.SECTIONS[kind], [], kind)
+
+    def test_every_page_is_in_the_menu_once(self):
+        code = (STATIC / "app.js").read_text(encoding="utf-8")
+        icons = set("".join(pair) for pair in re.findall(r'(?:"([\w ]+)"|(\w+)): "M', re.search(r"const ICONS = \{(.*?)\n\};", code, re.S)[1]))
+        menu = code.split("const MAIN = ")[1].split("const inSettings")[0]
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', menu)), sorted(icons))
 
     def test_the_page_loads_every_script(self):
         page = (STATIC / "index.html").read_text(encoding="utf-8")

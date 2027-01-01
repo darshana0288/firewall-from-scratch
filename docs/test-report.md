@@ -320,6 +320,11 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 
 36. 1.4.0~rc18, 1 January 2027: shorter texts on all pages. Every page was opened in a browser without an error, and the unit tests of the web page and the updates passed; the package tests were not repeated.
 
+37. 1.4.0~rc19, 1 January 2027: an icon bar with the other pages in groups under Settings, and no scroll bars.
+   - All 23 pages were opened in a browser in two sizes, for a computer and a phone: no scroll bar, nothing wider than the screen, no error. Also the dark look, the names next to the icons and the search.
+   - Found: since 1.4.0~rc12 the search showed nothing, because one of its sections is not a list. Two new tests check that, and that every page is in the menu.
+   - The package tests were not repeated, because only the web page changed.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

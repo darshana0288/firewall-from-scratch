@@ -223,15 +223,25 @@ Then choose **Block serious threats**. It reads what is not encrypted, the names
 - In the terminal: `capture eth2 443` shows packets, `connections` the open connections, and `reach google.com 443` whether a port answers.
 - **Speed inside your network**: start `iperf3 -s` on a device, then type `iperf` and its address in the terminal, for example `iperf 192.168.50.10`.
 
+## The menu
+
+The icon bar on the left has the pages for every day: Dashboard, Devices, Activity, Blocked, Log and Alerts, and at the bottom Settings and Terminal. Point at an icon to see its name. **Settings** opens all other pages in three groups:
+
+- **Connection:** Network, DHCP and DNS, Network services, VPN
+- **Security:** Rules, NAT, Objects, Templates, Ad blocking, Countries, Intrusion prevention
+- **System:** Users, Backup, Updates, History, Other firewalls
+
+There are no scroll bars. Lists and pages still scroll with the wheel, the keyboard or a finger; a soft edge shows that there is more.
+
 ## Search
 
-The search field is above the menu. While you type, it suggests pages and settings, and also what is yours: devices by name, IP or hardware
+The search field is at the top. While you type, it suggests pages and settings, and also what is yours: devices by name, IP or hardware
 address, rules, groups, VLANs, VPN users and everything else with a name. It knows other words too: "whitelist" finds **Allowed sites**. Choose a
 suggestion, and the page opens at that place, with a frame around it. "add rule" or "add vlan" opens the form for a new one.
 
 ![Suggestions while typing, with sample data](images/search.png)
 
-On the keyboard: **/** or Ctrl+K goes to the search, the arrow keys choose, Enter opens, Esc goes back to the menu. The search runs in your
+On the keyboard: **/** or Ctrl+K goes to the search, the arrow keys choose, Enter opens, Esc closes it. The search runs in your
 browser; what you type is not sent anywhere.
 
 ## Dashboard
