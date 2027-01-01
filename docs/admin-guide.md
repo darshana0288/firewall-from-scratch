@@ -430,6 +430,8 @@ The round button at the top right switches the pages between **Light** and **Dar
 It is not a full command line. The few commands that can interrupt something, such as `restart dns` or `reboot`, need the role Admin, your password and phone code again (they
 then stay open for 5 minutes), and a yes each time. The history shows who used them.
 
+For the full command line of the machine, open Cockpit (`https://` and the address of the firewall, port 9090) or connect with SSH, sign in with the account of the machine, and type `sudo -i`. The web login of the firewall does not work there, on purpose. Nothing that you do there is undone by itself.
+
 Under **Colors**, choose a ready set, such as Green and white or Windows CMD, or your own colors for the background, the text and the commands. Your browser remembers them.
 
 ## History, log and backup

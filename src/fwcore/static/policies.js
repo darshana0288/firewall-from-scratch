@@ -395,7 +395,7 @@ function terminalPage() {
   return [
     h("h1", {}, "Terminal"),
     h("section", { "data-own": "" },
-      h("p", { className: "soft" }, "A small set of safe commands to look at the network and this firewall. It is not a full command line, so nothing here can break the machine. Commands that interrupt something need your password and phone code again, and a yes each time."),
+      h("p", { className: "soft" }, "Safe commands only. For the full command line of the machine, use Cockpit or SSH."),
       h("div", { className: "choices" }, ["help", "ping google.com", "trace google.com", "lookup google.com", "interfaces", "services", "log 30"].map((text) => button(text, () => enter(text), "small"))),
       h("div", { className: "console", onclick: (e) => { if (e.target.matches(".console, .screen, .prompt") && !String(getSelection())) line.focus(); } }, output, h("form", { className: "prompt", onsubmit: (e) => { e.preventDefault(); enter(line.value); } }, h("span", { ariaHidden: "true" }, ">"), line, h("button", {}, "Run"))),
       terminalColorPart(),

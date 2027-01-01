@@ -316,6 +316,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - Found on both Ubuntus: an update of the system replaced the libraries that `systemctl` uses, so it did not answer, and the page thought that nothing was running. Now the service holds a lock while it works, and the page and the power button look at that.
    - Before the project became public: its whole history, the pictures, the archives and the logs of GitHub were searched for passwords, keys, mail addresses and names of devices at home. There were none.
 
+35. 1.4.0~rc17, 1 January 2027: only a shorter text on the page Terminal. The unit tests of the web page and the updates passed; the package tests were not repeated.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.
