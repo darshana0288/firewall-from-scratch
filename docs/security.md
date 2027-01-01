@@ -67,7 +67,7 @@ The rules on the machine, the logins, and access from one zone to another.
 - Records of connections go out without encryption, as NetFlow always does. Send them only inside your own network.
 - Intrusion prevention looks at the first 2 MB of each connection. If Suricata stops, traffic passes without it, and all other rules still count. It cannot look into encrypted traffic.
 - The sign-in page for guests goes by the hardware address of a device. Somebody close by can copy the one of a guest who signed in.
-- The `.deb` file is not signed. Get it from a place you trust, or build it yourself.
+- The `.deb` file is not signed. Get it from a place you trust, or build it yourself. On the page Updates, the firewall trusts this project on GitHub: whoever can change its branch `main` can offer a new version, and an admin still has to install it. `fwcore-update.service`, which installs it, runs as root without the limits of the other services, because `apt` needs that.
 - Removing the package removes the protection: after that, nothing is filtered.
 - Someone with root on the machine, or access to its disk, controls the firewall.
 - A backup holds no login, phone secret or private key, but it does show your network layout. Keep it private.

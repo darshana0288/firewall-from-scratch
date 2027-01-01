@@ -28,6 +28,8 @@ class ServicesTest(unittest.TestCase):
 
     def test_every_service_gives_up_what_it_does_not_need(self):
         for file in (Path(__file__).parent.parent / "packaging").glob("*.service"):
+            if file.name == "fwcore-update.service":
+                continue  # apt runs the scripts of every package of the system in it. It has no more limits than apt in a terminal
             for line in ("NoNewPrivileges=yes", "LockPersonality=yes", "RestrictNamespaces=yes", "SystemCallArchitectures=native"):
                 with self.subTest(file.name, line=line):
                     self.assertIn(line + "\n", file.read_text())

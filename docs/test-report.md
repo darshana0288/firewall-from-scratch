@@ -306,12 +306,15 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **On a real Debian machine, by the guide, word for word:** rc14 refused, because it knew only Ubuntu and wanted systemd-networkd, and changed nothing. With rc15, one port of ifupdown and one of NetworkManager moved to systemd-networkd and kept their addresses. A change with a new LAN address applied and went back by itself after 60 seconds. After a restart, the page, SSH and Cockpit answered at the same address.
    - **The first settings of the guide, on its web page:** zones, LAN address, rule, translation and access applied, and the page stayed reachable. DHCP was left out, because nobody had said which network the third port is on. Found: the dashboard showed no internet address before the first settings. This is fixed.
    - Found there: the Cockpit window lost its connection during the installation, which went on. So the installer writes into a file now and shows that file. The test closes the window on purpose.
-   - **On a clean Debian 13, without GitHub (`tests/package/debian.sh`):** still running when this was written, with the same steps as on Ubuntu. When a port gets no address, everything of Debian's network comes back.
-   - **On clean Ubuntu 24.04 and 26.04:** still running when this was written. 385 unit and web tests passed.
+   - **On a clean Debian 13, without GitHub (`tests/package/debian.sh`):** the same steps as on Ubuntu. They passed with rc16, the next version, which has everything of this one. When a port gets no address, everything of Debian's network comes back.
+   - **On clean Ubuntu 24.04 and 26.04:** also with rc16. 385 unit and web tests passed.
 
-34. 1.4.0~rc16, the same day: a power button, and updates from the web page.
+34. 1.4.0~rc16, the night to 1 January 2027: a power button, and updates from the web page, also from the project on GitHub.
    - **In a browser:** a wrong file, the password in between, a version that fails, an update of the system, and the restart.
-   - **In the package test:** the page restarts the machine and shuts it down. An update of the system is found and installed, and the firewall itself stays as it is. A new version whose web page does not start goes away again, and one that works is installed with the same settings and rules. Result: still running when this was written.
+   - **In the package test:** the page restarts the machine and shuts it down. An update of the system is found and installed, and the firewall itself stays as it is. A new version whose web page does not start goes away again, and one that works is found, fetched and installed with the same settings and rules. A folder on the disk stood in for GitHub there.
+   - **Result, without GitHub's machines:** 140 checks on a clean Debian 13, 135 on Ubuntu 24.04 and 135 on 26.04, all passed. 502 unit and network tests: one could not run here, because the test machine has no WireGuard and no IPv6, and one was wrong, for it did not know that the service for updates needs all rights of `apt`.
+   - Found on both Ubuntus: an update of the system replaced the libraries that `systemctl` uses, so it did not answer, and the page thought that nothing was running. Now the service holds a lock while it works, and the page and the power button look at that.
+   - Before the project became public: its whole history, the pictures, the archives and the logs of GitHub were searched for passwords, keys, mail addresses and names of devices at home. There were none.
 
 ## Known limits
 
