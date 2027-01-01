@@ -439,6 +439,22 @@ Under **Colors**, choose a ready set, such as Green and white or Windows CMD, or
   **Include older entries** goes back before the last restart. **Export** saves what you see as a file for a spreadsheet.
 - **Backup** saves all settings in one file. Make one before every update, and keep it somewhere else. It holds no logins and no private keys.
 
+## Updates
+
+The page **Updates** has two parts. Only admins can install.
+
+- **The firewall itself:** choose the file of the new version, `fwcore-VERSION.tar.gz`, the same one as for a new machine. The firewall checks it and shows its version. Because a new version can change everything on the machine, it asks for your password and phone code again.
+  The rules stay active during the installation, and everyone must sign in again. If the page of the new version does not answer, the version before it comes back by itself. To go back later, use the page **History**.
+- **The operating system:** the packages of Ubuntu or Debian, and the programs that the firewall uses. The page looks for updates when you open it, at most once a day. **Install all** removes nothing and keeps settings files that somebody changed. There is no way back to older packages.
+  Restart the machine afterwards; the page reminds you.
+
+The firewall does not find its own new versions by itself yet. Take the file only from the place where you got the firewall: it is not signed, and the check finds only damage.
+
+## Restart or shut down
+
+The power button at the top right is for admins. It restarts the whole machine, or shuts it down, with the operating system. After a shutdown, somebody must press the power button of the machine or start the virtual machine; the page cannot do that.
+While a change still waits for its confirm, or an update is running, the firewall refuses.
+
 ## When something is wrong
 
 | What you see | What to do |

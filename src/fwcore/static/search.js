@@ -37,6 +37,7 @@ const FINDABLE = {
   "Other firewalls": ["fleet central several many sites remote branch office nexus", { "Firewalls that this one watches": "monitor status fleet dashboard", "Let another firewall watch this one": "code token access", "Settings for other firewalls": "share sync central template push", "Settings from another firewall": "share sync central follow copy pull" }],
   Terminal: ["command console shell ping colors", {}],
   Backup: ["export import settings", { "Save a backup": "download export file", "Restore a backup": "upload import file", "Automatic backups": "nas webdav nextcloud synology cloud encrypted passphrase email" }],
+  Updates: ["software upgrade new version patch apt packages system", { "The firewall itself": "firmware upgrade install file", "The operating system": "ubuntu debian security patches packages apt", "Restart needed": "reboot" }],
   History: ["audit changes undo", { "Versions": "undo go back restore changes", "Older versions of the firewall": "update upgrade downgrade program rollback boot environment snapshot", "Who did what": "audit logins events" }],
   Users: ["accounts admins password role", { "Passwords on another server": "radius ldap active directory windows nps freeradius single sign-on domain", "Who can sign in": "accounts admin password phone code login link", "What the roles may do": "admin operator auditor permissions rights" }],
 };
@@ -47,6 +48,7 @@ const MADE = {  // the page of everything that has a name of its own
   priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls", settings_given: "Other firewalls", settings_from: "Other firewalls",
 };
 const MAKE = [  // what can be started from here
+  ["Updates", "Restart or shut down the machine", "reboot power off poweroff halt switch off", () => askPower(), () => session.role === "Admin"],
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["Rules", "Add a rule inside a network", "new layer 2 ethernet mac", () => edit("inside_rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
   ["Network", "Add VLAN", "new network", () => addVlan(), () => Object.keys(draft.interface_addresses).length > 0], ["Network", "Add static route", "new", () => edit("routes")],
   ["Network", "Put ports together", "new switch bridge lag lacp bond", () => editPortGroup(), () => realPorts().length > 1],

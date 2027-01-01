@@ -167,9 +167,9 @@ Now set your computer back to an automatic address (**IP assignment**, **Automat
 ## 8. What next
 
 - More networks, ad blocking, VPN for users, templates and limits: see the [admin guide](https://github.com/darshana0288/firewall-from-scratch/blob/main/docs/admin-guide.md).
-- **Update**: take a backup, copy the new archive to the firewall, and run its `install.sh` in the same way. Settings, users and history stay.
+- **Update**: take a backup, then choose the new archive on the page **Updates**. Or copy it to the firewall and run its `install.sh` in the same way. Settings, users and history stay.
 - **Move to another machine**: save a backup on the old one, install the new one with this guide, and open the backup on its page **Backup**. The network ports can have other names there, so check **Network** before you apply. Users are not in the backup, and VPN users need new keys.
-- **Keep Ubuntu or Debian itself up to date.** Ubuntu installs security updates on its own, Debian only with the package `unattended-upgrades`. Now and then: `sudo apt update && sudo apt upgrade`, at a time when a short interruption is fine.
+- **Keep Ubuntu or Debian itself up to date**, on the page **Updates**. Ubuntu installs security updates on its own, Debian only with the package `unattended-upgrades`. Choose a time when a short interruption is fine.
 - **Remove**: `sudo apt remove fwcore`, or `sudo apt purge fwcore` to delete the settings too. **From then on nothing is filtered.**
 
 ## If something goes wrong

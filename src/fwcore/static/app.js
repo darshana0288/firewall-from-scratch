@@ -1261,6 +1261,7 @@ const PAGES = {
     part("Restore a backup", "The file opens as a draft. Nothing changes until you review and apply it.", null,
       field("Backup file", h("input", { type: "file", accept: ".json,.fwbackup", onchange: (e) => openBackup(e.target) })), h("p", { className: "error", id: "restore-error", role: "alert" })),
   ],
+  Updates: () => updatesPage(),
   History() {
     const all = everything.History || audit, shown = searched(all, "History", auditLine);
     const state = (v) => v.version === live.confirmed ? "In use" : v.version === live.pending ? "Waiting for a confirm" : v.kept ? "Kept before" : "Undone";
@@ -1590,8 +1591,10 @@ const ICONS = {
   VPN: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", Templates: "M13 3 5 14h6l-1 7 8-11h-6z", Log: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
   "Other firewalls": "M3 5h10v6H3zM11 13h10v6H11zM7 11v5h4M6 8h.01M14 16h.01",
   Terminal: "M3 5h18v14H3zM7 10l3 2.5-3 2.5M12.5 15.5H17", Backup: "M12 4v11M7.5 11 12 15.5 16.5 11M4 20h16", History: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
+  Updates: "M20 12a8 8 0 1 1-2.5-5.8M18 2.5v4h-4M12 8v5l3 2",
   Users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3.5 2.6 3.5 5.5",
 };
+ICONS.Power = "M12 3v9M7 6a8 8 0 1 0 10 0";  // not a page
 
 function icon(name) {
   const [svg, path] = ["svg", "path"].map((tag) => document.createElementNS("http://www.w3.org/2000/svg", tag));
@@ -1653,7 +1656,7 @@ function render() {
   const main = h("main", { className: page === "Devices" && oneDevice ? "with-panel" : "" }, bar(), ...PAGES[page]().filter(Boolean));
   const frame = h("div", { className: "frame" },
     h("header", {}, h("strong", {}, "Firewall"), h("p", { className: "soft" }, `Signed in as ${session.user}`, session.role !== "Admin" && ` (${session.role}${canChange() ? "" : ", read only"})`),
-      button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"), lookButton()),
+      button("Sign out", async () => { await call("/api/logout", {}).catch(() => {}); stored.set("draft", null); start(); }, "plain"), lookButton(), session.role === "Admin" && powerButton()),
     h("div", { className: "side" }, h("div", { className: "rail" }, searchField(), h("nav", { ariaLabel: "Pages" }, pages().map((name) => h("button", { type: "button", onclick: () => go(name), ...(name === page ? { "aria-current": "page" } : {}) }, icon(name), name, name === "VPN" && vpnMark()))))),
     canChange() ? main : readOnly(main));
   app.querySelectorAll(".found").forEach((node) => node.classList.remove("found"));
@@ -1699,6 +1702,7 @@ async function refresh(background = false) {
   if (["DHCP and DNS", "Network", "Devices", "VPN", "Ad blocking", "Objects", "Rules", "Templates", "Blocked", "Intrusion prevention", "Log"].includes(page)) leases = await call("/api/leases", undefined, background).catch(() => leases);
   if (live.config && (live.config.vpn || (live.config.vpn_services || []).length || (live.config.ipsec_sites || []).length || (live.config.openvpn_sites || []).length)) vpn = await call("/api/vpn", undefined, background).catch(() => vpn);
   if (page === "Users" && session.role === "Admin") users = await call("/api/users", undefined, background);
+  if (page === "Updates") await fetchUpdates(background);
   if (page === "History") [audit, versions, older] = await Promise.all(["/api/audit", "/api/versions", "/api/programs"].map((path) => call(path, undefined, background)));
   deadline = Date.now() + (live.seconds_left || 0) * 1000;
   if (pendingSeen && !live.pending) {
@@ -1734,7 +1738,7 @@ function followOthers() {
 }
 
 // Everything on the page that is worth drawing it again. The live figures draw themselves.
-const shownNow = () => JSON.stringify([live, others, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, guests, learned, threats, partner && { ...partner, seen: null }, reports, lists, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
+const shownNow = () => JSON.stringify([live, others, updates, network.map((d) => [d.address, d.name, d.system]), audit, traffic, leases, users, versions, vpn, vlanAnswers, blocked, guests, learned, threats, partner && { ...partner, seen: null }, reports, lists, refused, certificate, places, events, activity, dash && [dash.series.rows, dash.series.from, dash.speedtest, dash.devices, Boolean(dash.live)]]);
 
 async function fetchFigures(background) {
   const on = active().activity, hours = (key) => ({ hours: TIMES[key][1] });
@@ -1775,7 +1779,7 @@ let ticks = 0, asking = false;
 setInterval(async () => {
   ticks += 1;
   if (asking || !(session && session.user && live)) return;
-  if (!live.pending && !offline && ticks % 5) {
+  if (!live.pending && !offline && ticks % 5 && !(page === "Updates" && updates && updates.running)) {
     if (page !== "Dashboard" || document.hidden) return;
     asking = true;
     await showLive().catch(() => {});

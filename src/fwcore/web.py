@@ -33,7 +33,7 @@ from .vpn import device_file, device_networks, read_service, site_file
 
 IDLE_SECONDS = 30 * 60
 SESSION_SECONDS = 12 * 3600
-MAX_BODY = 1024 * 1024
+MAX_BODY, MAX_UPDATE = 1024 * 1024, 24 * 1024 * 1024  # the file of a new version is larger than all else
 MAX_CONNECTIONS, MAX_FROM_ONE = 64, 24  # in all, and from one address
 COOKIE = "__Host-fwcore"
 _STATIC = Path(__file__).parent / "static"
@@ -53,6 +53,7 @@ FILES = {
     "/policies.js": ("policies.js", "text/javascript; charset=utf-8"),
     "/removing.js": ("removing.js", "text/javascript; charset=utf-8"),
     "/search.js": ("search.js", "text/javascript; charset=utf-8"),
+    "/updates.js": ("updates.js", "text/javascript; charset=utf-8"),
     "/vlans.js": ("vlans.js", "text/javascript; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
@@ -183,7 +184,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = self.headers.get("Content-Length", "")
-        if not re.fullmatch("[0-9]{1,8}", length) or int(length) > MAX_BODY:
+        if not re.fullmatch("[0-9]{1,8}", length) or int(length) > (MAX_UPDATE if self.path == "/api/updates/file" and self.server.sessions.find(self._token()) else MAX_BODY):
             self.close_connection = True  # the body was not read
             return self._json(413, {"error": "The request is too large"})
         body = self.rfile.read(int(length))
@@ -363,6 +364,27 @@ class _Handler(BaseHTTPRequestHandler):
 
     def go_back(self, data):
         self._json(200, self._ask("go_back", program=data.get("version"), who=self._who()))
+
+    def updates(self, _):
+        self._json(200, self._ask("updates"))
+
+    def _unlocked(self) -> bool:
+        return time.monotonic() < self.session.get("admin_until", 0)
+
+    def update_file(self, data):
+        """A new version can do everything on this machine, so it needs the password and phone code again."""
+        if not self._unlocked():
+            return self._json(200, {"needs": "admin"})
+        self._json(200, self._ask("take_update", file=data.get("file"), who=self._who()))
+
+    def update(self, data):
+        what = data.get("what")
+        if what == "firewall" and not self._unlocked():
+            return self._json(200, {"needs": "admin"})
+        self._json(200, self._ask("update", what=what, sha256=data.get("sha256"), who=self._who()))
+
+    def power(self, data):
+        self._json(200, self._ask("power", what=data.get("what"), who=self._who()))
 
     def compare(self, data):
         self._json(200, self._ask("compare", old=data.get("old"), new=data.get("new")))
@@ -571,7 +593,7 @@ class _Handler(BaseHTTPRequestHandler):
             text = data.get("text")
             name = terminal.words_of(text)[0]
             command = terminal.COMMANDS[name]
-            admin = self.role == "Admin" and time.monotonic() < self.session.get("admin_until", 0)
+            admin = self.role == "Admin" and self._unlocked()
             if command.admin and self.role != "Admin":
                 raise terminal.TerminalError(f"Your role is {self.role}. This command needs the role Admin.")
             if command.admin and not admin:
@@ -719,6 +741,10 @@ _ROUTES = {
     ("POST", "/api/certificate"): (_Handler.change_certificate, "Admin"),
     ("GET", "/api/programs"): (_Handler.programs, "Auditor"),
     ("POST", "/api/programs/go-back"): (_Handler.go_back, "Admin"),
+    ("GET", "/api/updates"): (_Handler.updates, "Auditor"),
+    ("POST", "/api/updates"): (_Handler.update, "Admin"),
+    ("POST", "/api/updates/file"): (_Handler.update_file, "Admin"),
+    ("POST", "/api/power"): (_Handler.power, "Admin"),
     ("POST", "/api/versions/compare"): (_Handler.compare, "Auditor"),
     ("POST", "/api/vpn/device"): (_Handler.vpn_device, "Operator"),
     ("POST", "/api/vpn/site"): (_Handler.vpn_site, "Operator"),

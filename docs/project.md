@@ -1,6 +1,6 @@
 # The project: what was built, how, and what is left
 
-State: 31 December 2026, version 1.4.0~rc15. This page collects the whole project in one place. For using the firewall, see the
+State: 31 December 2026, version 1.4.0~rc16. This page collects the whole project in one place. For using the firewall, see the
 [admin guide](admin-guide.md); for a new machine, the [installation guide](install-from-scratch.md).
 
 ## In short
@@ -85,6 +85,7 @@ All times are 2026.
 | 31 Dec | A map of the network | 1.4.0~rc13 |
 | 31 Dec | Two firewalls as a pair: a fault with Ubuntu 26.04 fixed | 1.4.0~rc14 |
 | 31 Dec | It installs on Debian 13 too | 1.4.0~rc15 |
+| 31 Dec | Power button, and updates from the web page | 1.4.0~rc16 |
 
 ## Decisions, and why
 

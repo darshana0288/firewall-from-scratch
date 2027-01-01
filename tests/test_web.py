@@ -1,4 +1,5 @@
 """The web app over real HTTPS, with the real service logic and a fake kernel."""
+import base64
 import hashlib
 import http.client
 import json
@@ -328,14 +329,30 @@ class WebTest(unittest.TestCase):
         self.cookie, self.csrf = self.as_user("olga", "Operator")
         self.assertIn("role Admin", run("reboot", yes=True)[1]["error"])
 
+    def test_updates_and_power(self):
+        self.sign_in()
+        file = {"file": base64.b64encode(b"hello").decode()}
+        self.assertEqual(self.post("/api/updates/file", file), (200, {"needs": "admin"}))  # a new version can do everything
+        self.assertEqual(self.post("/api/updates", {"what": "firewall", "sha256": "0" * 64}), (200, {"needs": "admin"}))
+        self.assertEqual(self.post("/api/terminal/unlock", {"password": PASSWORD, "otp": self.otp()})[0], 200)
+        status, answer = self.post("/api/updates/file", file)
+        self.assertEqual((status, "not a file of the firewall" in answer["error"]), (409, True))
+        self.assertEqual(self.post("/api/updates/file", {"file": "A" * (2 * 1024 * 1024)})[0], 409)  # larger than other requests may be
+        self.assertEqual(self.post("/api/power", {"what": "reboot"}), (200, {}))
+        self.assertEqual(self.post("/api/power", {"what": "rm"})[0], 409)
+        self.assertIn("power", self.events())
+        self.cookie, self.csrf = self.as_user("olga", "Operator")
+        for path in ("/api/power", "/api/updates", "/api/updates/file"):
+            self.assertEqual(self.post(path, {"what": "reboot"})[0], 403, path)
+
     def test_each_role_can_do_only_its_part(self):
         self.sign_in()
         admin = self.cookie, self.csrf
         reads = [path for (method, path), (_, role) in web._ROUTES.items() if role == "Auditor" and method == "GET"]
-        self.assertEqual(len(reads), 26)
+        self.assertEqual(len(reads), 27)
         changes = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Operator"]
         managing = [(method, path) for (method, path), (_, role) in web._ROUTES.items() if role == "Admin"]
-        self.assertEqual((len(changes), len(managing)), (18, 10))
+        self.assertEqual((len(changes), len(managing)), (18, 13))
         for role, refused in (("Auditor", changes + managing), ("Operator", managing)):
             self.cookie, self.csrf = admin
             self.cookie, self.csrf = self.as_user(role.lower(), role)

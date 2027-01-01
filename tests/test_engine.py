@@ -29,6 +29,15 @@ class FakeKernel:
     def secure_dns_works(self):
         return self.answers
 
+    def updating(self):
+        return "updating" in self.refuse
+
+    def update(self, *asked):
+        self.asked = asked
+
+    def power(self, what):
+        self.asked = what
+
     def check(self, script):
         if "check" in self.refuse:
             raise KernelError("refused")

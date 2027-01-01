@@ -59,7 +59,7 @@ shares() { # this firewall works, because the other one is silent
     done
     journalctl -u fwcore-pair --no-pager | tail -20; return 1
 }
-signs_in() { ip netns exec pc curl -sS --max-time 5 -L http://1.1.1.1/ | grep "Hello guests"; }
+signs_in() { for _ in $(seq 30); do ip netns exec pc curl -sS --max-time 5 -L http://1.1.1.1/ | grep "Hello guests" && return; sleep 1; done; return 1; }
 inspects() { # with the real rules from the internet. Without internet it says so
     for _ in $(seq 100); do
         asks 'found = ask("threats"); print(found); s = found["status"]; assert s["state"] == "on" and s["rules"] > 5000 or "download" in (s["problem"] or "")' && break
@@ -68,6 +68,29 @@ inspects() { # with the real rules from the internet. Without internet it says s
     journalctl -u fwcore-intrusion --no-pager | tail -15; systemctl show -P MemoryPeak fwcore-intrusion
     [ "$(systemctl show -P NRestarts fwcore-intrusion)" = 0 ]
 }
+updated() { # as the web page does it: bring a file or ask, and wait for the result. $1: firewall FILE, system or check
+    asks "
+import base64, sys, time
+who = {'user': 'anna', 'source': 'test'}
+def patient(*a, **k):
+    for left in reversed(range(60)):
+        try: return ask(*a, **k)
+        except Exception as error:  # the helper restarts in the middle
+            if not left or 'cannot reach' not in str(error) and 'closed' not in str(error): raise
+            time.sleep(1)
+before = patient('updates')['result']
+found = ask('take_update', file=base64.b64encode(open('${2:-}', 'rb').read()).decode(), who=who) if '$1' == 'firewall' else {}
+ask('update', what='$1', sha256=found.get('sha256'), who=who)
+time.sleep(3)
+for _ in range(600):
+    state = patient('updates')
+    if not state['running']: break
+    time.sleep(1)
+print(state)
+sys.exit(0 if (state['result'] or {'ok': '$1' == 'check'})['ok'] else 1)"
+}
+finds_update() { updated check | grep fwtest; }
+broken_update() { if updated firewall 9.0.1.deb > update.log 2>&1; then cat update.log; return 1; fi; cat update.log; grep "did not work here" update.log; }
 network() { ip -br addr show vpn0 | grep 10.8.0.1 && ip -br addr show "$lan" | grep 192.168.77.1/24 && ip route | grep "10.20.0.0/16 via 192.168.77.2"; }
 wait_for_page() { for _ in $(seq 60); do [ "$(page)" = 200 ] && return; sleep 1; done; return 1; }
 keep() { # apply a configuration and confirm it over a new connection
@@ -163,6 +186,8 @@ else: raise SystemExit("rules without admin")
         python3 -c 'from fwcore.terminal import run; text = run("trace 192.168.78.1"); print(text); assert " 1  192.168.78.1" in text; print(run("lookup localhost"))'
 }
 next() { echo "$1" > stage; sync; ${2:-reboot}; exit; }
+power_from_page() { check "the page $1s the machine" asks "print(ask('power', what='$1', who={'user': 'anna', 'source': 'test'}))"; sleep 90; echo "FAIL  the machine is still here"; echo x >> failed; }
+reboot_from_page() { power_from_page reboot; }
 reboot_from_terminal() { check "the terminal restarts the machine" env PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.helper import ask; print(ask("terminal", text="reboot", admin=True, who={"user": "test"}))'; sleep 60; }
 for _ in $(seq 60); do ip -4 route show default | grep -q . && break; sleep 1; done  # ifupdown of Debian does not wait
 wan=$(ip -4 route show default | awk '{ print $5; exit }')
@@ -455,17 +480,17 @@ EOF
     check "the same version is in use" is "$(version)" "$(cat version.txt)"
     check "the login is now an admin" is "$(PYTHONPATH=/usr/share/fwcore PYTHONDONTWRITEBYTECODE=1 python3 -c 'from fwcore.auth import Auth; print(Auth("/var/lib/fwcore-web").role("fwadmin"))')" Admin
     check "nothing of the old installation is left" gone /usr/local/lib/fwcore /usr/local/sbin/fwctl /etc/systemd/system/fwcore*
-    next 4 ;;
+    next 4 reboot_from_page ;;
 4)
     check "services run after a restart" wait_for_page
     check "the same rules load after a restart" sh -c "nft -s list ruleset | diff rules.txt -"
     # Older versions of the program: one that works, and one whose web page does not start.
     now=$(fwctl --version)
-    dpkg-deb -R fwcore.deb old
-    for made in 1.0.0 1.0.1; do
+    dpkg-deb -R fwcore.deb old; cp old/usr/share/fwcore/fwcore/web.py fwcore-web.py
+    for made in 1.0.0 1.0.1 9.0.0 9.0.1; do
         sed -i "s/^Version: .*/Version: $made/" old/DEBIAN/control
         echo "__version__ = \"$made\"" > old/usr/share/fwcore/fwcore/__init__.py
-        [ $made = 1.0.0 ] || echo 'raise SystemExit("broken")' > old/usr/share/fwcore/fwcore/web.py
+        if [ "${made#*.0.}" = 0 ]; then cp fwcore-web.py old/usr/share/fwcore/fwcore/web.py; else echo 'raise SystemExit("broken")' > old/usr/share/fwcore/fwcore/web.py; fi
         (cd old && find usr -type f -print0 | xargs -0 md5sum) > sums; mv sums old/DEBIAN/md5sums
         dpkg-deb --root-owner-group -b old "$made.deb" > /dev/null
     done
@@ -481,7 +506,25 @@ EOF
     check "one that does not work is refused" refuses "is back: its web page did not answer" fwctl go-back 1.0.1
     check "and the present one works again" sh -c "[ \"\$(fwctl --version)\" = '$now' ] && fwctl show config | grep lan-to-internet && nft -s list ruleset | diff rules.txt -"
     check "services run" wait_for_page
+    # Updates from the web page: of the system, and of the firewall itself.
+    mkdir -p test/DEBIAN news
+    for made in 1.0 2.0; do printf 'Package: fwtest\nVersion: %s\nArchitecture: all\nMaintainer: x <x@localhost>\nDescription: x\n' $made > test/DEBIAN/control; dpkg-deb -b test news/fwtest_$made.deb > /dev/null; done
+    dpkg -i news/fwtest_1.0.deb > /dev/null
+    (cat test/DEBIAN/control; echo "Filename: ./fwtest_2.0.deb"; echo "Size: $(stat -c %s news/fwtest_2.0.deb)"; echo "SHA256: $(sha256sum < news/fwtest_2.0.deb | cut -d' ' -f1)") > news/Packages
+    chmod a+x /root; chmod -R a+rX news; echo "deb [trusted=yes] file:/root/news ./" > /etc/apt/sources.list.d/news.list
+    check "the page finds an update of the system" finds_update
+    check "and installs it" updated system
+    check "it is there, and the firewall is the same" is "$(dpkg-query -W -f '${Version} ' fwtest fwcore; apt-mark showhold)" "2.0 $now "
+    check "a restart is recommended" asks 'found = ask("updates"); print(found); assert found["restart"]'
+    check "a new version that does not work goes away again" broken_update
+    check "the present one is in use" sh -c "[ \"\$(fwctl --version)\" = '$now' ] && nft -s list ruleset | diff rules.txt -"
+    check "its page answers" wait_for_page
+    check "a new version is installed from the web page" updated firewall 9.0.0.deb
+    check "it is in use, with the same settings and rules" sh -c "[ \"\$(fwctl --version)\" = 9.0.0 ] && fwctl show config | grep lan-to-internet && nft -s list ruleset | diff rules.txt -"
+    check "the page of the new one answers" wait_for_page
+    check "the version before it was kept too" ls "/var/lib/fwcore/programs/$now.deb"
     check "no service failed" is "$(systemctl list-units --failed --no-legend | grep fwcore)" ""
     if [ -s failed ]; then echo "=== $VERSION_ID: $(wc -l < failed) CHECKS FAILED"; else echo "=== $VERSION_ID: ALL CHECKS PASSED"; fi
-    sync; poweroff ;;
+    sync; asks "ask('power', what='poweroff', who={'user': 'anna', 'source': 'test'})"; sleep 90
+    echo "FAIL  the page shuts the machine down"; poweroff ;;
 esac

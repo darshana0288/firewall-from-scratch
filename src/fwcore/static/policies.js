@@ -347,20 +347,23 @@ function servicePart() {
 
 let printed = [], typed = [], typedAt = 0, adminUntil = 0;
 
+function unlockAdmin(why, then) {
+  dialog("Is it you?", (close) => form([
+    h("p", {}, why), field("Password", input("password", { type: "password", autocomplete: "current-password" })), field("Phone code", input("otp", OTP), "The 6 digits from your authenticator app"),
+  ], "Unlock", async (data) => {
+    const { seconds } = await call("/api/terminal/unlock", { password: data.get("password"), otp: data.get("otp") });
+    adminUntil = Date.now() + seconds * 1000;
+    close(); then();
+  }, close));
+}
+
 function terminalPage() {
   const output = h("div", { className: "screen", role: "log", ariaLabel: "Output", tabIndex: 0 }), line = input("command", { ariaLabel: "Command", placeholder: "Type a command, for example ping google.com", spellcheck: false }), state = h("span", { className: "soft" });
   const draw = () => { output.replaceChildren(...printed.map(([kind, text]) => h("pre", { className: kind }, text))); output.scrollTop = output.scrollHeight; };
   const say = (kind, text) => { printed = [...printed, [kind, text]].slice(-200); draw(); };
   const lock = button("Lock", async () => { await call("/api/terminal/unlock", { lock: true }).catch(() => {}); adminUntil = 0; tell(); }, "small");
   const tell = () => { const left = Math.max(0, Math.ceil((adminUntil - Date.now()) / 60000)); state.textContent = left ? `Admin commands are open for ${left} more ${left === 1 ? "minute" : "minutes"}.` : "Admin commands are locked."; lock.hidden = !left; };
-  const unlock = (then) => dialog("Unlock the admin commands", (close) => form([
-    h("p", {}, "This command can interrupt the network. To go on, prove again that it is you. The admin commands then stay open for 5 minutes."),
-    field("Password", input("password", { type: "password", autocomplete: "current-password" })), field("Phone code", input("otp", OTP), "The 6 digits from your authenticator app"),
-  ], "Unlock", async (data) => {
-    const { seconds } = await call("/api/terminal/unlock", { password: data.get("password"), otp: data.get("otp") });
-    adminUntil = Date.now() + seconds * 1000;
-    close(); tell(); then();
-  }, close));
+  const unlock = (then) => unlockAdmin("This command can interrupt the network. To go on, prove again that it is you. The admin commands then stay open for 5 minutes.", () => { tell(); then(); });
   const sure = (text, warning, then) => dialog(`Run ${text}?`, (close) => form(h("p", { className: "notice" }, warning), "Run it", async () => { close(); await then(); }, close));
   const run = async (text, yes = false) => {
     line.disabled = true;

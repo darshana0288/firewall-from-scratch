@@ -400,12 +400,13 @@ textarea { font: .95rem/1.45 "Ubuntu Mono", Consolas, monospace; width: 100%; ma
 .pickers input[type=color] { width: 2.6rem; min-height: 0; height: 1.9rem; padding: .15rem; cursor: pointer; border-color: var(--line); }
 
 /* Light, dark or as the computer has it */
-.look { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; padding: 0; color: var(--ink); background: none; border-color: transparent; border-radius: 50%; }
-.look:hover { background: var(--line); }
+:is(.look, .power) { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; padding: 0; color: var(--ink); background: none; border-color: transparent; border-radius: 50%; }
+:is(.look, .power):hover { background: var(--line); }
 .door { position: relative; }
 .door .look { position: absolute; top: .55rem; right: 1.25rem; }
 :is(.look, .looks) svg { flex: none; width: 1.45rem; height: 1.45rem; stroke: currentColor; stroke-width: 1.5; fill: none; }
 :is(.look, .looks) path { fill: currentColor; stroke: none; }
+.power svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .looks { position: fixed; z-index: 6; display: grid; min-width: 9.5rem; padding: .35rem; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgb(33 35 39 / .14); }
 .looks button { display: flex; align-items: center; gap: .7rem; padding: .45rem .7rem; color: var(--ink); background: none; border-color: transparent; text-align: left; }
 .looks button:hover, .looks button[aria-checked=true] { background: var(--act-bg); }

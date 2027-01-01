@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import __version__, addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, services, shared, signin, terminal, vlanserver, websites
+from . import __version__, addresses, backup, blocked, countries, diff, filter, flows, intrusion, ipsec, ipv6, lists, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, services, shared, signin, terminal, updates, vlanserver, websites
 from . import kernel as real_kernel
 from .compiler import Six, compile_config, rules_on, wan_marks
 from .model import PPPOE_INTERFACE, Config, ConfigError, loads, merge
@@ -539,6 +539,48 @@ class Engine:
                 self._kernel.go_back(program, who)
             except programs.ProgramError as error:
                 raise ApplyError(str(error)) from None
+        return {}
+
+    def updates(self) -> dict:
+        """What is known about updates, and how the last one went."""
+        return updates.show()
+
+    def take_update(self, file: str, who: dict) -> dict:
+        """Keep the file of a new version of the firewall, and say what it is."""
+        with self._mutex:
+            if self._kernel.updating():
+                raise ApplyError("an update is running already")
+            try:
+                found = updates.take(file)
+            except programs.ProgramError as error:
+                raise ApplyError(str(error)) from None
+        self._note("update", who, f"brought the file of version {found['version']}")
+        return found
+
+    def update(self, what: str, who: dict, sha256: str | None = None) -> dict:
+        """Look for updates, or install them."""
+        with self._mutex, self._store.lock():
+            if what != "check" and self._store.state().pending is not None:
+                raise ApplyError("a change is still waiting for a confirm")
+            if self._kernel.updating():
+                raise ApplyError("an update is running already")
+            try:
+                self._kernel.update(what, who, sha256)
+            except programs.ProgramError as error:
+                raise ApplyError(str(error)) from None
+        return {}
+
+    def power(self, what: str, who: dict) -> dict:
+        """Restart the whole machine, or shut it down."""
+        if what not in ("reboot", "poweroff"):
+            raise ApplyError("unknown request")
+        with self._mutex, self._store.lock():
+            if self._store.state().pending is not None:
+                raise ApplyError("a change is still waiting for a confirm; try again after it")
+            if self._kernel.updating():
+                raise ApplyError("an update is running. Wait until it has ended, or the machine may not start again")
+            self._note("power", who, "restarts the machine" if what == "reboot" else "shuts the machine down")
+            self._kernel.power(what)
         return {}
 
     def versions(self) -> list:

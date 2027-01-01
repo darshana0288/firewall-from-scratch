@@ -1,0 +1,8 @@
+[Unit]
+Description=Firewall: updates of the firewall and of the system
+
+# Started by the privileged service only. Like apt itself it has no limits: a new kernel or boot loader writes to the disk directly.
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/fwctl update
+TimeoutStartSec=3h

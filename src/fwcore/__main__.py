@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, reporter, routing, securedns, vlanserver, websites
+from . import __version__, filter, flows, helper, intrusion, ipsec, kernel, local, monitor, nat64, openvpn, ovpnsites, page, pair, portal, portlogin, pppoe, programs, updates, reporter, routing, securedns, vlanserver, websites
 from .audit import Audit
 from .compiler import compile_config
 from .engine import CONSOLE, DEFAULT_SECONDS, ApplyError, Engine
@@ -40,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
     add("show", "print the configuration in use, or what the firewall sees").add_argument("what", nargs="?", choices=("config", "dns_filter", "devices", "dashboard", "activity"), default="config")
     recover = add("recover", "console recovery: reload the last confirmed version, even if the service is down")
     recover.add_argument("--disable", action="store_true", help="remove all rules and stop routing traffic")
+    add("update", "install what the web page asked for (used by the service)")
     add("go-back", "go back to an older version of the program, with the settings it had").add_argument("program", nargs="?", help="default: what the web page asked for")
     add("boot", "used at startup: load the confirmed version")
     add("helper", "run the privileged service").add_argument("--group", help="group of the web app")
@@ -117,6 +118,8 @@ def run(args) -> None:
         engine, asked = _engine(args), {"version": args.program, "who": CONSOLE} if args.program else programs.wanted()
         programs.go_back(asked["version"], asked["who"], engine, Store(args.state), Audit(Path(args.state) / "audit.log").add)
         print(f"{asked['version']} is in use.")
+    elif args.command == "update":
+        print(updates.work(Store(args.state), Audit(Path(args.state) / "audit.log").add))
     elif args.command == "boot":
         _engine(args).boot()
     elif args.command == "helper":

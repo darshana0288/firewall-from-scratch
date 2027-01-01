@@ -19,7 +19,7 @@ from .kernel import KernelError
 from .model import ConfigError
 
 SOCKET = "/run/fwcore/helper.sock"
-MAX_REQUEST = 1024 * 1024
+MAX_REQUEST = 25 * 1024 * 1024  # the file of a new version is the largest
 _ARGUMENTS = {
     "status": (),
     "overview": (),
@@ -48,6 +48,10 @@ _ARGUMENTS = {
     "settings_given": (),
     "programs": (),
     "go_back": ("program", "who"),
+    "updates": (),
+    "take_update": ("file", "who"),
+    "update": ("what", "sha256", "who"),
+    "power": ("what", "who"),
     "openvpn": (),
     "ike": (),
     "check_password": ("user", "password"),

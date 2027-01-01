@@ -1,6 +1,6 @@
 # Features, compared with pfSense
 
-This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc15, 31 December 2026.
+This page goes through the feature list of pfSense, point by point. State: version 1.4.0~rc16, 31 December 2026.
 
 - **Yes**: it is in the program and was tested with real traffic between test networks, or with real programs.
 - **Partly**: the main use works, the rest is named.
@@ -79,6 +79,8 @@ Everything that is new in 1.4 is off until you turn it on. "Tested" does not mea
 | Two firewalls as a pair (CARP, pfsync, settings) | Yes, new | keepalived and conntrackd. The second one takes over in 3 to 4 seconds, open connections go on after 3 to 7. Not together with IPv6, PPPoE, IPsec, VPN between sites, VPN services, dynamic routing, 1:1 NAT, decoys, or choosing the VLAN of a device here |
 | Automatic encrypted backups | Yes, new | To a folder on a NAS or in a cloud (WebDAV), or by email |
 | Older versions of the settings | Yes | The last 50, with a comparison |
+| Updates from the web page | Yes, new | Page Updates: a new version of the firewall from its file, and the packages of Ubuntu or Debian. It does not find new versions of the firewall by itself |
+| Restart and shut down | Yes, new | The power button at the top right |
 | Older versions of the whole system | Yes, new | Each update keeps the version before it, with its settings (page History). Ubuntu itself is not part of it |
 
 ## Managing and watching

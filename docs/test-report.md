@@ -309,6 +309,10 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - **On a clean Debian 13, without GitHub (`tests/package/debian.sh`):** still running when this was written, with the same steps as on Ubuntu. When a port gets no address, everything of Debian's network comes back.
    - **On clean Ubuntu 24.04 and 26.04:** still running when this was written. 385 unit and web tests passed.
 
+34. 1.4.0~rc16, the same day: a power button, and updates from the web page.
+   - **In a browser:** a wrong file, the password in between, a version that fails, an update of the system, and the restart.
+   - **In the package test:** the page restarts the machine and shuts it down. An update of the system is found and installed, and the firewall itself stays as it is. A new version whose web page does not start goes away again, and one that works is installed with the same settings and rules. Result: still running when this was written.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

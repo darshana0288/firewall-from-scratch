@@ -50,7 +50,7 @@ from .securedns import works as secure_dns_works
 from .services import DNS_FILE, LEASES, VENDORS
 from .store import write_file
 from .flows import FLOWS_FILE
-from . import ike, nat64, openvpn, ovpnsites, programs
+from . import ike, nat64, openvpn, ovpnsites, programs, updates
 from .websites import RUN as WEBSITES_RUN
 from .websites import WEBSITES_FILE
 from .vlanserver import ASKED, VLANS_FILE, VLANS_KEY, secret
@@ -917,6 +917,21 @@ def go_back(version: str, who: dict) -> None:
     """Start the service that installs an older program. It goes on while this one is stopped."""
     programs.ask_for(version, who)
     _tell("the version", "systemctl", "start", "--no-block", programs.UNIT)
+
+
+def update(what: str, who: dict, sha256: str | None) -> None:
+    """Start the service that installs updates. It goes on while this one is stopped."""
+    updates.ask_for(what, who, sha256)
+    _tell("the version", "systemctl", "start", "--no-block", updates.UNIT)
+
+
+def updating() -> bool:
+    return updates.running()
+
+
+def power(what: str) -> None:
+    """Restart the whole machine, or shut it down. It returns at once; systemd does the rest."""
+    _tell("the machine", "systemctl", "--no-block", what)
 
 
 def send_test() -> bool:
