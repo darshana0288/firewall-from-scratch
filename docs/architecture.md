@@ -288,7 +288,7 @@ then block and log. Isolation comes before open connections, so it cuts a runnin
 
 ## Updates and power
 
-`updates.py`. New versions come from the folder `download/` on the branch `main` of this project on GitHub: `latest.json` names the version, the archive and its SHA-256 (`build-release.sh` writes it).
+`updates.py`. New versions come from the folder `download/` on the branch `main` of this project on GitHub: `latest.json` names the version, the archive and its SHA-256 (`build-release.sh` writes it). Earlier archives stay there, because a firewall can offer a version that it found up to a day ago.
 The service reads it with each look for updates, and downloads the archive only when an admin installs it. `FWCORE_SOURCE` in the environment of `fwcore-update.service` names another folder.
 Without GitHub, the web app hands the file of a new version to the helper, which unpacks only the package, compares its checksum with the list in the archive, and keeps it in `/var/lib/fwcore/updates`.
 The page then names the checksum that it showed, so nothing else can be installed. `fwcore-update.service` does the work (`fwctl update`), because the helper and the web app restart in the middle, and because apt must be able to write everywhere.

@@ -190,6 +190,21 @@ class UpdatesTest(unittest.TestCase):
         self.assertEqual(self.work("firewall", offer["sha256"]), "Version 9.0 is in use")
         self.assertIsNone(self.state()["offer"])
 
+    def test_an_offer_that_is_gone_makes_room_for_the_newer_one(self):
+        """What a firewall offered since yesterday was no longer on GitHub, and the page kept offering it."""
+        old = self.publish()
+        self.work("check")
+        (self.base / "source" / "fwcore-9.0.tar.gz").unlink()
+        with self.assertRaisesRegex(ProgramError, "could not be downloaded"):
+            self.work("firewall", old["sha256"])
+        self.assertEqual(self.state()["offer"], old)
+        new = {"version": "9.1", "file": "fwcore-9.1.tar.gz", "sha256": "1" * 64}
+        (self.base / "source" / "latest.json").write_text(json.dumps(new))
+        with self.assertRaisesRegex(ProgramError, "Version 9.1 is there now"):
+            self.work("firewall", old["sha256"])
+        self.assertEqual(self.state()["offer"], new)
+        self.assertFalse([line for line in self.ran if " install " in line])
+
     def test_an_older_or_strange_offer_is_not_shown(self):
         for other, problem in (({"version": __version__}, None), ({"version": "1.0"}, None), ({"file": "../../etc/passwd"}, "not a list"), ({"version": "9;x"}, "not a list"), ({"sha256": None}, "not a list")):
             with self.subTest(other):

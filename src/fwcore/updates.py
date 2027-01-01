@@ -221,6 +221,11 @@ def _bring(offer: dict, run, folder: Path) -> str:
     try:
         data = _fetch(offer["file"], MAX_FILE)
     except (OSError, ValueError) as error:
+        _find_new(run, folder)  # the offer can be a day old
+        newer = _read(folder, "state.json").get("offer") or {}
+        if newer and newer["sha256"] != offer["sha256"]:
+            raise ProgramError(f"version {offer['version']} is gone. Version {newer['version']} is there now: install that one") from None
+        _tell(folder, offer=offer, offer_problem=None)  # it can be tried again
         raise ProgramError(f"version {offer['version']} could not be downloaded: {error}") from None
     if hashlib.sha256(data).hexdigest() != offer["sha256"]:
         raise ProgramError("the downloaded file has a wrong checksum. Look again, and then try once more")
