@@ -443,12 +443,14 @@ Under **Colors**, choose a ready set, such as Green and white or Windows CMD, or
 
 The page **Updates** has two parts. Only admins can install.
 
-- **The firewall itself:** choose the file of the new version, `fwcore-VERSION.tar.gz`, the same one as for a new machine. The firewall checks it and shows its version. Because a new version can change everything on the machine, it asks for your password and phone code again.
+- **The firewall itself:** when there is a new version in this project on GitHub, the page shows **Install version …**, and the firewall downloads and installs it. Nothing is installed without your click.
+  Without the internet, choose the file `fwcore-VERSION.tar.gz` instead, the same one as for a new machine. Because a new version can change everything on the machine, it asks for your password and phone code again.
   The rules stay active during the installation, and everyone must sign in again. If the page of the new version does not answer, the version before it comes back by itself. To go back later, use the page **History**.
-- **The operating system:** the packages of Ubuntu or Debian, and the programs that the firewall uses. The page looks for updates when you open it, at most once a day. **Install all** removes nothing and keeps settings files that somebody changed. There is no way back to older packages.
+- **The operating system:** the packages of Ubuntu or Debian, and the programs that the firewall uses. **Install all** removes nothing and keeps settings files that somebody changed. There is no way back to older packages.
   Restart the machine afterwards; the page reminds you.
 
-The firewall does not find its own new versions by itself yet. Take the file only from the place where you got the firewall: it is not signed, and the check finds only damage.
+The page looks for both when an admin opens it, at most once a day, or with **Look again**. It asks GitHub over an encrypted connection and compares the checksum of the file with the one in the project.
+The files are not signed yet, so the firewall trusts whoever can change this project on GitHub. Protect that account with a passkey or a phone code.
 
 ## Restart or shut down
 

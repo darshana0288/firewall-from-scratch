@@ -17,4 +17,6 @@ mkdir "$root/$name/images"
 cp docs/images/search.png "$root/$name/images/"  # the picture in the guide
 (cd "$root/$name" && sha256sum ./*.deb install.sh ./*.md > SHA256SUMS)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$SOURCE_DATE_EPOCH" -C "$root" -cf - "$name" | gzip -n9 > "dist/$name.tar.gz"
+# What the page Updates of every firewall reads: put it into the folder download/ on main together with the archive.
+printf '{"version": "%s", "file": "%s.tar.gz", "sha256": "%s"}\n' "$version" "$name" "$(sha256sum "dist/$name.tar.gz" | cut -d' ' -f1)" > dist/latest.json
 echo "dist/$name.tar.gz"

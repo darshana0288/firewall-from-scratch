@@ -4,10 +4,12 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fwcore import __version__, updates
 from fwcore.engine import ApplyError, Engine
@@ -45,6 +47,7 @@ class UpdatesTest(unittest.TestCase):
         self.store, self.notes, self.ran = Store(self.base / "state"), [], []
         self.name, self.version, self.fails, self.lists, self.installed = "fwcore", "9.0", (), [LIST, ""], __version__
         self.store.set_state(State(confirmed=self.store.add(json.dumps(lab())), previous=None))
+        self.enterContext(mock.patch.object(updates, "SOURCE", (self.base / "nowhere").as_uri() + "/"))  # never the real one
 
     def run_it(self, *command, seconds=0):
         line = " ".join(command).replace(str(self.base), "")
@@ -54,7 +57,7 @@ class UpdatesTest(unittest.TestCase):
                 raise ProgramError("it broke")
         if command[:2] == ("dpkg-deb", "-f"):
             return (self.name if command[3] == "Package" else self.version) + "\n"
-        if "--compare-versions" in line and self.version < "1.4":
+        if "--compare-versions" in line and (self.version < "1.4" or command[2] == __version__):
             raise ProgramError("")
         if "programs/" in line and "dpkg -i" in line:
             self.installed = __version__
@@ -166,6 +169,65 @@ class UpdatesTest(unittest.TestCase):
             self.work("system")
         self.assertEqual((self.state()["result"]["ok"], self.state()["running"]), (False, None))
         self.assertIn("apt-mark unhold fwcore", self.ran)
+
+
+    def publish(self, **other):
+        """What the project offers: a list and a file."""
+        source = self.base / "source"
+        source.mkdir(exist_ok=True)
+        data = archive()
+        (source / "fwcore-9.0.tar.gz").write_bytes(data)
+        offer = {"version": "9.0", "file": "fwcore-9.0.tar.gz", "sha256": hashlib.sha256(data).hexdigest(), **other}
+        (source / "latest.json").write_text(json.dumps(offer))
+        self.enterContext(mock.patch.object(updates, "SOURCE", source.as_uri() + "/"))
+        return offer
+
+    def test_a_new_version_is_found_and_fetched(self):
+        offer = self.publish()
+        self.work("check")
+        self.assertEqual(self.state()["offer"], offer)
+        self.assertEqual(updates.show(self.folder)["offer"], offer)
+        self.assertEqual(self.work("firewall", offer["sha256"]), "Version 9.0 is in use")
+        self.assertIsNone(self.state()["offer"])
+
+    def test_an_older_or_strange_offer_is_not_shown(self):
+        for other, problem in (({"version": __version__}, None), ({"version": "1.0"}, None), ({"file": "../../etc/passwd"}, "not a list"), ({"version": "9;x"}, "not a list"), ({"sha256": None}, "not a list")):
+            with self.subTest(other):
+                self.version = other.get("version", "9.0")
+                self.lists = [LIST]
+                self.publish(**other)
+                self.work("check")
+                self.assertIsNone(self.state()["offer"])
+                (self.assertIsNone if problem is None else self.assertIsNotNone)(self.state()["offer_problem"])
+
+    def test_a_fetched_file_must_be_the_offered_one(self):
+        for other, why in (({"sha256": "0" * 64}, "checksum"), ({"version": "9.1"}, "another version")):
+            with self.subTest(why):
+                self.lists = [LIST]
+                offer = self.publish(**other)
+                self.work("check")
+                with self.assertRaisesRegex(ProgramError, why):
+                    self.work("firewall", offer["sha256"])
+                self.assertFalse([line for line in self.ran if " install " in line])
+                self.assertFalse((self.folder / "new.deb").exists())
+
+    def test_the_system_is_looked_at_without_the_project(self):
+        self.work("check")
+        self.assertEqual(len(self.state()["packages"]), 3)
+        self.assertTrue(self.state()["offer_problem"])
+
+    def test_it_is_known_when_an_update_runs(self):
+        """Without systemctl, which does not answer while an update replaces its libraries."""
+        self.assertFalse(updates.running(self.folder))
+        updates.ask_for("system", WHO, None, self.folder)
+        self.assertTrue(updates.running(self.folder))  # its service starts in a moment
+        seen = []
+        updates.work(self.store, lambda *_: seen.append(updates.running(self.folder)), self.folder, self.run_it, lambda _: None, self.kept)
+        self.assertEqual(seen, [True, True])
+        self.assertFalse(updates.running(self.folder))
+        updates.ask_for("system", WHO, None, self.folder)
+        os.utime(self.folder / "wanted.json", (1, 1))
+        self.assertFalse(updates.running(self.folder))  # the service never came
 
 
 class AskingTest(unittest.TestCase):

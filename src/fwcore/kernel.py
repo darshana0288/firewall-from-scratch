@@ -922,7 +922,11 @@ def go_back(version: str, who: dict) -> None:
 def update(what: str, who: dict, sha256: str | None) -> None:
     """Start the service that installs updates. It goes on while this one is stopped."""
     updates.ask_for(what, who, sha256)
-    _tell("the version", "systemctl", "start", "--no-block", updates.UNIT)
+    try:
+        _tell("the version", "systemctl", "start", "--no-block", updates.UNIT)
+    except Exception:
+        (updates.FOLDER / "wanted.json").unlink(missing_ok=True)  # or it would look like a running update for a while
+        raise
 
 
 def updating() -> bool:

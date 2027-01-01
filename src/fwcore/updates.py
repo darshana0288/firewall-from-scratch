@@ -1,10 +1,11 @@
 """Updates from the web page: a new version of the firewall itself, and the packages of Ubuntu or Debian.
 
-The page brings the file of a new version, and the helper keeps it here and looks at it. The work is done by a service of its
+A new version comes from the project on GitHub, or as a file that the page brings. The helper looks at it before it is used. The work is done by a service of its
 own, for the helper and the web page restart in the middle of it. If a new version does not work here, the one before comes back.
 """
 import base64
 import binascii
+import fcntl
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import re
 import subprocess
 import tarfile
 import time
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -27,6 +29,9 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 RESTART_FLAG = Path("/run/reboot-required")
 MAX_FILE = 16 * 1024 * 1024  # of the package
 MAX_UPLOAD = 24 * 1024 * 1024  # as the page sends it
+# The folder with latest.json and the newest archive. The variable is for tests and for somebody with a copy of their own.
+SOURCE = os.environ.get("FWCORE_SOURCE", "https://raw.githubusercontent.com/darshana0288/firewall-from-scratch/main/download/")
+STARTS_IN = 120  # seconds from asking to the start of the service
 KINDS = ("check", "system", "firewall")
 _VERSION = re.compile(r"[0-9][0-9A-Za-z.+~-]{0,63}")
 # "Inst libc6 [2.41-12] (2.41-13 Debian-Security:13/stable-security [amd64])", and without [...] for a new package
@@ -62,10 +67,18 @@ def run(*command: str, seconds: int = 300) -> str:
 # --- what the page shows ---
 
 
-def running(run=run) -> bool:
+def running(folder: Path = FOLDER) -> bool:
+    """The service holds a lock while it works. systemctl does not answer while an update replaces its libraries."""
     try:
-        return run("systemctl", "show", "-p", "ActiveState", "--value", UNIT, seconds=10).strip() in ("activating", "active", "deactivating")
-    except ProgramError:
+        with open(folder / "lock", "ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False  # no folder: nobody ever asked
+    try:
+        return time.time() - (folder / "wanted.json").stat().st_mtime < STARTS_IN
+    except OSError:
         return False
 
 
@@ -86,8 +99,10 @@ def restart_needed(folder: Path = FOLDER, flag: Path = RESTART_FLAG, boot_id: Pa
 
 def show(folder: Path = FOLDER) -> dict:
     state, staged = _read(folder, "state.json"), _read(folder, "staged.json")
-    busy = running()
+    busy = running(folder)
+    offer = state.get("offer")
     return {
+        "offer": offer if offer and offer["version"] != __version__ else None, "offer_problem": state.get("offer_problem"),
         "version": __version__, "system": _system(), "checked": state.get("checked"), "packages": state.get("packages", []), "result": state.get("result"),
         "running": state.get("running") or {"what": "check"} if busy else None, "staged": staged or None, "restart": restart_needed(folder),
     }
@@ -136,9 +151,14 @@ def take(text: str, folder: Path = FOLDER, run=run) -> dict:
     try:
         if not isinstance(text, str) or len(text) > MAX_UPLOAD:
             raise ProgramError("this file is too large")
-        package = _package_in(base64.b64decode(text, validate=True))
+        data = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError) as error:
         raise error if isinstance(error, ProgramError) else ProgramError("this file is damaged. Download it again") from None
+    return _stage(data, folder, run)
+
+
+def _stage(data: bytes, folder: Path, run) -> dict:
+    package = _package_in(data)
     folder.mkdir(mode=0o700, exist_ok=True)
     forget(folder)
     new = folder / "new.deb"
@@ -166,13 +186,58 @@ def forget(folder: Path = FOLDER) -> None:
         (folder / name).unlink(missing_ok=True)
 
 
+# --- a new version from the project ---
+
+
+def _fetch(name: str, most: int) -> bytes:
+    request = urllib.request.Request(SOURCE + name, headers={"User-Agent": "firewall"})  # noqa: S310  (always from SOURCE)
+    with urllib.request.urlopen(request, timeout=60) as reply:  # noqa: S310
+        data = reply.read(most + 1)
+    if len(data) > most:
+        raise ValueError("the file is too large")
+    return data
+
+
+def _find_new(run, folder: Path) -> None:
+    """Ask the project for its newest version. Without an answer, the packages of the system are still looked at."""
+    try:
+        found = json.loads(_fetch("latest.json", 4096))
+        offer = {name: str(found[name]) for name in ("version", "file", "sha256")}
+        if not _VERSION.fullmatch(offer["version"]) or not re.fullmatch(r"fwcore-[0-9A-Za-z.-]{1,64}\.tar\.gz", offer["file"]) or not re.fullmatch("[0-9a-f]{64}", offer["sha256"]):
+            raise ValueError("this is not a list of versions")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        log.warning("could not look for a new version: %s", error)
+        _tell(folder, offer=None, offer_problem=str(error)[:200])
+        return
+    try:
+        run("dpkg", "--compare-versions", offer["version"], "gt", __version__)
+    except ProgramError:
+        offer = None  # it is not newer
+    _tell(folder, offer=offer, offer_problem=None)
+
+
+def _bring(offer: dict, run, folder: Path) -> str:
+    """Fetch the offered version and keep it like a file from the page. Returns the checksum of its package."""
+    try:
+        data = _fetch(offer["file"], MAX_FILE)
+    except (OSError, ValueError) as error:
+        raise ProgramError(f"version {offer['version']} could not be downloaded: {error}") from None
+    if hashlib.sha256(data).hexdigest() != offer["sha256"]:
+        raise ProgramError("the downloaded file has a wrong checksum. Look again, and then try once more")
+    found = _stage(data, folder, run)
+    if found["version"] != offer["version"]:
+        forget(folder)
+        raise ProgramError("the downloaded file is another version than the offered one")
+    return found["sha256"]
+
+
 # --- asked by the page, done by the service ---
 
 
 def ask_for(what: str, who: dict, sha256: str | None = None, folder: Path = FOLDER) -> None:
     if what not in KINDS:
         raise ProgramError("unknown kind of update")
-    if what == "firewall" and (not sha256 or _read(folder, "staged.json").get("sha256") != sha256):
+    if what == "firewall" and (not sha256 or sha256 not in (_read(folder, "staged.json").get("sha256"), (_read(folder, "state.json").get("offer") or {}).get("sha256"))):
         raise ProgramError("the file changed meanwhile. Choose it again")
     folder.mkdir(mode=0o700, exist_ok=True)
     write_file(folder / "wanted.json", json.dumps({"what": what, "who": who, "sha256": sha256}))
@@ -231,6 +296,9 @@ def _update_system(run, sleep, folder: Path) -> str:
 
 
 def _update_firewall(run, sleep, folder: Path, store: Store, sha256: str, kept: Path, answers) -> str:
+    offer = _read(folder, "state.json").get("offer") or {}
+    if offer.get("sha256") == sha256:
+        sha256 = _bring(offer, run, folder)
     package, staged = (folder / "new.deb"), _read(folder, "staged.json")
     if not package.exists() or hashlib.sha256(package.read_bytes()).hexdigest() != sha256:
         raise ProgramError("the file changed meanwhile. Choose it again")
@@ -259,22 +327,30 @@ def _update_firewall(run, sleep, folder: Path, store: Store, sha256: str, kept: 
             run("dpkg", "-i", str(old))
         raise ProgramError(f"{staged.get('version')} did not work here, so {__version__} is in use: {error}") from None
     forget(folder)
+    _tell(folder, offer=None)
     return f"Version {staged.get('version')} is in use"
 
 
 def work(store: Store, note, folder: Path = FOLDER, run=run, sleep=time.sleep, kept: Path = programs.FOLDER, answers=programs._page_answers) -> str:
     """The service: do what the page asked for, and write down how it went."""
-    asked = wanted(folder)
+    with open(folder / "lock", "ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # see running(). Programs started from here do not keep it
+        return _work(wanted(folder), store, note, folder, run, sleep, kept, answers)
+
+
+def _work(asked: dict, store: Store, note, folder: Path, run, sleep, kept: Path, answers) -> str:
     what, who = asked["what"], asked["who"]
     _tell(folder, running={"what": what, "since": int(time.time())}, **({} if what == "check" else {"result": None}))
     try:
         if what == "firewall":
-            note("update", who, f"the firewall, from {__version__} to {_read(folder, 'staged.json').get('version')}")
+            new = next((found for found in (_read(folder, "staged.json"), _read(folder, "state.json").get("offer") or {}) if found.get("sha256") == asked["sha256"]), {})
+            note("update", who, f"the firewall, from {__version__} to {new.get('version')}")
             text = _update_firewall(run, sleep, folder, store, asked["sha256"], kept, answers)
         elif what == "system":
             note("update", who, "the packages of the system")
             text = _update_system(run, sleep, folder)
         else:
+            _find_new(run, folder)
             _ask_servers(run, sleep)
             _tell(folder, checked=int(time.time()), packages=look(run))
             text = None

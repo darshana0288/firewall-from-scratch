@@ -288,10 +288,13 @@ then block and log. Isolation comes before open connections, so it cuts a runnin
 
 ## Updates and power
 
-`updates.py`. The web app hands the file of a new version to the helper, which unpacks only the package, compares its checksum with the list in the archive, and keeps it in `/var/lib/fwcore/updates`.
+`updates.py`. New versions come from the folder `download/` on the branch `main` of this project on GitHub: `latest.json` names the version, the archive and its SHA-256 (`build-release.sh` writes it).
+The service reads it with each look for updates, and downloads the archive only when an admin installs it. `FWCORE_SOURCE` in the environment of `fwcore-update.service` names another folder.
+Without GitHub, the web app hands the file of a new version to the helper, which unpacks only the package, compares its checksum with the list in the archive, and keeps it in `/var/lib/fwcore/updates`.
 The page then names the checksum that it showed, so nothing else can be installed. `fwcore-update.service` does the work (`fwctl update`), because the helper and the web app restart in the middle, and because apt must be able to write everywhere.
+While it works, it holds a lock on the file `lock` there. That is how the page and the power button know that an update is running: `systemctl` does not always answer while an update replaces its libraries.
 For the system it is `apt-get upgrade --with-new-pkgs`, with the package `fwcore` held meanwhile. A file of the firewall needs a password and phone code from the last five minutes; packages of the system and the power button need the role Admin.
-The files are not signed yet. Whoever is admin and has the phone can therefore run anything on the machine as root.
+The files are not signed yet: the checksum is from the same place as the file, so it finds damage but not somebody who took over the project on GitHub. Whoever is admin and has the phone can therefore run anything on the machine as root.
 
 ## Older versions of the program
 

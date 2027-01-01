@@ -97,19 +97,22 @@ const updateState = (kind) => {
 
 function updatesPage() {
   if (!updates) return [h("h1", {}, "Updates"), h("p", { className: "soft" }, "Asking the firewall…")];
-  const { packages, staged } = updates, secure = packages.filter((p) => p.security).length, admin = session.role === "Admin";
+  const { packages, staged } = updates, offer = updates.offer && !updates.running && updates.offer.version !== staged?.version ? updates.offer : null, secure = packages.filter((p) => p.security).length, admin = session.role === "Admin";
   return [
     h("h1", {}, "Updates"),
     updates.restart && !updates.running && part("Restart needed", "Some of what was updated is in use only after a restart of the machine.", admin && button("Restart", askPower, "main")),
     part("The firewall itself", `Version ${updates.version} is in use.`, null,
       updateState("firewall"),
+      offer && h("div", { className: "stack" }, h("p", {}, "Version ", h("strong", {}, offer.version), " is there. The firewall fetches it from the project on GitHub."),
+        mayUpdate() && h("div", {}, button(`Install version ${offer.version}`, () => installVersion(offer), "main"))),
+      !offer && !staged && !updates.running && updates.checked && h("p", { className: "soft" }, updates.offer_problem ? `Could not look for a new version on GitHub: ${updates.offer_problem}` : "There is no newer version on GitHub."),
       staged && h("div", { className: "stack" }, h("p", {}, `Version `, h("strong", {}, staged.version), " is ready to install."), h("p", { className: "soft" }, `SHA-256 ${staged.sha256}`),
         mayUpdate() && h("div", {}, button(`Install version ${staged.version}`, () => installVersion(staged), "main"))),
-      mayUpdate() && field(staged ? "Or choose another file" : "File of a new version", h("input", { type: "file", accept: ".gz,.deb", ariaLabel: "File of a new version", onchange: (e) => bringFile(e.target) }), "The same file as for a new machine: fwcore-VERSION.tar.gz. Take it only from the place where you got this firewall"),
+      mayUpdate() && field(staged ? "Or choose another file" : "Or bring the file of a new version", h("input", { type: "file", accept: ".gz,.deb", ariaLabel: "File of a new version", onchange: (e) => bringFile(e.target) }), "The same file as for a new machine: fwcore-VERSION.tar.gz. Take it only from the place where you got this firewall"),
       h("p", { className: "error", id: "update-error", role: "alert" }),
-      h("p", { className: "soft" }, "The firewall does not look for its own new versions yet. ", button("Go back to an older version", () => goTo("History", "Older versions of the firewall"), "plain reading"))),
+      h("p", { className: "soft" }, "The firewall looks for new versions when you open this page, at most once a day. ", button("Go back to an older version", () => goTo("History", "Older versions of the firewall"), "plain reading"))),
     part("The operating system", `${updates.system}, and the programs that the firewall uses. ${updates.checked ? `Last looked ${new Date(updates.checked * 1000).toLocaleString()}.` : "Nobody has looked for updates yet."}`,
-      h("div", { className: "both" }, mayUpdate() && button("Look again", () => beginUpdate("check").catch((error) => toast(error.message)), "", { ariaLabel: "Look for updates again" }), mayUpdate() && packages.length > 0 && button("Install all", installSystem, "main")),
+      h("div", { className: "both" }, mayUpdate() && button("Look again", () => beginUpdate("check").catch((error) => toast(error.message)), "", { ariaLabel: "Look for updates of the firewall and the system again" }), mayUpdate() && packages.length > 0 && button("Install all", installSystem, "main")),
       updateState("system"),
       !packages.length ? updates.checked && !updates.running && h("p", {}, "Everything is up to date.") : [
         h("p", {}, `${packages.length === 1 ? "1 update" : `${packages.length} updates`}${secure ? `, ${secure} for security` : ""}.`),

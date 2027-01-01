@@ -78,8 +78,8 @@ def patient(*a, **k):
         except Exception as error:  # the helper restarts in the middle
             if not left or 'cannot reach' not in str(error) and 'closed' not in str(error): raise
             time.sleep(1)
-before = patient('updates')['result']
-found = ask('take_update', file=base64.b64encode(open('${2:-}', 'rb').read()).decode(), who=who) if '$1' == 'firewall' else {}
+before = patient('updates')
+found = before['offer'] if '${2:-}' == 'offer' else ask('take_update', file=base64.b64encode(open('${2:-}', 'rb').read()).decode(), who=who) if '$1' == 'firewall' else {}
 ask('update', what='$1', sha256=found.get('sha256'), who=who)
 time.sleep(3)
 for _ in range(600):
@@ -514,12 +514,17 @@ EOF
     chmod a+x /root; chmod -R a+rX news; echo "deb [trusted=yes] file:/root/news ./" > /etc/apt/sources.list.d/news.list
     check "the page finds an update of the system" finds_update
     check "and installs it" updated system
-    check "it is there, and the firewall is the same" is "$(dpkg-query -W -f '${Version} ' fwtest fwcore; apt-mark showhold)" "2.0 $now "
+    check "it is there, and the firewall is the same" is "$(dpkg-query -W -f '${Package} ${Version}, ' fwcore fwtest; apt-mark showhold)" "fwcore $now, fwtest 2.0, "
     check "a restart is recommended" asks 'found = ask("updates"); print(found); assert found["restart"]'
     check "a new version that does not work goes away again" broken_update
     check "the present one is in use" sh -c "[ \"\$(fwctl --version)\" = '$now' ] && nft -s list ruleset | diff rules.txt -"
     check "its page answers" wait_for_page
-    check "a new version is installed from the web page" updated firewall 9.0.0.deb
+    # The project's folder with new versions: here a folder on the disk in its place.
+    name=fwcore-9.0.0; mkdir -p shop/$name; cp 9.0.0.deb shop/$name/fwcore_9.0.0_all.deb; (cd shop/$name && sha256sum ./*.deb > SHA256SUMS); tar -C shop -czf shop/$name.tar.gz $name
+    printf '{"version": "9.0.0", "file": "%s.tar.gz", "sha256": "%s"}' $name "$(sha256sum < shop/$name.tar.gz | cut -d' ' -f1)" > shop/latest.json
+    mkdir -p /etc/systemd/system/fwcore-update.service.d; printf '[Service]\nEnvironment=FWCORE_SOURCE=file:///root/shop/\n' > /etc/systemd/system/fwcore-update.service.d/test.conf; systemctl daemon-reload
+    check "a new version of the project is found" updated check
+    check "it is fetched and installed from the web page" updated firewall offer
     check "it is in use, with the same settings and rules" sh -c "[ \"\$(fwctl --version)\" = 9.0.0 ] && fwctl show config | grep lan-to-internet && nft -s list ruleset | diff rules.txt -"
     check "the page of the new one answers" wait_for_page
     check "the version before it was kept too" ls "/var/lib/fwcore/programs/$now.deb"
