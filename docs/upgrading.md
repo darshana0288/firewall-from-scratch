@@ -3,7 +3,7 @@
 ## Upgrade
 
 1. On the web page, open **Backup** and save a backup. Keep the file and its password outside the firewall.
-2. Copy the new `.deb` file to the firewall and install it there:
+2. On the page **Updates**, choose the new file `fwcore-VERSION.tar.gz` and install it (since 1.4.0~rc16). Without the web page, copy the new `.deb` file to the firewall and install it there:
 
        sudo apt install ./fwcore_*_all.deb
 
