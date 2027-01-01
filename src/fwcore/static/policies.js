@@ -226,7 +226,7 @@ function editTemplate(index = null, preset = {}) {
   const fold = (title, note, ...content) => h("section", { className: "fold" }, h("h3", {}, title), note && h("p", { className: "hint" }, note), ...content);
   dialog(old ? `Edit template ${old.name}` : "New network template", (close) => form([
     field("Name", input("name", { value: t.name || "" }), "Of your choice, for example kids or guests. Letters, digits, - and _"),
-    fold("Who uses it", "A device can have one template. Its own choice counts before the one of its group, and that before the one of its network.",
+    fold("Who uses it", "The template of the device counts first, then the one of its group, then the one of its network.",
       ports.length > 0 && h("fieldset", {}, h("legend", {}, "Whole networks"), ticks("networks", ports.map((name) => [name, networkName(name)]), t.networks)),
       h("div", { className: "field" }, h("span", { className: "soft" }, "Devices and groups"), devicePicker("devices", t.devices || []))),
     fold("Apps and sites", null,
@@ -293,18 +293,18 @@ function templateCards() {
     !same(t, active().network_templates.find((other) => other.name === t.name)) && h("small", { className: "soft" }, "Not applied yet"))));
 }
 
-const templatePart = () => part("Network templates", "One set of rules for a network, a group or a device: which apps and sites work, which are blocked, VPN and speed. Give it to as many as you like.", button("New template", () => editTemplate(), "main"),
+const templatePart = () => part("Network templates", "One set of apps, sites, VPN and speed for networks, groups or devices.", button("New template", () => editTemplate(), "main"),
   draft.network_templates.length > 0 && templateCards(),
   canChange() && h("div", { className: "starts" }, h("span", { className: "soft" }, draft.network_templates.length ? "Start from an example:" : "Start with one of these, and change it as you like:"), STARTS.map(([title, art, preset]) => h("button", { type: "button", className: "start", onclick: () => editTemplate(null, preset) }, picture(art), title))),
   changingAddresses(draft.network_templates.flatMap((t) => t.devices || [])),
-  h("p", { className: "hint" }, "Apps and sites are recognized by their names. A device that uses the address of a server directly gets around that, so this helps with children and guests, and is no protection against an attacker."));
+  h("p", { className: "hint" }, "This helps with children and guests. It does not stop an attacker."));
 
 /* ---------- VPN services ---------- */
 
 function addVpnService() {
   const pasted = h("textarea", { name: "file", rows: 7, spellcheck: false, ariaLabel: "The settings as text" });
   dialog("Add a VPN service", (close) => form([
-    h("p", {}, "At your VPN service, make a file for WireGuard and download it. Proton VPN has this under Downloads, WireGuard configuration. Mullvad has it under WireGuard configuration. Choose the platform Router or Linux."),
+    h("p", {}, "Download a file for WireGuard, platform Router or Linux, from your VPN service."),
     field("Name", input("name"), "Of your choice, for example proton-us. Letters, digits, - and _"),
     field("The file", h("input", { type: "file", accept: ".conf,.txt", onchange: async (e) => { if (e.target.files[0]) pasted.value = await e.target.files[0].text(); } })),
     h("details", {}, h("summary", {}, "Paste the text instead"), pasted),
@@ -325,9 +325,9 @@ function serviceSteps(s) {
   const open = (name) => button("Open templates", () => goTo("Templates", "Network templates"), "", { ariaLabel: `Next step for ${s.name}: ${name}` });
   return stepList(`Next steps for ${s.name}`, [
     [templates.length ? "done" : "todo", "Choose it in a network template", templates.length ? `Chosen in ${templates.map((t) => t.name).join(", ")}.` : "In a template, choose it under “Send their internet traffic through”.", !templates.length && open("choose it in a template")],
-    [used ? "done" : "todo", "Give the template to devices or networks", "Only their internet traffic goes through the service. They still need a rule to WAN, as for the normal internet. The firewall does the translation (NAT) for the service itself.", templates.length > 0 && !used && open("give the template to devices")],
+    [used ? "done" : "todo", "Give the template to devices or networks", "They still need a rule to WAN.", templates.length > 0 && !used && open("give the template to devices")],
     applyStep(),
-    [found && found.seen ? "done" : "todo", "Wait for “Connected”", "It appears in the table above a few seconds after you apply. If not, the file may be old: make a new one at the service."],
+    [found && found.seen ? "done" : "todo", "Wait for “Connected”", "It appears above a few seconds after you apply. If not, make a new file at the service."],
   ]);
 }
 
@@ -338,7 +338,7 @@ function servicePart() {
     return !found ? "Starting" : !found.seen ? h("span", { className: "deny" }, "No answer yet") : Date.now() / 1000 - found.seen < 200 ? [h("span", { className: "allow" }, "Connected"), h("br", {}), h("small", {}, `${amount(found.received)} down, ${amount(found.sent)} up`)] : [h("span", { className: "deny" }, "No answer"), h("br", {}), h("small", {}, `since ${new Date(found.seen * 1000).toLocaleString()}`)];
   };
   const users = (s) => draft.network_templates.filter((t) => t.service === s.name).map((t) => t.name);
-  return [part("VPN services", "Send the internet traffic of chosen devices through a service such as Proton VPN or Mullvad. The sites they visit see the address of the service.", button("Add a VPN service", addVpnService, draft.vpn_services.length ? "" : "main"),
+  return [part("VPN services", "Send chosen devices through a service such as Proton VPN or Mullvad.", button("Add a VPN service", addVpnService, draft.vpn_services.length ? "" : "main"),
     table("vpn_services", [["Name", (s) => s.name], ["Server", (s) => `${s.server}:${s.port}`], ["Status", state], ["Used by", (s) => users(s).length ? users(s).map((name) => `template ${name}`).join(", ") : button("Choose a template", () => goTo("Templates", "Network templates"), "plain reading")]], "None yet.", false, false),
     draft.vpn_services.length > 0 && !draft.secure_dns && h("p", { className: "notice" }, "The names of the sites are still looked up through your normal connection. ", button("Turn on encrypted DNS", () => goTo("DHCP and DNS", "Where the firewall looks up names"), "plain"), "to hide them from your internet provider.")), ...draft.vpn_services.map(serviceSteps)];
 }
@@ -363,7 +363,7 @@ function terminalPage() {
   const say = (kind, text) => { printed = [...printed, [kind, text]].slice(-200); draw(); };
   const lock = button("Lock", async () => { await call("/api/terminal/unlock", { lock: true }).catch(() => {}); adminUntil = 0; tell(); }, "small");
   const tell = () => { const left = Math.max(0, Math.ceil((adminUntil - Date.now()) / 60000)); state.textContent = left ? `Admin commands are open for ${left} more ${left === 1 ? "minute" : "minutes"}.` : "Admin commands are locked."; lock.hidden = !left; };
-  const unlock = (then) => unlockAdmin("This command can interrupt the network. To go on, prove again that it is you. The admin commands then stay open for 5 minutes.", () => { tell(); then(); });
+  const unlock = (then) => unlockAdmin("This command can interrupt the network. Admin commands then stay open for 5 minutes.", () => { tell(); then(); });
   const sure = (text, warning, then) => dialog(`Run ${text}?`, (close) => form(h("p", { className: "notice" }, warning), "Run it", async () => { close(); await then(); }, close));
   const run = async (text, yes = false) => {
     line.disabled = true;

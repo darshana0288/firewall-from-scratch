@@ -43,7 +43,7 @@ function vpnSteps() {
       button(open.length === 1 ? "Delete the rule" : "Delete the rules", () => { draft.rules = draft.rules.filter((r) => !open.includes(r)); save(); }, "danger", { ariaLabel: "Next step: delete the rules for every VPN user" })],
     out && !shares && ["todo", "Finish the way to the internet", "The rule to the internet is there, but the outbound translation (NAT) is missing.", button("Add it", share, "", { ariaLabel: "Next step: add the outbound translation" })],
     applyStep(),
-    [connected.length ? "done" : "todo", "Connect and try it", "Switch the VPN on in the phone or laptop, away from home, for example with WiFi off. The user then shows “Connected” below. A Windows PC does not answer pings from another network unless its own firewall allows it."],
+    [connected.length ? "done" : "todo", "Connect and try it", "Turn the VPN on away from home, for example with WiFi off. The user then shows “Connected” below."],
   ].filter(Boolean));
 }
 
@@ -113,14 +113,14 @@ function showVpnFile({ device, file, qr, app, password }) {
       h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), apple ? ". Download the file and bring it to the device, for example with AirDrop." : ". Install the free strongSwan app on the phone, bring this file to it and open it."),
       apple ? h("p", {}, "On an iPhone or iPad, open the file and then Settings, Profile Downloaded, Install. On a Mac, open it and then System Settings, General, Device Management. The VPN is then in the settings under VPN.")
         : h("p", {}, "The app asks for the password of the certificate: ", h("code", {}, password)),
-      h("p", { className: "notice" }, `It is shown only now, and it works like a password: whoever has it gets in. If it is lost, delete the key and make a new one. It works after you apply the change.${apple ? " The device says that the profile is not signed. That is normal for a file you made yourself." : ""}`),
+      h("p", { className: "notice" }, `Shown only now. Whoever has it gets in, so keep it like a password. It works after you apply.${apple ? " The device says that the profile is not signed. That is normal for a file you made yourself." : ""}`),
       h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "application/octet-stream" }), `${device.name}.${apple ? "mobileconfig" : "sswan"}`)), button("Done", close, "main"))));
     return;
   }
   if (device.openvpn) {
     dialog(`Key ${device.name}`, (close) => h("div", { className: "stack" },
       h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), ". Download the file, bring it to the device, and import it into the OpenVPN Connect app."),
-      h("p", { className: "notice" }, "It is shown only now, and it works like a password: whoever has it gets in. If it is lost, delete the key and make a new one. It works after you apply the change."),
+      h("p", { className: "notice" }, "Shown only now. Whoever has it gets in, so keep it like a password. It works after you apply."),
       h("details", {}, h("summary", {}, "Show the file"), h("pre", {}, file)),
       h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${device.name}.ovpn`)), button("Done", close, "main"))));
     return;
@@ -129,7 +129,7 @@ function showVpnFile({ device, file, qr, app, password }) {
     h("p", {}, "This key is only for ", h("strong", {}, device.user || device.name), qr ? ". In the WireGuard app on a phone, add a tunnel and scan the code. On a computer, download the file and import it into the WireGuard app."
       : ". Copy this into the WireGuard app on the device. The app already has the private key."),
     qr && h("img", { src: qr, alt: `QR code for the WireGuard app, key ${device.name}`, className: "qr" }),
-    h("p", { className: "notice" }, qr ? "It is shown only now, and it works like a password: whoever has it gets in. If it is lost, delete the key and make a new one. It works after you apply the change."
+    h("p", { className: "notice" }, qr ? "Shown only now. Whoever has it gets in, so keep it like a password. It works after you apply."
       : "It works after you apply the change."),
     h("details", { open: !qr }, h("summary", {}, "Show the file"), h("pre", {}, file)),
     h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${device.name}.conf`)), button("Done", close, "main")),
@@ -157,7 +157,7 @@ function userParts() {
           h("td", {}, u.name), h("td", {}, (u.groups || []).join(", ") || "None"), h("td", {}, keysOf(u.name).map((k) => k.name).join(", ") || "None"), h("td", {}, userStatus(u)),
           h("td", { className: "tools" }, vpnOn() && u.enabled !== false && button("Add key", () => addKey(u.name), "plain", { ariaLabel: `Add a key for ${u.name}` }), button(u.enabled === false ? "Turn on" : "Turn off", () => turn(u), "plain", { ariaLabel: `Turn ${u.name} ${u.enabled === false ? "on" : "off"}` }),
             button("Edit", () => edit("vpn_users", at(u)), "plain", { ariaLabel: `Edit the user ${u.name}` }), button("Delete", () => remove("vpn_users", at(u)), "plain danger", { ariaLabel: `Delete the user ${u.name}` })))))))),
-    part("User groups", "What users reach. A user in several groups reaches what any of them allows. You can also name a user or a user group in rules, network templates and speed limits.", button("Add user group", () => edit("vpn_groups")),
+    part("User groups", "What users reach. A user in several groups reaches what any of them allows.", button("Add user group", () => edit("vpn_groups")),
       table("vpn_groups", [["Name", (g) => g.name], ["May reach", reachText], ["Users", (g) => usersIn(g.name).map((u) => u.name).join(", ") || "None"]], "No user groups yet."),
       rules.length > 0 && h("p", { className: "soft" }, "These rules count first: ", rules.map((r, n) => [n > 0 && ", ", button(r.name, () => goTo("Rules", `rules:${r.name}`), "plain reading"), ` (${ACTIONS[r.action].toLowerCase()}, to ${zoneName(r.dst_zone)})`]), ".")),
     part("Keys", lone ? `${lone === 1 ? "1 key belongs" : `${lone} keys belong`} to no user, so no user group counts for ${lone === 1 ? "it" : "them"}. Choose Edit to pick the user.` : "Every key is one connection, labelled with who uses it. Delete a key to stop it.", null,
@@ -192,7 +192,7 @@ const removeOpenvpn = () => askRemoval("Delete OpenVPN?", "Delete", (notes) => {
 
 function openvpnPart() {
   const o = draft.openvpn, keys = draft.vpn_devices.filter((d) => d.openvpn).length;
-  return part("OpenVPN", "For devices that cannot use WireGuard, and for places that block it. The users, the user groups and what they reach are the same.",
+  return part("OpenVPN", "For devices or places where WireGuard does not work. Users and groups are the same.",
     h("div", { className: "both" }, o && button("Delete", removeOpenvpn, "danger", { ariaLabel: "Delete OpenVPN" }), button(o ? "Change" : "Set up", editOpenvpn, "", { ariaLabel: o ? "Change OpenVPN" : "Set up OpenVPN" })),
     h("p", {}, !o ? (active().openvpn ? "You deleted OpenVPN in your draft. It keeps running until you apply." : "OpenVPN is not set up.") : o.enabled === false ? "OpenVPN is off. Its keys are kept."
       : !vpnOn() ? "OpenVPN is off, because the VPN above is off." : `On at ${draft.vpn.endpoint}, ${(o.protocol || "udp").toUpperCase()} port ${o.port || 1194}. ${keys ? `${countOf(keys, "key uses", "keys use")} it.` : "Choose OpenVPN when you add a key."}`,
@@ -224,7 +224,7 @@ const removeIke = () => askRemoval("Delete the VPN that is built into iPhone, iP
 
 function ikePart() {
   const o = draft.ike, keys = draft.vpn_devices.filter((d) => d.ike).length;
-  return part("Built into iPhone, iPad and Mac", "These devices connect without an app (IKEv2). Android phones use the free strongSwan app. The users, the user groups and what they reach are the same. On Windows, use WireGuard.",
+  return part("Built into iPhone, iPad and Mac", "No app needed (IKEv2). Android uses the free strongSwan app, Windows uses WireGuard. Users and groups are the same.",
     h("div", { className: "both" }, o && button("Delete", removeIke, "danger", { ariaLabel: "Delete the VPN built into iPhone, iPad and Mac" }), button(o ? "Change" : "Set up", editIke, "", { ariaLabel: `${o ? "Change" : "Set up"} the VPN built into iPhone, iPad and Mac` })),
     h("p", {}, !o ? (active().ike ? "You deleted it in your draft. It keeps running until you apply." : "It is not set up.") : o.enabled === false ? "It is off. Its keys are kept."
       : !vpnOn() ? "It is off, because the VPN above is off." : `On at ${draft.vpn.endpoint}, UDP ports 500 and 4500. ${keys ? `${countOf(keys, "key uses", "keys use")} it.` : "Choose it when you add a key."}`,
@@ -248,8 +248,8 @@ async function makeSite(item, old) {
 
 function showSite(name, file, made) {
   dialog(`Settings for the router in ${name}`, (close) => h("div", { className: "stack" },
-    h("p", {}, made ? "Import this file into the router or firewall there, if it knows WireGuard. pfSense, OPNsense, UniFi, MikroTik and Linux do." : "Enter this into the router or firewall there. It keeps its own private key."),
-    made && h("p", { className: "notice" }, "The file is shown only now, and it works like a password. If it is lost, empty the public key of the site and save, and a new one is made."),
+    h("p", {}, made ? "Import it into the other router, for example pfSense, UniFi or MikroTik." : "Enter this into the router or firewall there. It keeps its own private key."),
+    made && h("p", { className: "notice" }, "Shown only now. Keep it like a password."),
     h("pre", {}, file),
     h("div", { className: "actions" }, button("Download file", () => saveFile(new Blob([file], { type: "text/plain" }), `${name}.conf`)), button("Done", close, "main"))));
 }
@@ -263,7 +263,7 @@ function siteStatus(s) {
 }
 
 function sitePart() {
-  return part("Other sites", "Connects whole networks with each other, for example your home and an office. The devices need no app. The router or firewall of the other side must know WireGuard.", vpnOn() && button("Add site", () => edit("vpn_sites", null, { ours: Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN") })),
+  return part("Other sites", "Connects your networks with an office or another home. The other router must know WireGuard.", vpnOn() && button("Add site", () => edit("vpn_sites", null, { ours: Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN") })),
     table("vpn_sites", [["Name", (s) => s.name], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ") || "None"], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", siteStatus],
       ["Other side", (s) => vpnOn() && button("Settings", () => openSite(s), "plain", { ariaLabel: `Settings for the router in ${s.name}` })]], "No other sites."),
     vpnOn() && h("p", { className: "soft" }, "The public key of this firewall is ", h("code", {}, vpn.public_key || "made when you apply the VPN"), ". Another firewall like this one asks for it."));
@@ -320,7 +320,7 @@ function ipsecStatus(s) {
   return h("span", { className: "deny" }, found.problem || (s.endpoint ? "Connecting" : "Waiting for the other side"));
 }
 
-const ipsecPart = () => part("Firewalls of other brands (IPsec)", "Connects your networks with those behind a router or firewall that does not know WireGuard, such as Fortinet, Cisco, SonicWall, Sophos, or a gateway of Azure or AWS.", button("Add site", addIpsec, "", { ariaLabel: "Add a site with IPsec" }),
+const ipsecPart = () => part("Firewalls of other brands (IPsec)", "For routers without WireGuard, such as Fortinet, Cisco, SonicWall, Sophos, Azure or AWS.", button("Add site", addIpsec, "", { ariaLabel: "Add a site with IPsec" }),
   table("ipsec_sites", [["Name", (s) => s.name], ["Other side", (s) => s.endpoint || "Calls us"], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ")], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", ipsecStatus]], "No sites with IPsec."),
   draft.ipsec_sites.length > 0 && h("p", { className: "soft" }, "Settings that fit on the other side: IKEv2 with a pre-shared key, AES-256, SHA-256 and DH group 14 or 19, in both phases. PFS on. The networks are the same as here, mirrored."));
 
@@ -354,6 +354,6 @@ function openvpnSiteStatus(s) {
   return h("span", { className: "deny" }, found.problem || "Connecting");
 }
 
-const openvpnSitePart = () => part("Firewalls that only know OpenVPN", "Connects your networks with those behind an OpenVPN server. Where you can choose, take WireGuard or IPsec: both are faster.", button("Add site", addOpenvpnSite, "", { ariaLabel: "Add a site with OpenVPN" }),
+const openvpnSitePart = () => part("Firewalls that only know OpenVPN", "For an OpenVPN server on the other side. WireGuard and IPsec are faster.", button("Add site", addOpenvpnSite, "", { ariaLabel: "Add a site with OpenVPN" }),
   table("openvpn_sites", [["Name", (s) => s.name], ["Other side", (s) => s.server], ["Networks there", (s) => s.networks.join(", ")], ["Our networks", (s) => (s.ours || []).map(networkName).join(", ")], ["May start connections", (s) => SITE_START[s.start || "both"]], ["Status", openvpnSiteStatus]], "No sites with OpenVPN."),
   draft.openvpn_sites.length > 0 && h("p", { className: "soft" }, "The other side must know which networks are here. On pfSense, enter them under Client Specific Overrides as remote networks, and allow the traffic in its rules for OpenVPN."));

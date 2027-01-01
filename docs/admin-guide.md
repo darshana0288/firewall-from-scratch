@@ -445,7 +445,7 @@ Under **Colors**, choose a ready set, such as Green and white or Windows CMD, or
 
 The page **Updates** has two parts. Only admins can install.
 
-- **The firewall itself:** when there is a new version in this project on GitHub, the page shows **Install version …**, and the firewall downloads and installs it. Nothing is installed without your click.
+- **The firewall itself:** when there is a new version in this project on GitHub, the page shows it with **Install**, and the firewall downloads and installs it. Nothing is installed without your click.
   Without the internet, choose the file `fwcore-VERSION.tar.gz` instead, the same one as for a new machine. Because a new version can change everything on the machine, it asks for your password and phone code again.
   The rules stay active during the installation, and everyone must sign in again. If the page of the new version does not answer, the version before it comes back by itself. To go back later, use the page **History**.
 - **The operating system:** the packages of Ubuntu or Debian, and the programs that the firewall uses. **Install all** removes nothing and keeps settings files that somebody changed. There is no way back to older packages.

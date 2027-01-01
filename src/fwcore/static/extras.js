@@ -21,7 +21,7 @@ function reportOf(name) {
 function editLine(port) {
   const old = draft.line_speeds[port] || {}, tested = dash && dash.speedtest;
   dialog(`Speed of the line on ${port}`, (close) => form([
-    h("p", {}, "Enter a little less than the line can do, about 90%. The firewall then decides who waits, and not the modem."),
+    h("p", {}, "A little less than the line can do, about 90%"),
     field("Download, in Mbit/s", input("down", { value: old.down ?? (tested ? Math.floor(tested.down / 1e6 * 0.9) : "") })),
     field("Upload, in Mbit/s", input("up", { value: old.up ?? (tested ? Math.floor(tested.up / 1e6 * 0.9) : "") }), "The button on the Dashboard measures both"),
   ], "Save to draft", async (data) => {
@@ -34,13 +34,13 @@ function editLine(port) {
 }
 
 const lineParts = () => wanPorts().length > 0 && [
-  part("Speed of the internet line", "Calls, games and pages stay quick while somebody downloads or uploads something big, and all devices get a fair share. For this, the firewall must know how fast the line is. Turn it off if you want to measure the full speed of the line.", null,
+  part("Speed of the internet line", "Calls and games stay quick while somebody downloads. Turn it off to measure the full speed.", null,
     simpleTable(["Port", "Download", "Upload", ""], wanPorts().map((port) => {
       const line = draft.line_speeds[port];
       return [port, line ? `${line.down} Mbit/s` : "Off", [line ? `${line.up} Mbit/s ` : "", unapplied("line_speeds", port)], [button(line ? "Change" : "Turn on", () => editLine(port), "plain", { ariaLabel: `Speed of the line on ${port}` }),
         line && button("Turn off", () => { const { [port]: _, ...rest } = draft.line_speeds; draft.line_speeds = rest; save(); }, "plain danger", { ariaLabel: `Do not limit the line on ${port}` })]];
     }), "")),
-  (Object.keys(draft.line_speeds).length > 0 || draft.priorities.length > 0) && part("What goes first", "For uploads, when the line is full. Video calls and games go first, backups go last. The first match from the top counts.",
+  (Object.keys(draft.line_speeds).length > 0 || draft.priorities.length > 0) && part("What goes first", "For uploads, when the line is full. The first match counts.",
     button("Add", () => edit("priorities"), "", { ariaLabel: "Add a priority" }),
     table("priorities", [["Name", (p) => p.name], ["Devices", (p) => shownDevices(p.devices, "All")], ["Services", (p) => words(p.services, "All")], ["Place", (p) => p.level === "last" ? "Goes last" : "Goes first"]], "Nothing yet. All devices share the line equally.", true),
     !Object.keys(draft.line_speeds).length && h("p", { className: "notice" }, "This does nothing until the speed of the line is set above.")),
@@ -61,7 +61,7 @@ function editIpv6(wans) {
       fixed,
     ], "Save to draft", async (data) => {
       const before = clone(draft), text = (key) => data.get(key).trim();
-      if (data.get("mode") && !(text("address") && text("gateway") && text("prefix"))) throw new Error("Enter the address, the gateway and the prefix. Your provider wrote them down for you. If not, “Automatic” is right.");
+      if (data.get("mode") && !(text("address") && text("gateway") && text("prefix"))) throw new Error("From your provider. If you have none, choose “Automatic”.");
       const inside = Object.keys(draft.interfaces).filter((name) => draft.interfaces[name] === "LAN" && (planned(draft, name) || {}).mode === "static").sort();
       draft.ipv6 = { port: data.get("port"), networks: old.port ? draft.ipv6.networks : inside, openings: old.openings || [], nat64: old.nat64 || [], ...(data.get("mode") && { address: text("address"), gateway: text("gateway"), prefix: text("prefix") }) };
       try { await call("/api/preview", { config: draft }); } catch (error) { draft = before; throw error; }
@@ -85,14 +85,14 @@ function ipv6Part(wans) {
   const now = draft.ipv6, names = Object.keys(draft.interfaces).filter((name) => ["LAN", "DMZ", "MGMT"].includes(draft.interfaces[name]) && (planned(draft, name) || {}).mode === "static").sort();
   const running = now && same(now, active().ipv6), received = (name) => ((live.interfaces.find((i) => i.name === name) || {}).ipv6 || []).join(", ");
   const note = (name) => !now.networks.includes(name) ? "" : onIpv4(name) || (running ? received(name) || "No addresses yet" : "Not applied yet");
-  return part("IPv6", "The newer kind of internet addresses. Your networks reach the internet with it, and nobody on the internet can start a connection to them unless you open a port. Your rules for whole networks count for it too. A device with rules or limits of its own stays on IPv4, so that nothing gets around them.",
+  return part("IPv6", "Your rules count for it too. Nobody on the internet can start a connection unless you open a port. Devices with rules or limits of their own stay on IPv4.",
     h("div", { className: "choices" }, button(now ? "Change" : "Turn on", () => editIpv6(wans), now ? "" : "main", { ariaLabel: now ? "Change IPv6" : "Turn on IPv6" }), now && button("Turn off", () => { draft.ipv6 = null; save(); }, "danger", { ariaLabel: "Turn off IPv6" })),
     !now ? h("p", { className: "soft" }, "Off. All IPv6 is blocked, and your devices use IPv4.", unapplied("ipv6") && " This is not applied yet.") : [
       simpleTable(["Internet port", "How", "Address"], [[now.port, now.address ? "Fixed" : "Automatic", running ? received(now.port) || h("span", { className: "deny" }, "None yet. Not every provider offers IPv6.") : [now.address || "", " ", h("small", { className: "soft" }, "not applied yet")]]], ""),
       names.length ? h("div", { className: "options" }, names.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `IPv6 on ${name}`, checked: now.networks.includes(name), onchange: (e) => { if (e.target.checked) draft.ipv6 = { ...draft.ipv6, networks: toggled(draft.ipv6.networks, name, true).sort() }; else networkOff("ipv6", name); save(); } }),
         h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, note(name)))))) : h("p", { className: "soft" }, "First give a network a fixed address below."),
       now.networks.length > 0 && [h("h3", {}, "Devices without IPv4"),
-        h("p", { className: "soft" }, "Many servers on the internet still have only IPv4. In the networks you tick, a device that has only IPv6 reaches them too: the firewall translates (NAT64 and DNS64), and your rules for IPv4 count. Devices with IPv4 go on as before. To run a network without IPv4, also turn DHCP off there, but leave DNS on."),
+        h("p", { className: "soft" }, "Devices that have only IPv6 reach IPv4 servers too (NAT64, DNS64). For a network without IPv4, turn DHCP off there and leave DNS on."),
         h("div", { className: "options" }, now.networks.map((name) => h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Devices without IPv4 on ${name}`, checked: (now.nat64 || []).includes(name), disabled: !draft.network_services[name] && !(now.nat64 || []).includes(name), onchange: (e) => { draft.ipv6 = { ...draft.ipv6, nat64: toggled(draft.ipv6.nat64 || [], name, e.target.checked).sort() }; save(); } }),
           h("span", {}, networkName(name), h("br", {}), h("small", { className: "soft" }, withoutIpv4(name, running)))))),
         h("h3", {}, "Open to the internet"),
@@ -108,7 +108,7 @@ function editOpening(name) {
   dialog(name ? `Edit ${name}` : "Open a port with IPv6", (close) => form([
     field("Name", input("name", { value: old.name }), "For example web-server"),
     field("Network of the device", h("select", { name: "network" }, draft.ipv6.networks.map((n) => h("option", { value: n, selected: n === old.network }, networkName(n))))),
-    field("IPv6 address of the device", input("device", { value: old.device }), "The one that stays: on Windows not the “temporary” one. Only the last four blocks count, so it still works when your provider changes the first ones"),
+    field("IPv6 address of the device", input("device", { value: old.device }), "The one that stays: on Windows not the “temporary” one. Only the last four blocks count"),
     field("Protocol", h("select", { name: "protocol" }, [["tcp", "TCP"], ["udp", "UDP"]].map(([key, text]) => h("option", { value: key, selected: old.protocol === key }, text)))),
     field("Port", input("port", { value: old.port }), "For example 443 for a web server"),
     h("p", { className: "soft" }, "The device must be allowed to use IPv6. One with rules or limits of its own stays on IPv4, and cannot answer."),
@@ -125,7 +125,7 @@ function guardPart() {
   const now = () => ({ private: false, spoofed: false, ...draft.wan_guard });
   const set = (key, on) => { const next = { ...now(), [key]: on }; draft.wan_guard = next.private || next.spoofed ? next : null; save(); };
   const behind = live.interfaces.some((i) => draft.interfaces[i.name] === "WAN" && i.addresses.some(privateNet));
-  return part("Protection of the internet ports", "Connections from the internet are blocked anyway, unless a port forward or a rule allows them. This also stops senders with a false address there.", null,
+  return part("Protection of the internet ports", "Also stops senders with a false address.", null,
     h("div", { className: "options" }, [["spoofed", "Block senders that use an address of your own networks", "Nobody on the internet has one"], ["private", "Block senders with private and reserved addresses", "Not for a firewall behind another router, whose devices should reach it"]].map(([key, title, note]) => h("label", { className: "check" },
       h("input", { type: "checkbox", ariaLabel: title, checked: now()[key], onchange: (e) => set(key, e.target.checked) }), h("span", {}, title, h("br", {}), h("small", { className: "soft" }, note))))),
     now().private && behind && h("p", { className: "notice" }, "Your internet port has a private address, so another router is in front of this firewall. Devices next to that router can then no longer reach your port forwards or the VPN."), unapplied("wan_guard"));
@@ -141,7 +141,7 @@ const shareField = () => draft.failover && field("Use both at the same time", h(
 const natParts = () => [
   h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.nat_reflection, onchange: (e) => { draft.nat_reflection = e.target.checked; save(); } }), "Port forwards also work from inside, with your internet address", unapplied("nat_reflection")),
 ];
-const oneToOnePart = () => part("1:1 NAT", "Gives one device a public address of its own, in both directions. For providers that give you more than one address. A rule from WAN must still allow what may come in, with the device as the destination.",
+const oneToOnePart = () => part("1:1 NAT", "One device gets a public address of its own. A rule from WAN must still allow what may come in.",
   wanPorts().length > 0 && button("Add 1:1 NAT", () => edit("one_to_one")),
   table("one_to_one", [["Name", (n) => n.name], ["Public address", (n) => n.public], ["Port", (n) => n.port], ["Device", (n) => shownDevice(n.address)]], "None. Most connections have only one address, and use port forwards."));
 
@@ -151,12 +151,12 @@ function listCell(entry) {
   if (!found || !found.updated && !found.problem) return "Downloading now";
   return [found.updated ? `${found.entries.toLocaleString()} entries, ${new Date(found.updated * 1000).toLocaleString()}` : "", found.problem && [found.updated > 0 && h("br", {}), h("span", { className: "deny" }, `Could not be downloaded: ${found.problem}`)]];
 }
-const addressListPart = () => part("Address lists", "Lists of addresses from the internet, for example of known attackers. The firewall downloads them every day. Use them in rules like a group, as the source or destination.", button("Add address list", () => edit("address_lists")),
+const addressListPart = () => part("Address lists", "For example of known attackers. Downloaded every day, and used in rules like a group.", button("Add address list", () => edit("address_lists")),
   table("address_lists", [["Name", (l) => l.name], ["From", (l) => KNOWN_LISTS[l.url] || l.url], ["Status", listCell]], "No address lists."));
 
 /* ---------- DNS ---------- */
 
-const namePart = () => part("Your own names", "Give a server or printer in your network a name that all your devices understand, for example nas or cloud.home.lan. It also works in place of a name on the internet.", button("Add name", () => edit("dns_names")),
+const namePart = () => part("Your own names", "A name that all your devices understand, for example nas or cloud.home.lan.", button("Add name", () => edit("dns_names")),
   takenNote("names"), table("dns_names", [["Name", (n) => n.name], ["Address", (n) => shownDevice(n.address)], ["Names under it", (n) => n.everything ? "Also go there" : ""]], "None yet. Devices with a fixed address have a name already."));
 const dnssecField = () => h("label", { className: "check" }, h("input", { type: "checkbox", checked: draft.dnssec, onchange: (e) => { draft.dnssec = e.target.checked; save(); } }),
   h("span", {}, "Check signed answers (DNSSEC)", h("br", {}), h("small", { className: "soft" }, "Refuses forged answers for the sites that sign theirs. It needs one of the encrypted servers above, or a server that supports it")), unapplied("dnssec"));
@@ -175,11 +175,11 @@ function networkBoxes(key, label) {
 
 const extrasPage = () => [
   h("h1", {}, "Network services"),
-  part("Name on the internet (dynamic DNS)", "The address that your provider gives you can change. The firewall tells it to a service such as DuckDNS, so that a name like myhouse.duckdns.org always leads to you. Use this name for the VPN.",
+  part("Name on the internet (dynamic DNS)", "Keeps a name such as myhouse.duckdns.org at your present internet address. Use it for the VPN.",
     h("div", { className: "both" }, active().dynamic_dns.length > 0 && button("Update now", sendTest), button("Add name", () => edit("dynamic_dns"), "main", { ariaLabel: "Add a dynamic DNS name" })),
     table("dynamic_dns", [["Name", (d) => d.host], ["Service", (d) => DNS_PROVIDERS[d.provider]], ["Status", (d) => reportOf(d.name)]], "No name yet.")),
-  part("Time server (NTP)", "Cameras, phones and computers without internet get the right time from the firewall. Devices that use DHCP learn it by themselves.", null, networkBoxes("time_server", "Time server")),
-  part("Find printers, TVs and speakers in other networks", "Phones look for AirPrint, AirPlay, Chromecast and Sonos only in their own network. The firewall passes these announcements on between the networks that you tick (mDNS). To use what was found, a rule must allow the connection.", null, networkBoxes("mdns", "Find devices"),
+  part("Time server (NTP)", "Devices get the right time from the firewall.", null, networkBoxes("time_server", "Time server")),
+  part("Find printers, TVs and speakers in other networks", "Lets phones find printers, TVs and speakers in the networks that you tick (mDNS). A rule must still allow the connection.", null, networkBoxes("mdns", "Find devices"),
     (draft.mdns || { networks: [] }).networks.length === 1 && h("p", { className: "notice" }, "Tick at least two networks. With one there is nothing to pass on.")),
   ...guestParts(),
 ];
@@ -193,7 +193,7 @@ async function sendTest() {
 }
 
 const noticeParts = () => [
-  part("Notifications", "The firewall tells you at once, wherever you are. If the internet is gone, the message comes when it is back.",
+  part("Notifications", "If the internet is gone, the message comes when it is back.",
     h("div", { className: "both" }, active().notices.length > 0 && button("Send a test", sendTest), button("Add notification", () => edit("notices"), "main")),
     table("notices", [["Name", (n) => n.name], ["Goes to", (n) => [NOTICE_KINDS[n.kind].split(",")[0], n.to && `, ${n.to}`]], ["When", (n) => n.events.map((e) => NOTICE_EVENTS[e]).join(". ")], ["Status", (n) => reportOf(n.name)]], "Nobody is told yet.")),
   part("Send the log to another machine", "To a syslog server, for example on a NAS. Then the log survives if the firewall breaks.", null,
@@ -230,7 +230,7 @@ const emailNotices = () => draft.notices.filter((n) => n.kind === "email");
 
 function autoBackupPart() {
   const now = draft.auto_backup;
-  return part("Automatic backups", "After every change, the firewall sends its settings to a NAS, a cloud folder or your mailbox. The file is locked with your passphrase, so nobody else can read it. Keep the passphrase somewhere else than on this firewall.", null,
+  return part("Automatic backups", "After every change, to a NAS, a cloud folder or your mailbox. Keep the passphrase somewhere else.", null,
     now ? simpleTable(["Goes to", "Status", ""], [[now.notice ? `Email, as set in ${now.notice}` : now.url, [reportOf("automatic backup"), unapplied("auto_backup")], [button("Change", editAutoBackup, "plain", { ariaLabel: "Change the automatic backup" }), button("Stop", () => { draft.auto_backup = null; save(); }, "plain danger", { ariaLabel: "Stop the automatic backup" })]]])
       : h("div", {}, button("Set up", editAutoBackup, "", { ariaLabel: "Set up automatic backups" })));
 }
@@ -272,7 +272,7 @@ const hoursField = (label, value) => field(label, h("select", { name: "hours" },
 
 function guestParts() {
   const now = draft.guest_portal;
-  const about = "Visitors on a guest network see a page of yours before they reach the internet. They press a button there, or type a code that you gave them. Phones and laptops open the page by themselves.";
+  const about = "Visitors press a button or type a code before they reach the internet.";
   if (!now) return [part("Sign-in page for guests", about, null, h("div", {}, button("Set up", editPortal, "", { ariaLabel: "Set up the sign-in page for guests" })))];
   return [
     part("Sign-in page for guests", about, null,
@@ -351,7 +351,7 @@ function neighborStatus(n) {
 }
 
 function routingPart() {
-  const now = draft.routing, about = "Learns the way to networks behind other routers by itself, and tells them about yours. For larger networks with several routers. In a home you do not need it. The rules still decide who may go there.";
+  const now = draft.routing, about = "For larger networks with several routers. The rules still decide who may go there.";
   if (!now) return part("Dynamic routing", about, null, h("div", {}, button("Set up OSPF", () => editInside("ospf")), " ", button("Add BGP neighbor", () => editNeighbor()), " ", button("Set up RIP", () => editInside("rip"))));
   const used = same(now, active().routing);
   const inside = (key, label) => {
@@ -397,7 +397,7 @@ async function secretFrom(data, old, least, most, label) {
 function editInside(key) {
   const label = key.toUpperCase(), ospf = key === "ospf", old = (draft.routing || {})[key] || { networks: [], area: 0, secret: null };
   dialog(label, (close) => form([
-    !ospf && h("p", { className: "soft" }, "RIP is old and slow to notice a change. Choose it only if the other router has neither OSPF nor BGP. Version 2 only."),
+    !ospf && h("p", { className: "soft" }, "Only if the other router has neither OSPF nor BGP. Version 2 only."),
     boxes("networks", tellable(), old.networks, "Networks where the other routers are", "Only there does the firewall talk to them. Choose no network with devices that you do not trust"),
     ospf && field("Area", input("area", { value: old.area || 0 }), "The same on all routers there, most often 0"),
     field("Key", input("secret", { type: "password", autocomplete: "new-password", placeholder: old.secret ? "Saved. Type here only to change it" : "" }), "Up to 16 characters, the same on all routers (MD5, key number 1). Without a key, any device there could send wrong ways"),
@@ -433,14 +433,14 @@ function siteState(site) {
   return found.until ? ["Certificate works", h("br", {}), h("small", {}, `Until ${new Date(found.until * 1000).toLocaleDateString()}. It is renewed by itself`)] : h("span", { className: "soft" }, "Getting a certificate…");
 }
 
-const websitesPart = () => part("Websites", "Several websites on your own servers behind one internet address, each found by its name. The firewall gets a free certificate for each name from Let's Encrypt and renews it. For this, the ports 80 and 443 must arrive here from the internet.",
+const websitesPart = () => part("Websites", "Each website is found by its name and gets a free certificate from Let's Encrypt. The ports 80 and 443 must arrive here.",
   button("Add website", () => edit("websites")),
   table("websites", [["Name", (s) => s.name], ["On the internet", (s) => h("a", { href: `https://${s.host}`, target: "_blank", rel: "noreferrer" }, s.host)], ["Goes to", (s) => [`${s.to_address}:${s.to_port || 80}${s.https ? ", https" : ""}`, (s.more || []).length > 0 && [h("br", {}), h("small", {}, `${s.spread === "backup" ? "If it fails" : "Shared with"}: ${s.more.join(", ")}`)]]], ["Certificate", siteState]], "No websites. With this, you need no port forward for a web server."),
-  draft.websites.length > 0 && h("p", { className: "soft" }, "Everybody on the internet can open these websites, so each needs a good login of its own. By adding one, you accept the terms of Let's Encrypt."));
+  draft.websites.length > 0 && h("p", { className: "soft" }, "Everybody on the internet can open them, so each needs a good login. By adding one, you accept the terms of Let's Encrypt."));
 
 /* ---------- records of connections ---------- */
 
-const flowPart = () => part("Send records of connections to another machine", "Who talked to whom, when, and how much, for programs such as ntopng or Grafana (NetFlow or IPFIX). Not what was said.", null,
+const flowPart = () => part("Send records of connections to another machine", "Who talked to whom and how much, for ntopng, Grafana and others (NetFlow, IPFIX).", null,
   draft.flow_export ? simpleTable(["Server", "Kind", "Networks", ""], [[`${draft.flow_export.server}, port ${draft.flow_export.port || 2055}`, draft.flow_export.kind === "ipfix" ? "IPFIX" : "NetFlow 9", [draft.flow_export.networks.map(networkName).join(", "), " ", unapplied("flow_export")],
     [button("Change", editFlows, "plain", { ariaLabel: "Change where the records go" }), button("Stop", () => { draft.flow_export = null; save(); }, "plain danger", { ariaLabel: "Stop sending the records" })]]])
     : h("div", {}, button("Choose a machine", editFlows)));
@@ -467,7 +467,7 @@ async function tryDraft(key, value, close) {
 
 const isLdap = (server) => server.kind === "ldap";
 
-const signInPart = () => part("Passwords on another server", "People can sign in here with the password that they have on your Windows Server or another directory, by RADIUS or LDAP. The role and the phone code stay on this firewall. Keep one admin whose password is here, for the day when that server is off.", null,
+const signInPart = () => part("Passwords on another server", "With the password from your Windows Server or another directory. Keep one admin whose password is here, in case that server is off.", null,
   draft.sign_in_server ? simpleTable(["Server", "Used by", ""], [[[`${draft.sign_in_server.server}, port ${draft.sign_in_server.port || (isLdap(draft.sign_in_server) ? 636 : 1812)}, ${isLdap(draft.sign_in_server) ? "LDAP" : "RADIUS"} `, unapplied("sign_in_server")], users.filter((u) => u.outside).map((u) => u.user).join(", ") || "Nobody yet. Tick it when you add a user",
     [button("Change", editSignIn, "plain", { ariaLabel: "Change the server for logins" }), button("Remove", () => { draft.sign_in_server = null; save(); }, "plain danger", { ariaLabel: "Remove the server for logins" })]]])
     : h("div", {}, button("Choose a server", editSignIn, "", { ariaLabel: "Choose a server for logins" })));

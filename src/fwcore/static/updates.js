@@ -18,7 +18,7 @@ function askPower() {
       try { await call("/api/power", { what }); close(); leavePage(what); } catch (error) { problem.textContent = error.message; all.forEach((one) => { one.disabled = false; }); }
     };
     return h("div", { className: "stack" },
-      h("p", {}, "This is for the whole machine: the operating system and all parts of the firewall."),
+      h("p", {}, "The whole machine, not only the firewall."),
       h("p", {}, h("strong", {}, "Restart"), " takes a minute or two. ", active().pair ? "The second firewall takes over meanwhile." : "Meanwhile, the networks behind the firewall have no internet."),
       h("p", {}, h("strong", {}, "Shut down"), " turns the machine off. This page cannot turn it on again: somebody must press its power button, or start the virtual machine."),
       isChanged() && h("p", { className: "notice" }, "You have changes that are not applied yet. They stay in this browser window only."),
@@ -75,7 +75,7 @@ async function bringFile(field) {
 
 function installVersion(staged) {
   dialog(`Install version ${staged.version}?`, (close) => form([
-    h("p", {}, "It takes a few minutes. The rules stay active meanwhile. Settings, users and history stay, and everyone must sign in again."),
+    h("p", {}, "It takes a few minutes, and everyone must sign in again. Settings and rules stay."),
     h("p", {}, `If the new version does not work here, version ${updates.version} comes back by itself. You can also go back later, on the page History.`),
   ], "Install", async () => { await beginUpdate("firewall", staged.sha256); close(); }, close));
 }
@@ -83,8 +83,8 @@ function installVersion(staged) {
 function installSystem() {
   const count = updates.packages.length;
   dialog(`Install ${count === 1 ? "1 update" : `${count} updates`}?`, (close) => form([
-    h("p", {}, "It can take from a minute to half an hour. The firewall goes on, but some parts can stop for a moment. Nothing is removed, and settings files that you changed stay."),
-    h("p", {}, "There is no way back to the older packages. Restart the machine afterwards, at a time when a short interruption is fine."),
+    h("p", {}, "It can take up to half an hour. Some parts can stop for a moment."),
+    h("p", {}, "There is no way back to the older packages. Restart the machine afterwards."),
   ], "Install", async () => { await beginUpdate("system"); close(); }, close));
 }
 
@@ -103,14 +103,14 @@ function updatesPage() {
     updates.restart && !updates.running && part("Restart needed", "Some of what was updated is in use only after a restart of the machine.", admin && button("Restart", askPower, "main")),
     part("The firewall itself", `Version ${updates.version} is in use.`, null,
       updateState("firewall"),
-      offer && h("div", { className: "stack" }, h("p", {}, "Version ", h("strong", {}, offer.version), " is there. The firewall fetches it from the project on GitHub."),
-        mayUpdate() && h("div", {}, button(`Install version ${offer.version}`, () => installVersion(offer), "main"))),
-      !offer && !staged && !updates.running && updates.checked && h("p", { className: "soft" }, updates.offer_problem ? `Could not look for a new version on GitHub: ${updates.offer_problem}` : "There is no newer version on GitHub."),
+      offer && h("div", { className: "stack" }, h("p", {}, "Version ", h("strong", {}, offer.version), " is available."),
+        mayUpdate() && h("div", {}, button("Install", () => installVersion(offer), "main"))),
+      !offer && !staged && !updates.running && updates.checked && h("p", { className: "soft" }, updates.offer_problem ? `GitHub did not answer: ${updates.offer_problem}` : "This is the newest version."),
       staged && h("div", { className: "stack" }, h("p", {}, `Version `, h("strong", {}, staged.version), " is ready to install."), h("p", { className: "soft" }, `SHA-256 ${staged.sha256}`),
-        mayUpdate() && h("div", {}, button(`Install version ${staged.version}`, () => installVersion(staged), "main"))),
-      mayUpdate() && field(staged ? "Or choose another file" : "Or bring the file of a new version", h("input", { type: "file", accept: ".gz,.deb", ariaLabel: "File of a new version", onchange: (e) => bringFile(e.target) }), "The same file as for a new machine: fwcore-VERSION.tar.gz. Take it only from the place where you got this firewall"),
+        mayUpdate() && h("div", {}, button("Install", () => installVersion(staged), "main"))),
+      mayUpdate() && field(staged ? "Or choose another file" : "Or install from a file", h("input", { type: "file", accept: ".gz,.deb", ariaLabel: "File of a new version", onchange: (e) => bringFile(e.target) }), "fwcore-VERSION.tar.gz, only from the place where you got this firewall"),
       h("p", { className: "error", id: "update-error", role: "alert" }),
-      h("p", { className: "soft" }, "The firewall looks for new versions when you open this page, at most once a day. ", button("Go back to an older version", () => goTo("History", "Older versions of the firewall"), "plain reading"))),
+      h("p", { className: "soft" }, button("Go back to an older version", () => goTo("History", "Older versions of the firewall"), "plain reading"))),
     part("The operating system", `${updates.system}, and the programs that the firewall uses. ${updates.checked ? `Last looked ${new Date(updates.checked * 1000).toLocaleString()}.` : "Nobody has looked for updates yet."}`,
       h("div", { className: "both" }, mayUpdate() && button("Look again", () => beginUpdate("check").catch((error) => toast(error.message)), "", { ariaLabel: "Look for updates of the firewall and the system again" }), mayUpdate() && packages.length > 0 && button("Install all", installSystem, "main")),
       updateState("system"),

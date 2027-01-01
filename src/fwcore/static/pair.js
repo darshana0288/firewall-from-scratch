@@ -29,7 +29,7 @@ function pairStatus() {
 }
 
 function pairPart() {
-  const now = draft.pair, about = "A second machine with this firewall takes over within a few seconds if this one breaks, and open connections go on. Both need the same number of ports with the same names, connected to the same networks, and one cable between the two.";
+  const now = draft.pair, about = "Takes over within seconds if this one breaks. Both need the same ports and networks, and one cable between the two.";
   if (!now) return part("Two firewalls", about, null, h("div", { className: "choices" }, button("This is the first one", editPair, "", { ariaLabel: "Set up this firewall as the first of two" }), button("This is the second one", editSecond, "", { ariaLabel: "Set up this firewall as the second of two" })));
   return part("Two firewalls", about, null,
     now.second && h("p", { className: "notice" }, "This is the second firewall. Change the settings on the first one. What you change here is replaced within seconds."),
@@ -50,7 +50,7 @@ function endPair() {
 }
 
 const cableField = (old) => field("Port with the cable between the two", h("select", { name: "port" }, cableChoices().map((name) => h("option", { value: name, selected: name === old }, `${networkName(name)}, ${planned(draft, name).address}`))), "A port of its own with a fixed address, for example 10.9.0.1/30, and nothing else on it");
-const noCable = (close) => h("div", { className: "stack" }, h("p", {}, "First give a free port a zone and a fixed address, for example MGMT and 10.9.0.1/30. On the second firewall it is 10.9.0.2/30. The cable between the two goes there."), h("div", { className: "actions" }, button("Close", close, "main")));
+const noCable = (close) => h("div", { className: "stack" }, h("p", {}, "First give a free port a zone and a fixed address, such as 10.9.0.1/30. On the second firewall it is 10.9.0.2/30."), h("div", { className: "actions" }, button("Close", close, "main")));
 const pairSecret = (old) => field("Secret", input("secret", { type: "password", autocomplete: "new-password", placeholder: old ? "Saved. Type here only to change it" : "" }), "12 characters or more, the same on both. The passwords in your settings travel locked with it");
 
 async function keepPair(before, close) {
@@ -62,7 +62,7 @@ async function keepPair(before, close) {
 function editSecond() {
   const old = draft.pair || {};
   dialog("This is the second firewall", (close) => !cableChoices().length ? noCable(close) : form([
-    h("p", {}, "It gets all its settings from the first one, also the addresses of its ports. Only the users who sign in here stay its own."),
+    h("p", {}, "It gets all its settings from the first one, except its users."),
     cableField(old.port), field("Address of the first one on this cable", input("peer", { value: old.peer || "" }), "For example 10.9.0.1"), pairSecret(old.secret),
   ], "Save to draft", async (data) => {
     const secret = await secretFrom(data, old.secret, 12, 200, "Secret"), before = clone(draft);
@@ -84,7 +84,7 @@ function editPair() {
     select.addEventListener("change", show);
     show();
     return form([port, field("Address of the second one on this cable", input("peer", { value: old.peer || plusOne(planned(draft, select.value).address, 1) })), pairSecret(old.secret),
-      h("p", {}, "Devices keep using the shared address, which is the present one of this firewall. Each machine also needs one of its own. Choose free ones, outside of what DHCP gives out."), rows,
+      h("p", {}, "Devices keep using the present address. Each machine also needs a free one of its own, outside of what DHCP gives out."), rows,
     ], "Save to draft", async (data) => {
       const secret = await secretFrom(data, old.secret, 12, 200, "Secret"), before = clone(draft), addresses = {};
       for (const [key, value] of data.entries()) {

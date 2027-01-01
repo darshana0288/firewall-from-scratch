@@ -115,8 +115,8 @@ function switchSetup(s) {
     h("p", {}, "Enter this on the switch or access point, or in its controller, as a RADIUS server for authentication:"),
     h("dl", {}, [["Server", server || "The address of this firewall in the network of the switch"], ["Port", "1812"], ["Shared secret", h("code", {}, secret || "Not known yet")]].map(([title, value]) => [h("dt", {}, title), h("dd", {}, value)])),
     h("p", {}, "Then turn on two things there:"),
-    h("ul", { className: "effects" }, h("li", {}, "MAC authentication, for the WiFi network or the switch ports. Some makers call it MAB, MAC-based access control or RADIUS MAC authentication."), h("li", {}, "VLANs from RADIUS. In UniFi this is “RADIUS Assigned VLAN Support” in the RADIUS profile.")),
-    h("p", { className: "soft" }, "The cable to the firewall must carry the VLANs as tagged. Try it with one port or one WiFi network first: if the firewall is off, a switch lets no new device in there."),
+    h("ul", { className: "effects" }, h("li", {}, "MAC authentication (MAB), for the WiFi network or the switch ports."), h("li", {}, "VLANs from RADIUS. In UniFi this is “RADIUS Assigned VLAN Support” in the RADIUS profile.")),
+    h("p", { className: "soft" }, "The cable to the firewall must carry the VLANs as tagged. If the firewall is off, the switch lets no new device in."),
     copied,
     h("div", { className: "actions" }, secret && button("Copy the secret", async () => {
       try { await navigator.clipboard.writeText(secret); copied.textContent = "Copied."; } catch { copied.textContent = "Your browser did not allow it. Select the secret and copy it."; }
@@ -131,7 +131,7 @@ function switchState(s) {
 
 function switchPart() {
   const count = Object.values(draft.device_vlans).filter((item) => item.by === "switch").length;
-  return part("Switches and WiFi", "A managed switch or access point can ask this firewall for the VLAN of every device that connects (RADIUS). Then you choose the VLAN here, and the switch keeps the devices apart, also on one cable. A switch without this feature needs nothing here: the firewall moves the devices itself.",
+  return part("Switches and WiFi", "Your switch or access point asks this firewall for the VLAN of each device (RADIUS).",
     button("Add switch or access point", () => edit("vlan_switches")),
     draft.vlan_switches.length > 0 && simpleTable(["Name", "Address", "Status", ""], draft.vlan_switches.map((s, index) => [s.name, s.address, switchState(s), [
       canChange() && button("Set up", async () => { await askVlans(); switchSetup(s); }, "plain", { ariaLabel: `Set up ${s.name}` }), button("Edit", () => edit("vlan_switches", index), "plain", { ariaLabel: `Edit ${s.name}` }), button("Delete", () => remove("vlan_switches", index), "plain danger", { ariaLabel: `Delete ${s.name}` })]])),

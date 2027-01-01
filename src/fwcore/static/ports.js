@@ -35,8 +35,8 @@ function editPortGroup(index = null) {
   const hint = h("p", { className: "notice" });
   const show = (kind) => {
     apart.hidden = kind !== "switch";
-    hint.textContent = { switch: "The firewall does not check traffic between two ports of a switch. For that, use separate networks.",
-      lacp: "The switch at the other end needs LACP on the same ports. On UniFi it is called aggregation. One download still uses one cable, several share them.",
+    hint.textContent = { switch: "Traffic between its ports is not checked.",
+      lacp: "The switch needs LACP on the same ports (UniFi: aggregation).",
       backup: "One cable works, and another one takes over when it fails. The other end needs no setting." }[kind];
   };
   show(old ? old.kind : "switch");
@@ -73,7 +73,7 @@ function portState(g) {
   });
 }
 
-const portsPart = () => (draft.port_groups.length > 0 || realPorts().length > 1) && part("Several ports as one", "Put ports together like a switch, so that devices at each of them are in one network. Or use two cables to a switch as one line.",
+const portsPart = () => (draft.port_groups.length > 0 || realPorts().length > 1) && part("Several ports as one", "Several ports as one network, or two cables to a switch as one line.",
   button("Put ports together", () => editPortGroup()),
   table("port_groups", [["Name", (g) => [g.name, h("br", {}), h("small", {}, groupPort(g))]], ["Works as", (g) => [GROUP_KIND[g.kind], g.apart && [h("br", {}), h("small", {}, "ports kept apart")]]], ["Ports", portState],
     ["", (g) => [!active().port_groups.some((other) => same(other, g)) && h("small", {}, "not applied yet "), canChange() && button("Change", () => editPortGroup(draft.port_groups.indexOf(g)), "plain", { ariaLabel: `Change the ports of ${g.name}` })]]],
@@ -123,7 +123,7 @@ function editPortLogin(port = null) {
   }, close));
 }
 
-const portLoginPart = () => part("Sign-in at a port (802.1X)", "Only if your provider, or the switch that the firewall is connected to, lets nothing through before a sign-in. Most do not ask for this.",
+const portLoginPart = () => part("Sign-in at a port (802.1X)", "Only if your provider or switch asks for a sign-in.",
   canChange() && button("Set up a sign-in", () => editPortLogin()),
   Object.keys(draft.port_logins).length > 0 && simpleTable(["Port", "User name", "How", "Status", ""], Object.entries(draft.port_logins).sort().map(([port, item]) => [port, item.user, LOGIN_METHODS[item.method], loginState(port),
     canChange() && [button("Change", () => editPortLogin(port), "plain", { ariaLabel: `Change the sign-in at ${port}` }), button("Turn off", () => { const { [port]: gone, ...rest } = draft.port_logins; draft.port_logins = rest; save(); }, "plain danger", { ariaLabel: `Turn off the sign-in at ${port}` })]])));

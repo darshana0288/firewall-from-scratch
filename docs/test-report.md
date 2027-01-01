@@ -318,6 +318,8 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
 
 35. 1.4.0~rc17, 1 January 2027: only a shorter text on the page Terminal. The unit tests of the web page and the updates passed; the package tests were not repeated.
 
+36. 1.4.0~rc18, 1 January 2027: shorter texts on all pages. Every page was opened in a browser without an error, and the unit tests of the web page and the updates passed; the package tests were not repeated.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

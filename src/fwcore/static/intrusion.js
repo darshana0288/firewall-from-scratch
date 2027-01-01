@@ -14,7 +14,7 @@ function intrusionState() {
 }
 
 function intrusionPage() {
-  const now = draft.intrusion, used = active().intrusion, about = "Compares the traffic of your networks with a public list of known attacks and malware (Suricata with the free rules of Emerging Threats). It sees who talks to whom and what is not encrypted.";
+  const now = draft.intrusion, used = active().intrusion, about = "Looks for known attacks and malware with Suricata and the free rules of Emerging Threats.";
   const found = searched(threats.events, "Threats", (e) => [e.name, e.category, nameOf(e.device), e.device, e.other]);
   return [
     h("div", { className: "head" }, h("h1", {}, "Intrusion prevention")),

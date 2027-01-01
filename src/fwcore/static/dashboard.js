@@ -136,7 +136,7 @@ function internetPart() {
   return part("Internet", null, choice("Period", Object.entries(TIMES).map(([key, [text]]) => [key, text]), dashRange, (key) => { dashRange = key; refresh().catch(() => {}); }),
     h("div", { className: "head" }, choice("Show", Object.entries(MEASURES).filter(([key]) => key !== "heat" || rows.some((r) => typeof r[9] === "number")).map(([key, { name }]) => [key, name]), measure, (key) => { measure = key; render(); }),
       what.lines.length > 1 && h("div", { className: "legend" }, what.lines.map(([name, color]) => h("span", {}, h("i", { className: `key ${color}` }), name)))),
-    rows.length ? box : h("p", { className: "soft empty" }, "The firewall started measuring just now. The first point appears after a minute."),
+    rows.length ? box : h("p", { className: "soft empty" }, "The first point appears after a minute."),
     rows.length > 0 && h("dl", { className: "totals" }, [["Data in this period", amount(down + up)], ["Download", amount(down)], ["Upload", amount(up)], ["Internet worked", measured ? `${(Math.floor((1 - gone / measured) * 1000) / 10).toFixed(gone ? 1 : 0)}%` : "Not measured"]]
       .map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value)))),
     rows.length > 0 && h("p", { className: "soft" }, gone ? `The internet was gone for about ${lasting(gone * step)}, shown in red in the bar.` : "No outage in this period. Gray in the bar means that nothing was measured."),
@@ -224,7 +224,7 @@ function dashboardPage() {
       used && part("Devices using the most data", null, h("span", { className: "soft" }, period), ranking(used.devices.slice(0, 6), nameOf, "Nothing recorded yet.", (device) => { activityDevice = device; activityRange = dashRange; go("Activity"); })),
       used && part("Top apps", null, h("span", { className: "soft" }, period), ranking(used.apps.slice(0, 6), String, "Nothing recorded yet.")),
       used && part("Top sites", null, h("span", { className: "soft" }, period), ranking(used.sites.slice(0, 6), siteName, "Nothing recorded yet.")),
-      admin && !recording && part("Devices, apps and sites", "See which devices, apps and sites use the most data. This is off until you turn it on.", null, h("div", {}, button("Set up activity", () => go("Activity")))),
+      admin && !recording && part("Devices, apps and sites", "Off. Shows which devices, apps and sites use the most data.", null, h("div", {}, button("Set up activity", () => go("Activity")))),
       part("Ads and trackers blocked today", null, null, !dnsFilter(active()).networks.length ? [h("p", { className: "soft" }, "Ad blocking is off."), canChange() && h("div", {}, button("Set up ad blocking", () => go("Ad blocking")))]
         : !blocked ? h("p", { className: "soft" }, "The filter is starting.") : [h("p", {}, h("strong", { className: "figure" }, blocked.blocked.toLocaleString()), h("span", { className: "soft" }, ` of ${blocked.asked.toLocaleString()} names, ${share(blocked.blocked, blocked.asked)}`)),
           blocked.names.length > 0 && simpleTable(["Most blocked", "Times"], blocked.names.slice(0, 5))]),
@@ -339,7 +339,7 @@ function alertsPage() {
     part("What happened", "New devices, internet outages and touched decoys.", null,
       simpleTable(["When", "What", "Details", ""], list.slice(0, 100).map((a) => [shortTime(a.time), h("span", { className: a.bad ? "deny" : "" }, a.what), a.detail, a.address && button("Show device", () => { oneDevice = a.address; go("Devices"); }, "plain reading", { ariaLabel: `Show device ${a.address}` })]), "Nothing happened yet.")),
     ...noticeParts(),
-    part("Decoy addresses", "A decoy is an address where no device is. It answers a ping and nothing else. Nobody has a reason to use it, so a device that tries it is looking around in your network, for example because of malware.",
+    part("Decoy addresses", "An address where no device is. Whoever tries it is looking around in your network.",
       Object.values(draft.interface_addresses).some((a) => a.address) && button("Add decoy", () => edit("decoys")),
       table("decoys", [["Name", (d) => d.name], ["Address", (d) => d.address]], "No decoy.")),
   ];
@@ -380,13 +380,13 @@ function activityPage() {
       h("div", { className: "columns even" }, activityDevice && part("Apps", null, null, ranking(activity.apps.slice(0, 12), String, "No known app in this period.")), part("Sites", null, null, ranking(activity.sites.slice(0, 12), siteName, "Nothing in this period."))),
       activityDevice && part("Hour by hour", null, null, simpleTable(["Hour", "Site", "Download", "Upload"], hours, "Nothing in this period.")),
     ]),
-    !(on && activityDevice) && part("Networks", "Off until you turn it on. The firewall then notes for each device which sites it uses, and how much data. Only admins can see this.", null,
-      h("p", { className: "notice" }, "Tell the people who use these networks. In many places you must, and guests and workers may have a right to say no."),
+    !(on && activityDevice) && part("Networks", "Records which sites each device uses, and how much data. Only admins can see this.", null,
+      h("p", { className: "notice" }, "Tell the people who use these networks. In many places you must."),
       names.length ? simpleTable(["Network", "Zone", "Record activity"], names.map((name) => [networkName(name), zoneOf(name),
         h("label", { className: "check" }, h("input", { type: "checkbox", ariaLabel: `Record activity on ${name}`, checked: now.networks.includes(name), onchange: (e) => setWatched({ networks: toggled(watched().networks, name, e.target.checked) }) }),
           now.networks.includes(name) ? "On" : "Off", now.networks.includes(name) !== before.networks.includes(name) && h("small", { className: "soft" }, "not applied yet"))])) : h("p", { className: "soft" }, "First turn on DNS for a network, on the page DHCP and DNS."),
       now.networks.length > 0 && field("Delete records after", h("select", { ariaLabel: "Delete records after", onchange: (e) => setWatched({ days: Number(e.target.value) }) }, [[1, "1 day"], [7, "7 days"], [30, "30 days"]].map(([days, text]) => h("option", { value: days, selected: now.days === days }, text)))),
-      h("p", { className: "soft" }, "The firewall sees the name of a site, not the pages, searches or messages, because those are encrypted. Apps are recognized by the sites they use, so they are a good guess. Traffic of a device with its own VPN appears under “Not known”.")),
+      h("p", { className: "soft" }, "Only names of sites, not pages or messages. Apps are a good guess.")),
   ].flat();
 }
 
@@ -426,11 +426,11 @@ function blockedPage() {
             r.port === "DNS" && allowCell(r.name, r.device, r.why)];
         }), all.length ? "Nothing matches this filter." : "Nothing was blocked in this period. New entries appear within about a minute.")),
     ]),
-    part("Records", "Off until you turn it on. The firewall then notes what it blocked for the devices inside: when, which device, which site or address, and why. Only admins can see this.", null,
+    part("Records", "Records what was blocked, for which device and why. Only admins can see this.", null,
       h("p", { className: "notice" }, "Tell the people who use these networks. In many places you must."),
       h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.blocked), onchange: (e) => { draft.blocked = e.target.checked ? { days: 7 } : null; save(); } }), "Keep records of what was blocked", !same(draft.blocked, before) && h("small", { className: "soft" }, "not applied yet")),
       draft.blocked && field("Delete records after", h("select", { ariaLabel: "Delete blocked records after", onchange: (e) => { draft.blocked = { days: Number(e.target.value) }; save(); } }, [[1, "1 day"], [7, "7 days"], [30, "30 days"]].map(([days, text]) => h("option", { value: days, selected: draft.blocked.days === days }, text)))),
-      h("p", { className: "soft" }, "For an https site, the firewall sees the name, not the full address of the page. Without a known name, you see the IP address. Tries within 10 seconds count once, and during a flood some are left out.")),
+      h("p", { className: "soft" }, "Only names of sites, not full addresses of pages.")),
     part("Page for blocked sites", "Shows a page with your message in the browser, instead of “can’t reach this page”.", null,
       takenNote("page"),
       h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.block_page), onchange: (e) => { draft.block_page = e.target.checked ? { contact: "", https: false } : null; save(); } }), "Show a page for blocked sites", !same(draft.block_page, active().block_page) && h("small", { className: "soft" }, "not applied yet")),
@@ -441,12 +441,12 @@ function blockedPage() {
         } }), "A name, phone number or email address. Everyone on your networks can read it"), problem,
         h("div", { className: "preview", role: "img", ariaLabel: "Preview of the page" }, h("strong", {}, "This site is blocked"), h("p", {}, h("strong", {}, "tiktok.com"), " is blocked by the firewall of this network."), h("p", {}, `If you think this is a mistake, contact ${contact || "the person who runs this network"}.`), h("small", {}, "Your device: 192.168.60.194")),
         h("label", { className: "check" }, h("input", { type: "checkbox", checked: Boolean(draft.block_page.https), onchange: (e) => { draft.block_page = { ...draft.block_page, https: e.target.checked }; save(); } }), "Show it for https sites too, with a certificate"),
-        draft.block_page.https && h("p", { className: "notice" }, "This needs a certificate from this firewall on every device. Install it only on your own devices, not on those of guests. Whoever steals its key from this firewall could imitate any site for those devices. A device without the certificate shows a security warning instead of the page. The firewall uses it only for blocked sites and does not read other https traffic."),
+        draft.block_page.https && h("p", { className: "notice" }, "Needs a certificate on every device. Install it only on your own devices: whoever steals its key could imitate any site for them. Devices without it show a security warning."),
         draft.block_page.https && (certificate && certificate.certificate && active().block_page && active().block_page.https ? [
           h("div", {}, button("Download the certificate", () => saveFile(new Blob([certificate.certificate], { type: "application/x-x509-ca-cert" }), "firewall-block-page.crt"))),
-          h("p", {}, "On Windows, open the file on the device. Choose Install Certificate, Current User, “Place all certificates in the following store”, Browse, and “Trusted Root Certification Authorities”. Then restart the browser. To undo it, delete “Firewall, page for blocked sites” there again: open certmgr.msc from the Start menu."),
+          h("p", {}, "On Windows, open the file and choose Install Certificate, Current User, “Trusted Root Certification Authorities”. Then restart the browser."),
           h("p", { className: "soft" }, "Fingerprint (SHA-256): ", h("code", {}, certificate.fingerprint))] : h("p", { className: "soft" }, "Apply this first. The certificate then appears here.")),
       ],
-      h("p", { className: "soft" }, "It works for http addresses, and for https sites where the browser tries http by itself after https fails. Sites that insist on https, such as YouTube and Facebook, and most apps still show their own error. Ads just stay away, without a page.")),
+      h("p", { className: "soft" }, "YouTube, Facebook and most apps still show their own error.")),
   ].flat();
 }

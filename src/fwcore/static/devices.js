@@ -160,7 +160,7 @@ function addToGroup(address) {
   dialog(`Add ${nameOf(address)} to a group`, (close) => form([
     refs.length > 0 && field("Group", h("select", { name: "group", onchange: (e) => { name.hidden = Boolean(e.target.value); } }, refs.map((ref) => h("option", { value: ref }, ref)), h("option", { value: "" }, "New group"))),
     name, macOf(address) && field("Remember the device by", h("select", { name: "by" }, h("option", { value: "" }, `IP address, ${address}`), h("option", { value: "mac" }, `Hardware address, ${macOf(address)}`)),
-      "The hardware address stays the same when the IP address changes. It works for source devices, not as the destination of a rule"),
+      "It stays the same when the IP address changes. Not for the destination of a rule"),
   ], "Add", async (data) => {
     const ref = data.get("by") ? macOf(address) : address, before = clone(draft), group = data.get("group") && draft.address_groups.find((g) => g.name === data.get("group"));
     if (group) group.members.push(ref); else draft.address_groups.push({ name: data.get("name").trim(), members: [ref] });
@@ -238,7 +238,7 @@ function exceptionTable() {
       !known ? "" : needless ? "Nothing" : reasonLink(found[e.site], ""),
       on ? [button("Change", () => allowSite({ site: e.site, old: e }), "plain", { ariaLabel: `Change who may open ${e.site}` }), button(label, () => blockAgain(e), "plain danger", { ariaLabel: `${label}: ${e.site}` })]
         : [h("small", {}, "Ends when you apply "), button("Undo", () => setFilter(setExceptions([...exceptions(), e])), "plain", { ariaLabel: `Keep ${e.site} allowed` })]];
-  }), "No exceptions. Choose Allow next to a blocked name, or add a site here.");
+  }), "No exceptions.");
 }
 
 // An address that DHCP gave out can go to another device later.

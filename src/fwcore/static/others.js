@@ -50,25 +50,25 @@ async function makeCode() {
   draft.watched_by = made.keep;
   save();
   dialog("The code of this firewall", (close) => [
-    h("p", {}, "Copy it to the other firewall, page Other firewalls, “Add a firewall”. It is shown only now, and it counts after you apply the draft here. An older code stops counting then."),
+    h("p", {}, "Enter it on the other firewall. It is shown only now, and counts after you apply. An older code stops counting."),
     h("textarea", { readOnly: true, rows: 5, value: made.code, ariaLabel: "Code", onclick: (e) => e.target.select() }),
-    h("p", { className: "soft" }, "Whoever has it, and reaches this page, sees if this firewall works, its version, how busy it is, and how many devices there are. Nothing else, and it changes nothing."),
+    h("p", { className: "soft" }, "It only shows if this firewall works, its version, how busy it is, and how many devices there are."),
     h("div", { className: "actions" }, button("Copy", () => navigator.clipboard.writeText(made.code).then(() => toast("Copied."))), button("Done", close, "main"))]);
 }
 
 const othersPage = () => [
   h("h1", {}, "Other firewalls"),
-  part("Firewalls that this one watches", "See at a glance if your firewalls at other places work. To change something there, open its page.", canChange() && button("Add a firewall", () => editOther(), "main"),
+  part("Firewalls that this one watches", "See if your other firewalls work. To change something, open their page.", canChange() && button("Add a firewall", () => editOther(), "main"),
     table("other_firewalls", [["Name", (o) => [h("a", { href: otherLink(o), target: "_blank", rel: "noreferrer" }, o.name), h("br", {}), h("small", {}, o.address)]], ["Status", otherState], ["Internet", otherInternet], ["Devices there", (o) => otherFound(o).devices ?? ""], ["Machine", otherMachine],
       ["", (o) => canChange() && button("Change", () => editOther(draft.other_firewalls.indexOf(o)), "plain", { ariaLabel: `Change ${o.name}` })]], "None yet.", false, false),
-    draft.other_firewalls.length > 0 && h("p", { className: "soft" }, "It asks every 30 seconds. On the page Alerts you can choose to get a message when one does not answer.")),
-  part("Let another firewall watch this one", "Make a code here, and give it to the other firewall. Its address must also be allowed to reach this page, for example through a VPN between the two.", null,
+    draft.other_firewalls.length > 0 && h("p", { className: "soft" }, "Asks every 30 seconds. For a message when one does not answer, see Alerts.")),
+  part("Let another firewall watch this one", "Make a code and enter it on the other firewall. It must be able to reach this page, for example through a VPN.", null,
     h("p", {}, draft.watched_by ? "A code counts here. " : "Nobody watches this firewall. ", unapplied("watched_by")),
     h("div", { className: "actions" }, session.role === "Admin" && button("Make a code", makeCode), draft.watched_by && canChange() && button("Stop", () => { draft.watched_by = null; save(); }, "plain danger", { ariaLabel: "Stop letting others watch this firewall" }))),
-  part("Settings for other firewalls", "The firewalls that watch this one can take these over, so that you set them only once. Whoever has the code can then read them too.", null,
+  part("Settings for other firewalls", "Other firewalls take these over, so you set them only once. Whoever has the code can read them.", null,
     partBoxes("Give", () => draft.settings_given, (parts) => { draft.settings_given = parts; save(); }), unapplied("settings_given"),
     draft.settings_given.length > 0 && !draft.watched_by && h("p", { className: "notice" }, "Nobody can read them yet. Make a code above and give it to the other firewall.")),
-  part("Settings from another firewall", "This firewall asks every 30 seconds and takes changes over by itself. They replace the ones here. Networks, devices, rules and addresses always stay as they are.", null,
+  part("Settings from another firewall", "They replace the ones here. Networks, devices, rules and addresses stay.", null,
     !draft.other_firewalls.length ? h("p", { className: "soft" }, "First add that firewall above.") : [
       field("From", h("select", { ariaLabel: "Take settings from", onchange: (e) => { draft.settings_from = e.target.value ? { firewall: e.target.value, parts: (draft.settings_from || { parts: ["filter"] }).parts } : null; save(); } },
         h("option", { value: "" }, "None"), draft.other_firewalls.map((o) => h("option", { value: o.name, selected: Boolean(draft.settings_from) && draft.settings_from.firewall === o.name }, o.name)))),
