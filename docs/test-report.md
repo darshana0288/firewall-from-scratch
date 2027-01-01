@@ -325,6 +325,9 @@ Unit and web tests: 206 of 206 passed, and the browser test against the real web
    - Found: since 1.4.0~rc12 the search showed nothing, because one of its sections is not a list. Two new tests check that, and that every page is in the menu.
    - The package tests were not repeated, because only the web page changed.
 
+38. 1.4.0~rc20, 1 January 2027: **Check for updates** at the top of the page Updates.
+   - Found on the lab firewall: it still offered rc17, which was no longer on GitHub, and the installation stopped with "404". Nothing was changed. Earlier versions now stay there, and the firewall looks for the newest one itself. A new test checks that.
+
 ## Known limits
 
 - A device with rules, limits or a template of its own uses only IPv4. DHCPv6 for devices is not there; they make their own IPv6 addresses.

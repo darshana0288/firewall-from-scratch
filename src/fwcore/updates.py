@@ -228,7 +228,7 @@ def _bring(offer: dict, run, folder: Path) -> str:
         _tell(folder, offer=offer, offer_problem=None)  # it can be tried again
         raise ProgramError(f"version {offer['version']} could not be downloaded: {error}") from None
     if hashlib.sha256(data).hexdigest() != offer["sha256"]:
-        raise ProgramError("the downloaded file has a wrong checksum. Look again, and then try once more")
+        raise ProgramError("the downloaded file has a wrong checksum. Check for updates, and then try once more")
     found = _stage(data, folder, run)
     if found["version"] != offer["version"]:
         forget(folder)

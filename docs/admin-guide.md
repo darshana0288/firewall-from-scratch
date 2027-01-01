@@ -461,7 +461,7 @@ The page **Updates** has two parts. Only admins can install.
 - **The operating system:** the packages of Ubuntu or Debian, and the programs that the firewall uses. **Install all** removes nothing and keeps settings files that somebody changed. There is no way back to older packages.
   Restart the machine afterwards; the page reminds you.
 
-The page looks for both when an admin opens it, at most once a day, or with **Look again**. It asks GitHub over an encrypted connection and compares the checksum of the file with the one in the project.
+The page looks for both when an admin opens it, at most once a day, or with **Check for updates**. It asks GitHub over an encrypted connection and compares the checksum of the file with the one in the project.
 The files are not signed yet, so the firewall trusts whoever can change this project on GitHub. Protect that account with a passkey or a phone code.
 
 ## Restart or shut down

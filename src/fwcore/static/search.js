@@ -48,6 +48,7 @@ const MADE = {  // the page of everything that has a name of its own
   priorities: "Network", one_to_one: "NAT", address_lists: "Objects", dns_names: "DHCP and DNS", dynamic_dns: "Network services", notices: "Alerts", other_firewalls: "Other firewalls",
 };
 const MAKE = [  // what can be started from here
+  ["Updates", "Check for updates", "look again new version upgrade", () => { goTo("Updates"); checkUpdates(); }, () => mayUpdate()],
   ["Updates", "Restart or shut down the machine", "reboot power off poweroff halt switch off", () => askPower(), () => session.role === "Admin"],
   ["Rules", "Add rule", "new allow block", () => edit("rules")], ["Rules", "Add a rule inside a network", "new layer 2 ethernet mac", () => edit("inside_rules")], ["NAT", "Add port forward", "new open port", () => edit("port_forwards")], ["NAT", "Add outbound translation", "new", () => edit("outbound_nat")],
   ["Network", "Add VLAN", "new network", () => addVlan(), () => Object.keys(draft.interface_addresses).length > 0], ["Network", "Add static route", "new", () => edit("routes")],

@@ -46,13 +46,20 @@ async function leavePage(what) {
 /* ---------- updates ---------- */
 
 const UPDATE_KINDS = { check: "Looking for updates", system: "Installing the updates of the system", firewall: "Installing the new version of the firewall" };
-const mayUpdate = () => session.role === "Admin" && !live.pending && !updates.running;
+const mayUpdate = () => session.role === "Admin" && !live.pending && !updates?.running;
 
 async function beginUpdate(what, sha256) {
   const answer = await call("/api/updates", { what, sha256 });
   if (answer.needs === "admin") return unlockAdmin("A new version can change everything on this machine. To go on, prove again that it is you.", () => beginUpdate(what, sha256).catch((error) => toast(error.message)));
   updates = { ...updates, running: { what }, result: null };
   render();
+}
+
+async function checkUpdates() {
+  try {
+    updates ||= await call("/api/updates");  // the search can ask for it from another page
+    await beginUpdate("check");
+  } catch (error) { toast(error.message); }
 }
 
 async function bringFile(field) {
@@ -90,8 +97,8 @@ function installSystem() {
 
 const updateState = (kind) => {
   const { running, result } = updates;
-  if (running && (running.what === kind || kind === "system" && running.what === "check")) return h("p", { className: "notice", role: "status" }, `${UPDATE_KINDS[running.what]}…${running.what === "check" ? "" : " Do not switch the machine off."}`);
-  if (result && (result.what === kind || kind === "system" && result.what === "check")) return h("p", { className: result.ok ? "allow" : "error", role: "status" }, `${result.ok ? `${result.text}.` : `That did not work: ${result.text}`} (${new Date(result.time * 1000).toLocaleString()})`);
+  if (running && running.what === kind) return h("p", { className: "notice", role: "status" }, `${UPDATE_KINDS[running.what]}…${running.what === "check" ? "" : " Do not switch the machine off."}`);
+  if (result && result.what === kind) return h("p", { className: result.ok ? "allow" : "error", role: "status" }, `${result.ok ? `${result.text}.` : `That did not work: ${result.text}`} (${new Date(result.time * 1000).toLocaleString()})`);
   return null;
 };
 
@@ -99,7 +106,8 @@ function updatesPage() {
   if (!updates) return [h("h1", {}, "Updates"), h("p", { className: "soft" }, "Asking the firewall…")];
   const { packages, staged } = updates, offer = updates.offer && !updates.running && updates.offer.version !== staged?.version ? updates.offer : null, secure = packages.filter((p) => p.security).length, admin = session.role === "Admin";
   return [
-    h("h1", {}, "Updates"),
+    h("div", { className: "head" }, h("h1", {}, "Updates"), mayUpdate() && button("Check for updates", checkUpdates, "main")),
+    updateState("check") || h("p", { className: "soft" }, updates.checked ? `Last checked ${new Date(updates.checked * 1000).toLocaleString()}.` : "Not checked yet."),
     updates.restart && !updates.running && part("Restart needed", "Some of what was updated is in use only after a restart of the machine.", admin && button("Restart", askPower, "main")),
     part("The firewall itself", `Version ${updates.version} is in use.`, null,
       updateState("firewall"),
@@ -111,8 +119,8 @@ function updatesPage() {
       mayUpdate() && field(staged ? "Or choose another file" : "Or install from a file", h("input", { type: "file", accept: ".gz,.deb", ariaLabel: "File of a new version", onchange: (e) => bringFile(e.target) }), "fwcore-VERSION.tar.gz, only from the place where you got this firewall"),
       h("p", { className: "error", id: "update-error", role: "alert" }),
       h("p", { className: "soft" }, button("Go back to an older version", () => goTo("History", "Older versions of the firewall"), "plain reading"))),
-    part("The operating system", `${updates.system}, and the programs that the firewall uses. ${updates.checked ? `Last looked ${new Date(updates.checked * 1000).toLocaleString()}.` : "Nobody has looked for updates yet."}`,
-      h("div", { className: "both" }, mayUpdate() && button("Look again", () => beginUpdate("check").catch((error) => toast(error.message)), "", { ariaLabel: "Look for updates of the firewall and the system again" }), mayUpdate() && packages.length > 0 && button("Install all", installSystem, "main")),
+    part("The operating system", `${updates.system}, and the programs that the firewall uses.`,
+      mayUpdate() && packages.length > 0 && button("Install all", installSystem, "main"),
       updateState("system"),
       !packages.length ? updates.checked && !updates.running && h("p", {}, "Everything is up to date.") : [
         h("p", {}, `${packages.length === 1 ? "1 update" : `${packages.length} updates`}${secure ? `, ${secure} for security` : ""}.`),
